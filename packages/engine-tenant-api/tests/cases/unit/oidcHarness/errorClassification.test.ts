@@ -234,6 +234,26 @@ describe('OIDC failure classification', () => {
 			expect(await provider.revalidate(configuration('introspection'), session)).toEqual({ status: 'revoked', reason: 'inactive' })
 		})
 
+		test('an active token: valid', async () => {
+			const { provider, session } = await signedIn('introspection')
+
+			expect(await provider.revalidate(configuration('introspection'), session)).toEqual({ status: 'valid' })
+		})
+
+		test('an IdP that is down: the connection error is thrown as is, session kept', async () => {
+			const downIdp = await FakeIdp.start()
+			const provider = new OIDCProvider(null, null)
+			const config = configurationFor(downIdp, { revalidation: { enabled: true, method: 'introspection' } })
+			await startSignIn(provider, config)
+			await downIdp.stop()
+
+			const promise = provider.revalidate(config, { tokens: { access_token: 'a' } })
+
+			// the socket error code depends on the runtime (ECONNREFUSED, EPIPE), so only its presence is pinned
+			await expect(promise).rejects.toMatchObject({ code: expect.any(String) })
+			await expect(promise).rejects.not.toBeInstanceOf(ClientError)
+		})
+
 		test('no stored token: revoked without a request', async () => {
 			const { provider } = await signedIn('introspection')
 			const before = idp.requests.length

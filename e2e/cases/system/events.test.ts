@@ -100,6 +100,7 @@ test('System API: events query rejects a malformed createdAt range as a validati
 			expect(messages[1]).toContain('at "args.filter.createdAt.to"')
 			expect(messages.join('\n')).not.toContain('timestamp with time zone')
 		})
+		.expect(400)
 })
 
 test('System API: events query rejects a malformed appliedAt bound as a validation error', async () => {
@@ -115,6 +116,7 @@ test('System API: events query rejects a malformed appliedAt bound as a validati
 			expect(response.body.errors[0].message).toContain('at "args.filter.appliedAt.to"')
 			expect(response.body.errors[0].message).toContain('DateTime cannot represent an invalid date')
 		})
+		.expect(400)
 })
 
 test('System API: events query rejects a malformed date literal as a validation error', async () => {
@@ -137,6 +139,7 @@ test('System API: events query rejects a malformed date literal as a validation 
 			// A literal error carries no input path; its location points at the offending value instead.
 			expect(response.body.errors[0].locations).toHaveLength(1)
 		})
+		.expect(400)
 
 	await tester(
 		gql`
@@ -154,6 +157,7 @@ test('System API: events query rejects a malformed date literal as a validation 
 			expect(response.body.errors[0].message).toContain('DateTime cannot represent a non string value')
 			expect(response.body.errors[0].locations).toHaveLength(1)
 		})
+		.expect(400)
 })
 
 test('System API: events query accepts a valid createdAt range', async () => {

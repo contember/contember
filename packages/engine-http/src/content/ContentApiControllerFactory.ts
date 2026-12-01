@@ -12,6 +12,7 @@ import { NotModifiedChecker } from './NotModifiedChecker.js'
 import { ContentRequestLog } from './ContentRequestLog.js'
 import { TestTransactionService } from '../testing/index.js'
 import { isTruthyHeader } from '../utils/truthyHeader.js'
+import { ServerResponse } from 'node:http'
 
 const debugHeader = 'x-contember-debug'
 const testSessionHeader = 'x-contember-test-session'
@@ -162,7 +163,9 @@ export class ContentApiControllerFactory {
 							const memoryBudget = this.memoryBudgetOptions
 								? new RequestMemoryBudget(this.memoryBudgetOptions)
 								: undefined
-							const contentDatabase = testContentDatabase ?? connection.createClient(stage.schema, { module: 'content' })
+							// A test session keeps its pinned transaction across requests, so a disconnect of one of them must not end it.
+							const contentDatabase = testContentDatabase
+								?? connection.createClient(stage.schema, { module: 'content' }).withAbortSignal(abortOnClientDisconnect(koa.res))
 							if (memoryBudget) {
 								const logMemory = () => {
 									koa.res.off('finish', logMemory)
@@ -233,4 +236,20 @@ export class ContentApiControllerFactory {
 			notModifiedRes?.setResponseHeader(context.response)
 		}
 	}
+}
+
+/** Aborts once the client closes the connection before the response is complete, so the request stops loading the database. */
+const abortOnClientDisconnect = (response: ServerResponse): AbortSignal => {
+	const controller = new AbortController()
+	const onClose = () => {
+		if (!response.writableFinished) {
+			controller.abort(new Error('The client closed the connection before the response was complete'))
+		}
+	}
+	if (response.closed) {
+		onClose()
+	} else {
+		response.once('close', onClose)
+	}
+	return controller.signal
 }

@@ -108,3 +108,45 @@ databaseTest('an aborted client refuses further queries and leaves other clients
 		await connection.end()
 	}
 })
+
+databaseTest('an abort cancels a statement that charges a memory budget', async () => {
+	const connection = createConnection()
+	try {
+		const base = connection.createClient('public', {})
+		const controller = new AbortController()
+		const marker = `query_abort_${randomUUID().replaceAll('-', '')}`
+		// The Content API's selection client: bound to the abort and charging the budget.
+		const db = base.withAbortSignal(controller.signal)
+			.withMemoryBudget(new RequestMemoryBudget({ warnBytes: 512 * 1024, maxBytes: 1024 * 1024 }), { chargeRows: true })
+		const outcome = db.query(`SELECT pg_sleep(30) AS ${marker}`).then(() => undefined, (error: unknown) => error)
+		expect(await waitForRunningStatements(base, marker, 1, 2000)).toBe(1)
+		controller.abort()
+		expect(await outcome).toBeInstanceOf(QueryAbortedError)
+		expect(await waitForRunningStatements(base, marker, 0, 1000)).toBe(0)
+	} finally {
+		await connection.end()
+	}
+})
+
+databaseTest('an abort after the last statement prevents the commit', async () => {
+	const connection = createConnection()
+	const base = connection.createClient('public', {})
+	const table = `query_abort_${randomUUID().replaceAll('-', '')}`
+	try {
+		await base.query(`CREATE TABLE "${table}" (value integer)`)
+		const controller = new AbortController()
+		await expect(
+			base.withAbortSignal(controller.signal).transaction(async transaction => {
+				await transaction.query(`INSERT INTO "${table}" VALUES (42)`)
+				controller.abort()
+			}),
+		).rejects.toBeInstanceOf(QueryAbortedError)
+		expect((await base.query(`SELECT * FROM "${table}"`)).rows).toEqual([])
+	} finally {
+		try {
+			await base.query(`DROP TABLE IF EXISTS "${table}"`)
+		} finally {
+			await connection.end()
+		}
+	}
+})

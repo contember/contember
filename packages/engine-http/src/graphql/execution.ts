@@ -167,7 +167,8 @@ export const createGraphQLQueryHandler = <Context>({
 			})
 			if (response.errors && response.errors.length > 0) {
 				const [code, errors] = processErrors(response.errors)
-				respond(code && !response.data ? code : 200, { ...response, errors })
+				// An aborted request keeps 499 even with partial data, so logs and metrics count it as the client's cancellation.
+				respond(code && (!response.data || code === clientClosedRequestStatus) ? code : 200, { ...response, errors })
 			} else {
 				respond(200, response)
 			}

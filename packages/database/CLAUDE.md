@@ -52,7 +52,8 @@ This is invisible to a mapper unit test; cover a new raw jsonb write with an e2e
 - Once the signal aborts, every query of the client is refused with `QueryAbortedError` (`EventManager.checkInterrupted()`, which checks the budget first, at the same points as the budget).
 - Every in-flight query of the client, charged or not, subscribes to it: an abort ends its physical connection, marks it terminated and sends the CancelRequest, so the statement stops on the server and the transaction rolls back. Ending the connection also keeps a late CancelRequest from hitting the next statement of a reused connection.
 - `QueryAbort` subscribes to the signal once and fans out through a plain set, for the same listener-count reason as the budget.
-- `rollback()` detaches the abort together with the budget. `COMMIT` is not detached, so a request that aborts before its commit rolls back.
+- `rollback()` detaches the abort together with the budget. `commit()` checks the abort before it sends `COMMIT` (a request aborted by then rolls back) and runs `COMMIT` itself detached from it: cancelling a `COMMIT` on the wire would leave its outcome unknown.
+- Mutations are bound too, on purpose: a Content API mutation whose client disconnects before its commit rolls back.
 - engine-http binds it to the Content API request client, aborting when the HTTP response closes before it finished (client disconnect); test-session clients are not bound. A GraphQL error caused by it answers 499 and is not logged; the SQL error metric ignores it.
 
 ## Pool Configuration

@@ -5,6 +5,7 @@ import { EventManager } from './EventManager.js'
 import { QueryHandler } from '@contember/queryable'
 import { withDatabaseAdvisoryLock, wrapIdentifier } from '../utils/index.js'
 import { RequestMemoryBudget } from './RequestMemoryBudget.js'
+import { QueryAbort } from './QueryAbort.js'
 
 class Client<ConnectionType extends Connection.ConnectionLike = Connection.ConnectionLike> implements Connection.Queryable {
 	constructor(
@@ -16,7 +17,12 @@ class Client<ConnectionType extends Connection.ConnectionLike = Connection.Conne
 	}
 
 	public forSchema(schema: string): Client<ConnectionType> {
-		const eventManager = new EventManager(this.eventManager.parent, this.eventManager.memoryBudget, this.eventManager.chargesMemoryBudget)
+		const eventManager = new EventManager(
+			this.eventManager.parent,
+			this.eventManager.memoryBudget,
+			this.eventManager.chargesMemoryBudget,
+			this.eventManager.queryAbort,
+		)
 		return new Client<ConnectionType>(this.connection, schema, this.queryMeta, eventManager)
 	}
 
@@ -26,6 +32,14 @@ class Client<ConnectionType extends Connection.ConnectionLike = Connection.Conne
 	 */
 	public withMemoryBudget(memoryBudget: RequestMemoryBudget, { chargeRows = true }: { chargeRows?: boolean } = {}): Client<ConnectionType> {
 		return new Client(this.connection, this.schema, this.queryMeta, new EventManager(this.eventManager, memoryBudget, chargeRows))
+	}
+
+	/**
+	 * Binds an abort signal: once it aborts, every query of the returned client is refused, and a running one is cancelled
+	 * on the server and its connection closed, so the enclosing transaction rolls back.
+	 */
+	public withAbortSignal(signal: AbortSignal): Client<ConnectionType> {
+		return new Client(this.connection, this.schema, this.queryMeta, new EventManager(this.eventManager, undefined, undefined, new QueryAbort(signal)))
 	}
 
 	async scope<T>(callback: (wrapper: Client<ConnectionType & Connection.AcquiredConnectionLike>) => Promise<T> | T): Promise<T> {
@@ -83,7 +97,7 @@ class Client<ConnectionType extends Connection.ConnectionLike = Connection.Conne
 		parameters: readonly any[] = [],
 		meta: Record<string, any> = {},
 	): Promise<Connection.Result<Row>> {
-		this.eventManager.memoryBudget?.check()
+		this.eventManager.checkInterrupted()
 		return this.connection.scope(
 			connection => connection.query(sql, parameters, { ...this.queryMeta, ...meta }),
 			{ eventManager: this.eventManager },

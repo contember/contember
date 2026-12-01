@@ -18,6 +18,7 @@ import { PgClient } from './PgClient.js'
 import { cancelRunningStatement } from './cancelRunningStatement.js'
 import { Notification, Query, QueryResult, QueryResultRow } from 'pg'
 import { RequestMemoryBudget, RequestMemoryBudgetExceededError } from './RequestMemoryBudget.js'
+import { QueryAbort, QueryAbortedError } from './QueryAbort.js'
 
 export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 	private mutex = new Mutex()
@@ -55,7 +56,7 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 		meta: Record<string, any> = {},
 	): Promise<Connection.Result<Row>> {
 		// A refusal before queryStart fires no event, so cleanup on a terminated connection stays out of query error metrics.
-		this.refuseExhaustedOrTerminated()
+		this.refuseInterruptedOrTerminated()
 
 		const query: Connection.Query = { sql, parameters, meta }
 
@@ -64,12 +65,13 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 
 			const result = await this.mutex.execute(async (): Promise<Connection.Result<Row>> => {
 				// A query queued behind the one that exhausted the budget reports the budget, not the terminated connection.
-				this.refuseExhaustedOrTerminated()
-				const memoryBudget = this.eventManager.memoryBudget
+				this.refuseInterruptedOrTerminated()
+				const memoryBudget = this.eventManager.chargesMemoryBudget ? this.eventManager.memoryBudget : undefined
+				const queryAbort = this.eventManager.queryAbort
 				const startHrTime = process.hrtime.bigint()
 
-				const pgResult = memoryBudget && this.eventManager.chargesMemoryBudget
-					? await this.queryWithMemoryBudget<Row>(prepareSql(sql), parameters, memoryBudget)
+				const pgResult = memoryBudget || queryAbort
+					? await this.queryInterruptible<Row>(prepareSql(sql), parameters, memoryBudget, queryAbort)
 					: await this.pgClient.query(prepareSql(sql), parameters)
 
 				const endHrTime = process.hrtime.bigint()
@@ -93,8 +95,13 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 			}
 			this.eventManager.fire(EventManager.Event.queryError, query, error)
 
-			// neither a mutex deadlock nor a budget refusal is a postgres failure, keep them untranslated
-			if (error instanceof MutexDeadlockError || error instanceof RequestMemoryBudgetExceededError || error instanceof TerminatedConnectionError) {
+			// neither a mutex deadlock nor an interruption is a postgres failure, keep them untranslated
+			if (
+				error instanceof MutexDeadlockError
+				|| error instanceof RequestMemoryBudgetExceededError
+				|| error instanceof QueryAbortedError
+				|| error instanceof TerminatedConnectionError
+			) {
 				throw error
 			}
 
@@ -123,54 +130,67 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 		}
 	}
 
-	private refuseExhaustedOrTerminated(): void {
-		// The budget goes first: a connection the budget terminated reports the budget to every query still bound to it.
-		this.eventManager.memoryBudget?.check()
+	private refuseInterruptedOrTerminated(): void {
+		// The interruption goes first: a connection it terminated reports it to every query still bound to it.
+		this.eventManager.checkInterrupted()
 		if (this.physicalConnection.terminated) {
 			throw new TerminatedConnectionError()
 		}
 	}
 
-	private async queryWithMemoryBudget<Row extends QueryResultRow>(
+	/** Charges the rows to the budget, if given, and stops the query once the budget is exceeded or the request aborts. */
+	private async queryInterruptible<Row extends QueryResultRow>(
 		sql: string,
 		parameters: unknown[],
-		budget: RequestMemoryBudget,
+		budget: RequestMemoryBudget | undefined,
+		queryAbort: QueryAbort | undefined,
 	): Promise<Connection.Result<Row>> {
 		return await new Promise<Connection.Result<Row>>((resolve, reject) => {
 			let rows: Row[] | undefined
 			let failure: Error | undefined
-			let cleanup = () => {}
+			const unsubscribes: (() => void)[] = []
+			const cleanup = () => unsubscribes.splice(0).forEach(unsubscribe => unsubscribe())
 			const stop = (error: Error) => {
 				failure = error
 				if (rows) {
 					rows.length = 0
 				}
 				cleanup()
-				// A budget failure invalidates this connection; the enclosing pool scope disposes it.
+				// An interruption invalidates this connection; the enclosing pool scope disposes it.
+				// Closing it also keeps a late cancel request from hitting the next statement of a reused connection.
 				this.physicalConnection.terminated = true
 				// Ending the socket alone leaves a statement still waiting for its first row running on the server.
-				// Cancelling is best effort and must not mask the budget error.
+				// Cancelling is best effort and must not mask the interruption.
 				void cancelRunningStatement(this.pgClient).catch(() => {})
 				void this.pgClient.end().catch(reject)
 				reject(error)
 			}
-			const config = {
-				text: sql,
-				values: parameters,
-				callback: (error: Error | null, result?: QueryResult<Row>) => {
-					cleanup()
-					if (failure || error) {
-						reject(failure || error)
-					} else if (result) {
-						resolve(result)
-					} else {
-						reject(new Error('PostgreSQL query completed without a result'))
-					}
-				},
+			const settle = (error: Error | null, result?: QueryResult<Row>) => {
+				cleanup()
+				if (failure || error) {
+					reject(failure || error)
+				} else if (result) {
+					resolve(result)
+				} else {
+					reject(new Error('PostgreSQL query completed without a result'))
+				}
 			}
+			// A sibling query of the request may exhaust the budget or the request may abort while this one still waits for its first row.
+			if (budget) {
+				unsubscribes.push(budget.onExceeded(stop))
+			}
+			if (queryAbort && !failure) {
+				unsubscribes.push(queryAbort.onAbort(stop))
+			}
+			if (failure) {
+				return
+			}
+			if (!budget) {
+				this.pgClient.query<Row>(sql, parameters).then(result => settle(null, result), settle)
+				return
+			}
+			const config = { text: sql, values: parameters, callback: settle }
 			const query = new Query<Row>(config)
-			// A sibling query of the request may exhaust the budget while this one still waits for its first row.
-			cleanup = budget.onExceeded(stop)
 			query.on('row', (row, result) => {
 				rows = result?.rows
 				if (failure) {

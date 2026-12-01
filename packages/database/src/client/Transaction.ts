@@ -55,7 +55,7 @@ export class Transaction implements Connection.TransactionLike {
 	}
 
 	async rollback(): Promise<void> {
-		await this.close('ROLLBACK', new EventManager(this.eventManager, null))
+		await this.close('ROLLBACK', new EventManager(this.eventManager, null, false, null))
 	}
 
 	async commit(): Promise<void> {
@@ -127,7 +127,7 @@ class SavePoint implements Connection.TransactionLike {
 	}
 
 	async rollback(): Promise<void> {
-		await this.close(`ROLLBACK TO SAVEPOINT ${wrapIdentifier(this.savepointName)}`, new EventManager(this.eventManager, null))
+		await this.close(`ROLLBACK TO SAVEPOINT ${wrapIdentifier(this.savepointName)}`, new EventManager(this.eventManager, null, false, null))
 	}
 
 	async commit(): Promise<void> {

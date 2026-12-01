@@ -1,10 +1,13 @@
 import { Connection } from './Connection.js'
 import { RequestMemoryBudget } from './RequestMemoryBudget.js'
+import { QueryAbort } from './QueryAbort.js'
 
 class EventManager {
 	/** Every query bound to a budget is refused once it is exhausted; only queries that also charge it account their rows. */
 	public readonly memoryBudget: RequestMemoryBudget | undefined
 	public readonly chargesMemoryBudget: boolean
+	/** Every query bound to an abort is refused once it aborts, and an in-flight one is cancelled on the server. */
+	public readonly queryAbort: QueryAbort | undefined
 
 	private readonly listeners = {
 		[EventManager.Event.queryStart]: [] as EventManager.QueryStartCallback[],
@@ -16,9 +19,17 @@ class EventManager {
 		public readonly parent: EventManager | null = null,
 		memoryBudget: RequestMemoryBudget | null | undefined = parent?.memoryBudget,
 		chargesMemoryBudget: boolean = parent?.chargesMemoryBudget ?? false,
+		queryAbort: QueryAbort | null | undefined = parent?.queryAbort,
 	) {
 		this.memoryBudget = memoryBudget ?? undefined
 		this.chargesMemoryBudget = this.memoryBudget !== undefined && chargesMemoryBudget
+		this.queryAbort = queryAbort ?? undefined
+	}
+
+	/** Refuses a query of an exhausted budget or an aborted request; the budget goes first. */
+	checkInterrupted(): void {
+		this.memoryBudget?.check()
+		this.queryAbort?.check()
 	}
 
 	on<Event extends keyof EventManager.ListenerTypes>(event: Event, cb: EventManager.ListenerTypes[Event]): void {

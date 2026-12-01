@@ -315,6 +315,7 @@ jobs:
           PGPORT: 5432
           PGUSER: postgres
           PGPASSWORD: postgres
+
       - name: Start server
         run: ./e2e/start-server.sh
         env:

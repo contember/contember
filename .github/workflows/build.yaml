@@ -306,6 +306,16 @@ jobs:
       - name: "Build server"
         run: ./scripts/server-build/run.sh
 
+      - name: Create tenant database
+        # Created here, without a timeout: the engine would otherwise run CREATE DATABASE at boot under the 3 s query timeout below,
+        # and on PostgreSQL < 15 it forces checkpoints that can exceed it on a loaded runner.
+        run: createdb test_tenant
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: postgres
+
       - name: Start server
         run: ./e2e/start-server.sh
         env:

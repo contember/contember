@@ -105,9 +105,6 @@ export class DispatchWorkerSupervisor implements Runnable {
 							}
 						}
 					} catch (e) {
-						if (!this.options.lazyInitFailedProjects) {
-							throw e
-						}
 						logger.error(e, { message: 'Dispatch workers reload failed, terminating' })
 						await endAll()
 						onError(e)

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Connection } from '@contember/database'
-import { createConnectionMock } from '@contember/database-tester'
+import { Client, Connection, EventManager } from '@contember/database'
 import { Running } from '@contember/engine-common'
 import { ProjectContainer } from '@contember/engine-http'
 import { DatabaseContextFactory } from '@contember/engine-system-api'
@@ -14,7 +13,58 @@ const unavailable = (): never => {
 	throw new Error('Unused test dependency')
 }
 
-const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boolean }) => {
+type NotificationMessage = { processId: number; channel: string; payload?: string }
+
+/** A tenant connection that answers every query with no rows and can deliver a NOTIFY to its listeners. */
+class NotifyingConnection implements Connection.ConnectionType, Connection.AcquiredConnectionLike {
+	public readonly eventManager = new EventManager()
+	public readonly queries: string[] = []
+	private readonly notificationListeners = new Set<(message: NotificationMessage) => void>()
+
+	async query<Row extends Record<string, any>>(sql: string): Promise<Connection.Result<Row>> {
+		this.queries.push(sql)
+		return { rowCount: 0, rows: [] }
+	}
+
+	async scope<Result>(callback: (connection: Connection.AcquiredConnectionLike) => Promise<Result> | Result): Promise<Result> {
+		return await callback(this)
+	}
+
+	async transaction(): Promise<never> {
+		return unavailable()
+	}
+
+	on(event: 'notification', listener: (message: NotificationMessage) => void): () => void
+	on(event: 'end', listener: () => void): () => void
+	on(event: 'error', listener: (error: unknown) => void): () => void
+	on(event: 'notification' | 'end' | 'error', listener: (message: NotificationMessage) => void): () => void {
+		if (event !== 'notification') {
+			return () => {}
+		}
+		this.notificationListeners.add(listener)
+		return () => this.notificationListeners.delete(listener)
+	}
+
+	notify(channel: string, payload: string): void {
+		this.notificationListeners.forEach(it => it({ processId: 0, channel, payload }))
+	}
+
+	createClient(schema: string, queryMeta: Record<string, any>): Client {
+		return new Client(this, schema, queryMeta, new EventManager(this.eventManager))
+	}
+
+	getPoolStatus(): undefined {
+		return undefined
+	}
+}
+
+const waitUntil = async (condition: () => boolean) => {
+	for (let i = 0; i < 100 && !condition(); i++) {
+		await Bun.sleep(1)
+	}
+}
+
+const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { lazyInitFailedProjects: boolean; brokenFromStart?: boolean }) => {
 	const loggerHandler = new TestLoggerHandler()
 	const logger = createLogger(loggerHandler)
 	const db = { host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test' }
@@ -36,8 +86,9 @@ const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boo
 	})
 
 	// A failed initialization is not cached by ProjectContainerResolver, so every call retries it.
+	let brokenLoginFails = brokenFromStart
 	const getProjectContainer = async (slug: string): Promise<ProjectContainer | undefined> => {
-		if (slug === 'broken') {
+		if (slug === 'broken' && brokenLoginFails) {
 			throw new Error('password authentication failed for user "broken"')
 		}
 		return createContainer(slug)
@@ -54,11 +105,8 @@ const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boo
 		removeProjectMetrics: () => {},
 	})
 
-	// The project_updated listener runs on the tenant connection: LISTEN on start, UNLISTEN on end.
-	const tenantConnection = createConnectionMock([
-		{ sql: 'LISTEN "project_updated"', response: {} },
-		{ sql: 'UNLISTEN "project_updated"', response: {} },
-	])
+	// The project_updated listener runs on the tenant connection.
+	const tenantConnection = new NotifyingConnection()
 	const tenantDatabaseContext = new DatabaseContext(tenantConnection.createClient('tenant', {}), {
 		uuid: () => crypto.randomUUID(),
 		now: () => new Date(),
@@ -87,6 +135,10 @@ const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boo
 		logger,
 		loggerHandler,
 		startedDispatchers,
+		tenantConnection,
+		breakLogin: () => {
+			brokenLoginFails = true
+		},
 	}
 }
 
@@ -111,5 +163,37 @@ describe('dispatch worker supervisor with a project whose database login fails',
 
 		await running.end()
 		expect(errors).toEqual([])
+	})
+
+	test('by default a reload that fails ends the worker through onError', async () => {
+		const { supervisor, logger, tenantConnection, breakLogin } = createHarness({ lazyInitFailedProjects: false, brokenFromStart: false })
+		const errors: unknown[] = []
+		await supervisor.run({ logger, onError: e => errors.push(e) })
+
+		breakLogin()
+		tenantConnection.notify('project_updated', 'some-project-id')
+		await waitUntil(() => errors.length > 0)
+
+		expect(errors).toHaveLength(1)
+		expect(String(errors[0])).toContain('password authentication failed')
+		expect(tenantConnection.queries).toContain('UNLISTEN "project_updated"')
+	})
+
+	test('with lazyInitFailedProjects a reload skips the failing project and restarts the others', async () => {
+		const { supervisor, logger, startedDispatchers, tenantConnection, breakLogin } = createHarness({
+			lazyInitFailedProjects: true,
+			brokenFromStart: false,
+		})
+		const errors: unknown[] = []
+		const running = await supervisor.run({ logger, onError: e => errors.push(e) })
+		expect(startedDispatchers).toEqual(['healthy', 'broken'])
+
+		breakLogin()
+		tenantConnection.notify('project_updated', 'some-project-id')
+		await waitUntil(() => startedDispatchers.length > 2)
+
+		expect(startedDispatchers).toEqual(['healthy', 'broken', 'healthy'])
+		expect(errors).toEqual([])
+		await running.end()
 	})
 })

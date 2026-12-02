@@ -50,7 +50,7 @@ Which peers are trusted proxies depends on `CONTEMBER_HTTP_TRUSTED_PROXIES`:
 | `CONTEMBER_HTTP_TRUSTED_PROXIES` | Trusted proxies |
 |---|---|
 | set | **only** the listed ranges; loopback and private networks are not trusted unless listed |
-| unset (default) | loopback (`127.0.0.0/8`, `::1`), private (RFC1918), IPv6 unique-local (`fc00::/7`) and link-local (`fe80::/10`) |
+| unset or empty (default) | loopback (`127.0.0.0/8`, `::1`), private (RFC1918), IPv6 unique-local (`fc00::/7`) and link-local (`169.254.0.0/16`, `fe80::/10`) |
 
 This anti-spoofing only holds if your proxy *appends* the peer it saw to `X-Forwarded-For` (e.g. nginx `$proxy_add_x_forwarded_for`) rather than passing through a client-supplied one.
 
@@ -67,10 +67,10 @@ Set it whenever other workloads you do not fully control share the engine's priv
 
 Also set it when the load balancer connects from a **public** address: XFF from an unlisted public peer is ignored, so the load balancer's own IP would be recorded as the client IP.
 
-An invalid entry fails server startup rather than being silently dropped.
+An invalid entry fails server startup rather than being silently dropped. An empty value is the same as unset. If no proxy sits in front of the engine and no peer should set `X-Forwarded-For`, list an address nothing connects from, such as the documentation address `192.0.2.1`.
 
 :::caution[Changed in 2.2]
-Before 2.2, loopback and private networks stayed trusted in addition to the listed ranges. If you set the variable and a proxy reaches the engine from a private or loopback address outside it, add that range.
+In 2.2 prereleases up to 2.2.0-alpha.24, loopback and private networks stayed trusted in addition to the listed ranges. If you set the variable and a proxy reaches the engine from a private or loopback address outside it, add that range.
 :::
 
 ## Enabling on a permanent api_key

@@ -52,7 +52,7 @@ class Connection implements Connection.ConnectionLike, Connection.ClientFactory,
 		options: { eventManager?: EventManager } = {},
 	): Promise<Result> {
 		const eventManager = new EventManager(options.eventManager ?? this.eventManager)
-		eventManager.memoryBudget?.check()
+		eventManager.checkInterrupted()
 		// Each retry disposes the stale connection it got, so the loop ends once the idle connections are used up.
 		while (true) {
 			const attempt = await this.scopeOnce(callback, eventManager)
@@ -67,9 +67,9 @@ class Connection implements Connection.ConnectionLike, Connection.ClientFactory,
 		eventManager: EventManager,
 	): Promise<{ stale: false; result: Result } | { stale: true }> {
 		const acquired = await this.pool.acquire()
-		// A budget exhausted while waiting for the pool must not cost a healthy connection.
+		// A budget exhausted or a request aborted while waiting for the pool must not cost a healthy connection.
 		try {
-			eventManager.memoryBudget?.check()
+			eventManager.checkInterrupted()
 		} catch (e) {
 			this.pool.release(acquired)
 			throw e

@@ -16,7 +16,7 @@ import { Request, Response } from 'koa'
 import { logger } from '@contember/logger'
 import { ForbiddenError } from '@contember/graphql-utils'
 import { UserError } from '@contember/engine-content-api'
-import { RequestMemoryBudget, RequestMemoryBudgetExceededError } from '@contember/database'
+import { QueryAbortedError, RequestMemoryBudget, RequestMemoryBudgetExceededError } from '@contember/database'
 import { execute as executeJson, ResolverMap, ScalarMap, Schema as JsonSchema, validate as validateJson } from '@contember/graphql-json'
 
 export interface GraphQLListener<Context> {
@@ -74,6 +74,8 @@ export type GraphQLQueryHandler<Context> = (
 ) => any
 
 const memoryBudgetErrorCode = 'RESOURCE_EXHAUSTED'
+// nginx's code for a request the client closed before the response; nobody reads the body, it only labels logs and metrics.
+const clientClosedRequestStatus = 499
 
 const hitCacheMaxAgeSeconds = 10 * 60
 const documentCacheMaxAgeSeconds = hitCacheMaxAgeSeconds * 10
@@ -165,7 +167,8 @@ export const createGraphQLQueryHandler = <Context>({
 			})
 			if (response.errors && response.errors.length > 0) {
 				const [code, errors] = processErrors(response.errors)
-				respond(code && !response.data ? code : 200, { ...response, errors })
+				// An aborted request keeps 499 even with partial data, so logs and metrics count it as the client's cancellation.
+				respond(code && (!response.data || code === clientClosedRequestStatus) ? code : 200, { ...response, errors })
 			} else {
 				respond(200, response)
 			}
@@ -204,6 +207,7 @@ const processErrors = (errors: readonly any[]): [number | null, any[]] => {
 	let has403 = false
 	let has500 = false
 	let hasExhaustedMemoryBudget = false
+	let hasAborted = false
 	for (const error of errors) {
 		const originalError = extractOriginalError(error)
 		if (originalError instanceof GraphQLError) {
@@ -215,6 +219,9 @@ const processErrors = (errors: readonly any[]): [number | null, any[]] => {
 		} else if (originalError instanceof RequestMemoryBudgetExceededError) {
 			resultErrors.push({ message: error.message, locations: error.locations, path: error.path, extensions: { code: memoryBudgetErrorCode } })
 			hasExhaustedMemoryBudget = true
+		} else if (originalError instanceof QueryAbortedError) {
+			resultErrors.push({ message: 'Request aborted', locations: error.locations, path: error.path })
+			hasAborted = true
 		} else if (originalError instanceof UserError) {
 			resultErrors.push({ message: error.message, locations: error.locations, path: error.path })
 			has400 = true
@@ -224,7 +231,10 @@ const processErrors = (errors: readonly any[]): [number | null, any[]] => {
 			has500 = true
 		}
 	}
-	return [has500 ? 500 : hasExhaustedMemoryBudget ? 422 : has400 ? 400 : has403 ? 403 : null, resultErrors]
+	return [
+		has500 ? 500 : hasAborted ? clientClosedRequestStatus : hasExhaustedMemoryBudget ? 422 : has400 ? 400 : has403 ? 403 : null,
+		resultErrors,
+	]
 }
 
 const resolveOperationType = (document: DocumentNode, operationName: string | null): OperationTypeNode => {

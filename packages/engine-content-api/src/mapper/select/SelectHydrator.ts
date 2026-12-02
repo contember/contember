@@ -2,7 +2,7 @@ import { Path } from './Path.js'
 import { Value } from '@contember/schema'
 import { getFulfilledValues, getRejections } from '../../utils/index.js'
 import { logger } from '@contember/logger'
-import { RequestMemoryBudget, RequestMemoryBudgetExceededError } from '@contember/database'
+import { QueryAbortedError, RequestMemoryBudget, RequestMemoryBudgetExceededError } from '@contember/database'
 
 type DataPromises = {
 	path: Path
@@ -174,9 +174,9 @@ export class SelectHydrator {
 		})))
 		const failures = getRejections(results)
 		if (failures.length > 0) {
-			// Budget exhaustion aborts every in-flight sibling query; those rejections are expected.
+			// Budget exhaustion and a request abort stop every in-flight sibling query; those rejections are expected.
 			failures.slice(1)
-				.filter(e => !(e instanceof RequestMemoryBudgetExceededError))
+				.filter(e => !(e instanceof RequestMemoryBudgetExceededError || e instanceof QueryAbortedError))
 				.forEach(e => logger.error(e, { loc: 'SelectHydrator' }))
 			throw failures[0]
 		}

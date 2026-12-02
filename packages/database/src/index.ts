@@ -26,3 +26,4 @@ export {
 	wrapIdentifier,
 } from './utils/index.js'
 export * from './client/RequestMemoryBudget.js'
+export * from './client/QueryAbort.js'

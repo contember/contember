@@ -180,7 +180,7 @@ describe('dispatch worker supervisor with a project whose database login fails',
 	})
 
 	test('with lazyInitFailedProjects a reload skips the failing project and restarts the others', async () => {
-		const { supervisor, logger, startedDispatchers, tenantConnection, breakLogin } = createHarness({
+		const { supervisor, logger, loggerHandler, startedDispatchers, tenantConnection, breakLogin } = createHarness({
 			lazyInitFailedProjects: true,
 			brokenFromStart: false,
 		})
@@ -190,8 +190,10 @@ describe('dispatch worker supervisor with a project whose database login fails',
 
 		breakLogin()
 		tenantConnection.notify('project_updated', 'some-project-id')
-		await waitUntil(() => startedDispatchers.length > 2)
+		const brokenSkipped = () => loggerHandler.messages.some(it => it.level.name === 'error' && it.ownAttributes.project === 'broken')
+		await waitUntil(brokenSkipped)
 
+		expect(brokenSkipped()).toBe(true)
 		expect(startedDispatchers).toEqual(['healthy', 'broken', 'healthy'])
 		expect(errors).toEqual([])
 		await running.end()

@@ -40,23 +40,38 @@ When the api_key does **not** have the flag, or the headers are absent, Contembe
 
 Everything above is the *application-level* mechanism (`X-Contember-Client-IP`, gated by an api_key flag). Below it sits a *network-level* step that determines the **socket IP** in the first place — the value used as the client IP when the trust flag is off, and preserved as `forwarderIp` when it is on.
 
-Contember resolves the socket IP from the TCP peer address and, when appropriate, the `X-Forwarded-For` (XFF) header:
+Contember resolves the socket IP from the TCP peer address and, when the peer is a trusted proxy, the `X-Forwarded-For` (XFF) header:
 
-- If the connection arrives from a **trusted network** — loopback (`127.0.0.0/8`, `::1`), private (RFC1918), IPv6 unique-local (`fc00::/7`), link-local (`fe80::/10`), or any range in `CONTEMBER_HTTP_TRUSTED_PROXIES` — Contember reads `X-Forwarded-For` and takes the **rightmost** address that is itself not trusted. This is the real client in front of your proxy chain.
-- Otherwise (the connection comes straight from a public peer), `X-Forwarded-For` is **ignored** and the raw peer IP is used. A client connecting directly therefore cannot spoof its IP via XFF.
+- If the connection arrives from a **trusted proxy**, Contember reads `X-Forwarded-For` and takes the **rightmost** address that is itself not a trusted proxy. This is the real client in front of your proxy chain.
+- Otherwise, `X-Forwarded-For` is **ignored** and the raw peer IP is used. A client connecting directly therefore cannot spoof its IP via XFF.
+
+Which peers are trusted proxies depends on `CONTEMBER_HTTP_TRUSTED_PROXIES`:
+
+| `CONTEMBER_HTTP_TRUSTED_PROXIES` | Trusted proxies |
+|---|---|
+| set | **only** the listed ranges; loopback and private networks are not trusted unless listed |
+| unset or empty (default) | loopback (`127.0.0.0/8`, `::1`), private (RFC1918), IPv6 unique-local (`fc00::/7`) and link-local (`169.254.0.0/16`, `fe80::/10`) |
 
 This anti-spoofing only holds if your proxy *appends* the peer it saw to `X-Forwarded-For` (e.g. nginx `$proxy_add_x_forwarded_for`) rather than passing through a client-supplied one.
 
 ### `CONTEMBER_HTTP_TRUSTED_PROXIES`
 
-By default only loopback/private/link-local peers are trusted to set `X-Forwarded-For`. If Contember sits behind a load balancer that connects from a **public** IP (or a non-private network), list its address(es) here so XFF is honored:
+List the address ranges your reverse proxies or load balancers connect from:
 
 ```bash
 # comma-separated; CIDR notation or bare addresses (bare → /32 or /128)
-CONTEMBER_HTTP_TRUSTED_PROXIES="203.0.113.0/24, 198.51.100.7, 2001:db8::/32"
+CONTEMBER_HTTP_TRUSTED_PROXIES="10.42.0.0/16, 203.0.113.7, 2001:db8::/32"
 ```
 
-An invalid entry fails server startup rather than being silently dropped. Without this set, a public-facing load balancer's own IP would be recorded as the client IP, because XFF from an untrusted peer is ignored.
+Set it whenever other workloads you do not fully control share the engine's private network, for example a shared Kubernetes cluster. With the unset default, every peer on a private network may set the client IP through `X-Forwarded-For`, and with it the IP used for per-IP rate limiting, session tracking and the audit log. With the variable set, a private peer outside the listed ranges is recorded under its own address. A proxy running next to the engine on loopback (a sidecar) is trusted only when you list it, e.g. `127.0.0.0/8, ::1`.
+
+Also set it when the load balancer connects from a **public** address: XFF from an unlisted public peer is ignored, so the load balancer's own IP would be recorded as the client IP.
+
+An invalid entry fails server startup rather than being silently dropped. An empty value is the same as unset. If no proxy sits in front of the engine and no peer should set `X-Forwarded-For`, list an address nothing connects from, such as the documentation address `192.0.2.1`.
+
+:::caution[Changed in 2.2]
+In 2.2 prereleases up to 2.2.0-alpha.24, loopback and private networks stayed trusted in addition to the listed ranges. If you set the variable and a proxy reaches the engine from a private or loopback address outside it, add that range.
+:::
 
 ## Enabling on a permanent api_key
 

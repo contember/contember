@@ -48,10 +48,16 @@ export function isInCIDR(ip: string, cidrs: readonly string[]): boolean {
 	})
 }
 
-export function getClientIP(req: IncomingMessage, trustedProxies?: string[]): string {
+/**
+ * Resolves the client IP from the socket peer and X-Forwarded-For.
+ * `trustedProxies` set: only peers and hops inside those CIDRs are trusted, private networks are not.
+ * Unset: loopback and private networks are trusted (the pre-existing default, kept for zero-config proxies).
+ */
+export function getClientIP(req: IncomingMessage, trustedProxies: readonly string[] | undefined): string {
+	const isTrusted = trustedProxies === undefined ? isPrivate : (ip: string) => isInCIDR(ip, trustedProxies)
 	const remote = req.socket.remoteAddress || ''
 
-	if (!isPrivate(remote) && !isInCIDR(remote, trustedProxies || [])) {
+	if (!isTrusted(remote)) {
 		return remote
 	}
 
@@ -66,7 +72,7 @@ export function getClientIP(req: IncomingMessage, trustedProxies?: string[]): st
 
 	for (let i = xffList.length - 1; i >= 0; i--) {
 		const ip = xffList[i]
-		if (!isPrivate(ip) && !isInCIDR(ip, trustedProxies || [])) {
+		if (!isTrusted(ip)) {
 			return ip
 		}
 	}

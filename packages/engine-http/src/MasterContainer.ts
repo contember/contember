@@ -38,6 +38,7 @@ import { ProjectGroupResolver } from './projectGroup/ProjectGroupResolver.js'
 import { createColllectHttpMetricsMiddleware, createShowMetricsMiddleware } from './prometheus/index.js'
 import { ProjectGroupContainerMetricsHook } from './prometheus/ProjectGroupContainerMetricsHook.js'
 import { PrometheusRegistryFactory } from './prometheus/PrometheusRegistryFactory.js'
+import { ProjectInitializationMetrics } from './prometheus/ProjectInitializationMetrics.js'
 import { ProjectGroupContainerTelemetryHook } from './telemetry/ProjectGroupContainerTelemetryHook.js'
 import { createProviders, Providers } from './providers.js'
 import { SystemApiMiddlewareFactory, SystemGraphQLContextFactory, SystemGraphQLHandlerFactory } from './system/index.js'
@@ -172,6 +173,7 @@ export class MasterContainerFactory {
 			.addService('systemGraphQLHandlerFactory', ({ debugMode }) => new SystemGraphQLHandlerFactory(debugMode))
 			.addService('logger', () => logger)
 			.addService('tracer', (): Tracer => tracer ?? noopTracer)
+			.addService('projectInitializationMetrics', () => new ProjectInitializationMetrics())
 			.addService(
 				'projectGroupContainerFactory',
 				({
@@ -183,6 +185,7 @@ export class MasterContainerFactory {
 					projectConfigResolver,
 					tenantGraphQLHandlerFactory,
 					systemGraphQLHandlerFactory,
+					projectInitializationMetrics,
 					logger,
 					serverConfig,
 				}) =>
@@ -195,6 +198,7 @@ export class MasterContainerFactory {
 						projectConfigResolver,
 						tenantGraphQLHandlerFactory,
 						systemGraphQLHandlerFactory,
+						projectInitializationMetrics,
 						logger,
 						serverConfig.http?.geoCountryHeader,
 					),
@@ -213,9 +217,10 @@ export class MasterContainerFactory {
 				({ projectGroupContainerResolver, tracer, serverConfig }) =>
 					new ProjectGroupContainerTelemetryHook(projectGroupContainerResolver, tracer, serverConfig.telemetry?.traces?.sql),
 			)
-			.addService('promRegistry', ({ promRegistryFactory, projectGroupContainerMetricsHook }) => {
+			.addService('promRegistry', ({ promRegistryFactory, projectGroupContainerMetricsHook, projectInitializationMetrics }) => {
 				const registry = promRegistryFactory.create()
 				projectGroupContainerMetricsHook.register(registry)
+				registry.registerMetric(projectInitializationMetrics.gauge)
 				return registry
 			})
 			.addService(
@@ -370,7 +375,11 @@ export class MasterContainerFactory {
 					}
 				},
 			)
-			.addService('initializer', ({ projectGroupContainer }) => new Initializer(projectGroupContainer))
+			.addService(
+				'initializer',
+				({ projectGroupContainer, serverConfig }) =>
+					new Initializer(projectGroupContainer, { lazyInitFailedProjects: serverConfig.lazyInitFailedProjects ?? false }),
+			)
 			.addService('applicationWorkers', ({ projectGroupContainerTelemetryHook }) => {
 				projectGroupContainerTelemetryHook.register()
 				return new ApplicationWorkerManager()

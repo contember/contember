@@ -5,7 +5,7 @@ Entry point for the Contember backend. Bootstraps the DI container, loads plugin
 ## Boot Sequence
 
 1. `start.ts`: Load plugins (S3, Vimeo, Actions), resolve config from env/YAML/JSON, create `MasterContainer` from `engine-http`
-2. Master process: run tenant migrations, initialize projects, start monitoring server (Prometheus)
+2. Master process: run tenant migrations, initialize projects, start monitoring server (Prometheus). A project that fails to initialize aborts the boot, unless `CONTEMBER_LAZY_INIT_FAILED_PROJECTS` is on: then it is logged, counted in `contember_project_initialization_failed` and initialized again on its next request
 3. If `workerCount` configured: fork worker processes via `WorkerManager` with auto-restart on crash
 4. Workers: start HTTP server via `container.application.listen()`
 

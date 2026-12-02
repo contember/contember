@@ -5,6 +5,7 @@ import { ProjectConfigResolver } from '../config/projectConfigResolver.js'
 import { TenantConfig } from '../config/config.js'
 import { Logger } from '@contember/logger'
 import { EventEmitter, EventManager } from '@contember/engine-common'
+import { ProjectInitializationRecorder } from '../prometheus/ProjectInitializationMetrics.js'
 
 export type ProjectContainerResolverEvents = {
 	create: (args: { container: ProjectContainer }) => (() => void) | void
@@ -24,6 +25,7 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		private readonly projectManager: Pick<ProjectManager, 'getProjectState' | 'getProjectWithSecretsBySlug'>,
 		private readonly tenantDatabase: DatabaseContext,
 		private readonly tenantConfig: TenantConfig,
+		private readonly initializationRecorder: ProjectInitializationRecorder,
 	) {}
 
 	public async getProjectContainer(slug: string, { alias = false }: { alias?: boolean } = {}): Promise<ProjectContainer | undefined> {
@@ -80,12 +82,18 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 	}
 
 	private async initializeContainer(project: ProjectWithSecrets, logger?: Logger): Promise<ProjectContainer> {
-		const projectConfig = this.projectConfigResolver(project.slug, project.config, project.secrets, this.tenantConfig)
-		const projectContainer = this.projectContainerFactory.createContainer({
-			project: projectConfig,
-		})
-		await projectContainer.projectInitializer.initialize(logger ?? projectContainer.logger)
-		return projectContainer
+		try {
+			const projectConfig = this.projectConfigResolver(project.slug, project.config, project.secrets, this.tenantConfig)
+			const projectContainer = this.projectContainerFactory.createContainer({
+				project: projectConfig,
+			})
+			await projectContainer.projectInitializer.initialize(logger ?? projectContainer.logger)
+			this.initializationRecorder.succeeded(project.slug)
+			return projectContainer
+		} catch (e) {
+			this.initializationRecorder.failed(project.slug)
+			throw e
+		}
 	}
 
 	public async destroyContainer(slug: string): Promise<void> {

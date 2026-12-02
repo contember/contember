@@ -88,6 +88,7 @@ export const configTemplate: any = {
 		workerCount: '%?env.CONTEMBER_WORKER_COUNT::string%',
 		applicationWorker: '%?env.CONTEMBER_APPLICATION_WORKER::string%',
 		shutdownDelayMs: '%?env.CONTEMBER_SHUTDOWN_DELAY_MS::number%',
+		lazyInitFailedProjects: '%?env.CONTEMBER_LAZY_INIT_FAILED_PROJECTS::bool%',
 		http: {
 			requestBodySize: '%?env.CONTEMBER_HTTP_REQUEST_BODY_SIZE::string%',
 			suppressAccessLog: '%?env.CONTEMBER_HTTP_SUPPRESS_ACCESS_LOG::string%',

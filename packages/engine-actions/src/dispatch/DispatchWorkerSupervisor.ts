@@ -1,25 +1,41 @@
-import { ProjectContainer, ProjectGroupContainer } from '@contember/engine-http'
+import { ProjectContainer, ProjectContainerResolver, ProjectGroupContainer } from '@contember/engine-http'
+import { DatabaseContext, ProjectManager } from '@contember/engine-tenant-api'
 import { AcquiringListener } from '@contember/database'
 import { Runnable, RunnableArgs, Running, Supervisor } from '@contember/engine-common'
 import { ProjectDispatcherFactory } from './ProjectDispatcher.js'
 import { Logger } from '@contember/logger'
 import { ImplementationException } from '../ImplementationException.js'
 
+export interface DispatchWorkerSupervisorOptions {
+	/** Skip a project that fails to initialize instead of ending the worker; its worker starts on the next reload. */
+	lazyInitFailedProjects: boolean
+}
+
 export class DispatchWorkerSupervisorFactory {
 	constructor(
 		private projectDispatcherFactory: ProjectDispatcherFactory,
+		private options: DispatchWorkerSupervisorOptions,
 	) {
 	}
 
 	public create(projectGroup: ProjectGroupContainer): DispatchWorkerSupervisor {
-		return new DispatchWorkerSupervisor(this.projectDispatcherFactory, projectGroup)
+		return new DispatchWorkerSupervisor(this.projectDispatcherFactory, projectGroup, this.options)
+	}
+}
+
+export interface DispatchWorkerProjectGroup {
+	projectContainerResolver: Pick<ProjectContainerResolver, 'getProjectContainer' | 'on'>
+	tenantContainer: {
+		databaseContext: DatabaseContext
+		projectManager: Pick<ProjectManager, 'getProjects'>
 	}
 }
 
 export class DispatchWorkerSupervisor implements Runnable {
 	constructor(
 		private projectDispatcherFactory: ProjectDispatcherFactory,
-		private projectGroup: ProjectGroupContainer,
+		private projectGroup: DispatchWorkerProjectGroup,
+		private options: DispatchWorkerSupervisorOptions,
 	) {
 	}
 
@@ -109,7 +125,19 @@ export class DispatchWorkerSupervisor implements Runnable {
 			try {
 				const projects = await fetchProjects()
 				for (const project of projects) {
-					const container = await projectGroup.projectContainerResolver.getProjectContainer(project.slug)
+					let container
+					try {
+						container = await projectContainerResolver.getProjectContainer(project.slug)
+					} catch (e) {
+						if (!this.options.lazyInitFailedProjects) {
+							throw e
+						}
+						logger.error(e, {
+							message: 'Project failed to initialize, its dispatch worker starts on the next project update or restart',
+							project: project.slug,
+						})
+						continue
+					}
 					if (container) {
 						await refreshProjectWorker(container, isReloading)
 					}

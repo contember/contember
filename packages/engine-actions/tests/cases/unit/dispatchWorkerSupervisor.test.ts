@@ -1,0 +1,201 @@
+import { describe, expect, test } from 'bun:test'
+import { Client, Connection, EventManager } from '@contember/database'
+import { Running } from '@contember/engine-common'
+import { ProjectContainer } from '@contember/engine-http'
+import { DatabaseContextFactory } from '@contember/engine-system-api'
+import { DatabaseContext, Project } from '@contember/engine-tenant-api'
+import { createLogger, TestLoggerHandler } from '@contember/logger'
+import { DispatchWorkerSupervisor } from '../../../src/dispatch/DispatchWorkerSupervisor.js'
+import { ProjectDispatcherFactory } from '../../../src/dispatch/ProjectDispatcher.js'
+import { createMock } from '../../src/utils.js'
+
+const unavailable = (): never => {
+	throw new Error('Unused test dependency')
+}
+
+type NotificationMessage = { processId: number; channel: string; payload?: string }
+
+/** A tenant connection that answers every query with no rows and can deliver a NOTIFY to its listeners. */
+class NotifyingConnection implements Connection.ConnectionType, Connection.AcquiredConnectionLike {
+	public readonly eventManager = new EventManager()
+	public readonly queries: string[] = []
+	private readonly notificationListeners = new Set<(message: NotificationMessage) => void>()
+
+	async query<Row extends Record<string, any>>(sql: string): Promise<Connection.Result<Row>> {
+		this.queries.push(sql)
+		return { rowCount: 0, rows: [] }
+	}
+
+	async scope<Result>(callback: (connection: Connection.AcquiredConnectionLike) => Promise<Result> | Result): Promise<Result> {
+		return await callback(this)
+	}
+
+	async transaction(): Promise<never> {
+		return unavailable()
+	}
+
+	on(event: 'notification', listener: (message: NotificationMessage) => void): () => void
+	on(event: 'end', listener: () => void): () => void
+	on(event: 'error', listener: (error: unknown) => void): () => void
+	on(event: 'notification' | 'end' | 'error', listener: (message: NotificationMessage) => void): () => void {
+		if (event !== 'notification') {
+			return () => {}
+		}
+		this.notificationListeners.add(listener)
+		return () => this.notificationListeners.delete(listener)
+	}
+
+	notify(channel: string, payload: string): void {
+		this.notificationListeners.forEach(it => it({ processId: 0, channel, payload }))
+	}
+
+	createClient(schema: string, queryMeta: Record<string, any>): Client {
+		return new Client(this, schema, queryMeta, new EventManager(this.eventManager))
+	}
+
+	getPoolStatus(): undefined {
+		return undefined
+	}
+}
+
+const waitUntil = async (condition: () => boolean) => {
+	for (let i = 0; i < 100 && !condition(); i++) {
+		await Bun.sleep(1)
+	}
+}
+
+const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { lazyInitFailedProjects: boolean; brokenFromStart?: boolean }) => {
+	const loggerHandler = new TestLoggerHandler()
+	const logger = createLogger(loggerHandler)
+	const db = { host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test' }
+	const connection = Connection.create(db, () => {})
+	const systemDatabaseContextFactory = new DatabaseContextFactory('system', { uuid: () => crypto.randomUUID() })
+	const projects: Project[] = ['healthy', 'broken'].map(slug => ({ id: crypto.randomUUID(), slug, name: slug, config: {} }))
+
+	const createContainer = (slug: string): ProjectContainer => ({
+		project: { slug, name: slug, stages: [], db },
+		logger,
+		connection,
+		readConnection: connection,
+		systemDatabaseContextFactory,
+		systemDatabaseContext: systemDatabaseContextFactory.create(connection),
+		systemReadDatabaseContext: systemDatabaseContextFactory.create(connection),
+		contentSchemaResolver: createMock<ProjectContainer['contentSchemaResolver']>({ clearCache: unavailable, getSchema: unavailable }),
+		projectDatabaseMetadataResolver: createMock<ProjectContainer['projectDatabaseMetadataResolver']>({ resolveDatabaseMetadata: unavailable }),
+		projectInitializer: createMock<ProjectContainer['projectInitializer']>({ initialize: unavailable }),
+	})
+
+	// A failed initialization is not cached by ProjectContainerResolver, so every call retries it.
+	let brokenLoginFails = brokenFromStart
+	const getProjectContainer = async (slug: string): Promise<ProjectContainer | undefined> => {
+		if (slug === 'broken' && brokenLoginFails) {
+			throw new Error('password authentication failed for user "broken"')
+		}
+		return createContainer(slug)
+	}
+
+	const startedDispatchers: string[] = []
+	const dispatcherFactory = createMock<ProjectDispatcherFactory>({
+		create: ({ projectSlug }) => ({
+			run: async (): Promise<Running> => {
+				startedDispatchers.push(projectSlug)
+				return { end: async () => {} }
+			},
+		}),
+		removeProjectMetrics: () => {},
+	})
+
+	// The project_updated listener runs on the tenant connection.
+	const tenantConnection = new NotifyingConnection()
+	const tenantDatabaseContext = new DatabaseContext(tenantConnection.createClient('tenant', {}), {
+		uuid: () => crypto.randomUUID(),
+		now: () => new Date(),
+		randomBytes: unavailable,
+		bcrypt: unavailable,
+		bcryptCompare: unavailable,
+		hash: unavailable,
+		encrypt: unavailable,
+		decrypt: unavailable,
+		encryptionEnabled: false,
+	})
+
+	const supervisor = new DispatchWorkerSupervisor(dispatcherFactory, {
+		projectContainerResolver: {
+			getProjectContainer,
+			on: () => () => {},
+		},
+		tenantContainer: {
+			databaseContext: tenantDatabaseContext,
+			projectManager: { getProjects: async () => projects },
+		},
+	}, { lazyInitFailedProjects })
+
+	return {
+		supervisor,
+		logger,
+		loggerHandler,
+		startedDispatchers,
+		tenantConnection,
+		breakLogin: () => {
+			brokenLoginFails = true
+		},
+	}
+}
+
+describe('dispatch worker supervisor with a project whose database login fails', () => {
+	test('by default the worker fails to start', async () => {
+		const { supervisor, logger } = createHarness({ lazyInitFailedProjects: false })
+
+		await expect(supervisor.run({ logger, onError: () => {} })).rejects.toThrow('password authentication failed')
+	})
+
+	test('with lazyInitFailedProjects it starts the workers of the other projects and logs the failure', async () => {
+		const { supervisor, logger, loggerHandler, startedDispatchers } = createHarness({ lazyInitFailedProjects: true })
+		const errors: unknown[] = []
+
+		const running = await supervisor.run({ logger, onError: e => errors.push(e) })
+
+		expect(startedDispatchers).toEqual(['healthy'])
+		const failures = loggerHandler.messages.filter(it => it.level.name === 'error')
+		expect(failures).toHaveLength(1)
+		expect(failures[0].ownAttributes).toEqual({ project: 'broken' })
+		expect(failures[0].message).toContain('password authentication failed')
+
+		await running.end()
+		expect(errors).toEqual([])
+	})
+
+	test('by default a reload that fails ends the worker through onError', async () => {
+		const { supervisor, logger, tenantConnection, breakLogin } = createHarness({ lazyInitFailedProjects: false, brokenFromStart: false })
+		const errors: unknown[] = []
+		await supervisor.run({ logger, onError: e => errors.push(e) })
+
+		breakLogin()
+		tenantConnection.notify('project_updated', 'some-project-id')
+		await waitUntil(() => errors.length > 0)
+
+		expect(errors).toHaveLength(1)
+		expect(String(errors[0])).toContain('password authentication failed')
+		expect(tenantConnection.queries).toContain('UNLISTEN "project_updated"')
+	})
+
+	test('with lazyInitFailedProjects a reload skips the failing project and restarts the others', async () => {
+		const { supervisor, logger, loggerHandler, startedDispatchers, tenantConnection, breakLogin } = createHarness({
+			lazyInitFailedProjects: true,
+			brokenFromStart: false,
+		})
+		const errors: unknown[] = []
+		const running = await supervisor.run({ logger, onError: e => errors.push(e) })
+		expect(startedDispatchers).toEqual(['healthy', 'broken'])
+
+		breakLogin()
+		tenantConnection.notify('project_updated', 'some-project-id')
+		const brokenSkipped = () => loggerHandler.messages.some(it => it.level.name === 'error' && it.ownAttributes.project === 'broken')
+		await waitUntil(brokenSkipped)
+
+		expect(brokenSkipped()).toBe(true)
+		expect(startedDispatchers).toEqual(['healthy', 'broken', 'healthy'])
+		expect(errors).toEqual([])
+		await running.end()
+	})
+})

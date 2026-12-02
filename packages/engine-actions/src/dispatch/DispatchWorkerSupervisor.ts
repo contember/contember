@@ -6,14 +6,20 @@ import { ProjectDispatcherFactory } from './ProjectDispatcher.js'
 import { Logger } from '@contember/logger'
 import { ImplementationException } from '../ImplementationException.js'
 
+export interface DispatchWorkerSupervisorOptions {
+	/** Skip a project that fails to initialize instead of ending the worker; its worker starts on the next reload. */
+	lazyInitFailedProjects: boolean
+}
+
 export class DispatchWorkerSupervisorFactory {
 	constructor(
 		private projectDispatcherFactory: ProjectDispatcherFactory,
+		private options: DispatchWorkerSupervisorOptions,
 	) {
 	}
 
 	public create(projectGroup: ProjectGroupContainer): DispatchWorkerSupervisor {
-		return new DispatchWorkerSupervisor(this.projectDispatcherFactory, projectGroup)
+		return new DispatchWorkerSupervisor(this.projectDispatcherFactory, projectGroup, this.options)
 	}
 }
 
@@ -29,6 +35,7 @@ export class DispatchWorkerSupervisor implements Runnable {
 	constructor(
 		private projectDispatcherFactory: ProjectDispatcherFactory,
 		private projectGroup: DispatchWorkerProjectGroup,
+		private options: DispatchWorkerSupervisorOptions,
 	) {
 	}
 
@@ -98,6 +105,9 @@ export class DispatchWorkerSupervisor implements Runnable {
 							}
 						}
 					} catch (e) {
+						if (!this.options.lazyInitFailedProjects) {
+							throw e
+						}
 						logger.error(e, { message: 'Dispatch workers reload failed, terminating' })
 						await endAll()
 						onError(e)
@@ -122,6 +132,9 @@ export class DispatchWorkerSupervisor implements Runnable {
 					try {
 						container = await projectContainerResolver.getProjectContainer(project.slug)
 					} catch (e) {
+						if (!this.options.lazyInitFailedProjects) {
+							throw e
+						}
 						logger.error(e, {
 							message: 'Project failed to initialize, its dispatch worker starts on the next project update or restart',
 							project: project.slug,

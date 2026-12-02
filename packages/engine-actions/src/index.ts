@@ -82,9 +82,11 @@ export default class ActionsPlugin implements Plugin {
 					const targetHandlerResolver = new TargetHandlerResolver(webhookTargetHandler)
 					return new EventDispatcher(actions_eventRepository, actions_variableManager, targetHandlerResolver, tracer)
 				})
-				.addService('actions_dispatchWorkerSupervisorFactory', ({ actions_eventDispatcher, actions_metrics }) => {
+				.addService('actions_dispatchWorkerSupervisorFactory', ({ actions_eventDispatcher, actions_metrics, serverConfig }) => {
 					const projectDispatcherFactory = new ProjectDispatcherFactory(actions_eventDispatcher, actions_metrics)
-					return new DispatchWorkerSupervisorFactory(projectDispatcherFactory)
+					return new DispatchWorkerSupervisorFactory(projectDispatcherFactory, {
+						lazyInitFailedProjects: serverConfig.lazyInitFailedProjects ?? false,
+					})
 				})
 				.addService('actions_authorizator', () => {
 					return new Authorizator.Default(new AccessEvaluator.PermissionEvaluator(new ActionsPermissionsFactory().create()))

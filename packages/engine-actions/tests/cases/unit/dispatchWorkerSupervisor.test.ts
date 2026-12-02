@@ -14,7 +14,7 @@ const unavailable = (): never => {
 	throw new Error('Unused test dependency')
 }
 
-const createHarness = () => {
+const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boolean }) => {
 	const loggerHandler = new TestLoggerHandler()
 	const logger = createLogger(loggerHandler)
 	const db = { host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test' }
@@ -80,7 +80,7 @@ const createHarness = () => {
 			databaseContext: tenantDatabaseContext,
 			projectManager: { getProjects: async () => projects },
 		},
-	})
+	}, { lazyInitFailedProjects })
 
 	return {
 		supervisor,
@@ -91,8 +91,14 @@ const createHarness = () => {
 }
 
 describe('dispatch worker supervisor with a project whose database login fails', () => {
-	test('starts the workers of the other projects and logs the failure instead of failing', async () => {
-		const { supervisor, logger, loggerHandler, startedDispatchers } = createHarness()
+	test('by default the worker fails to start', async () => {
+		const { supervisor, logger } = createHarness({ lazyInitFailedProjects: false })
+
+		await expect(supervisor.run({ logger, onError: () => {} })).rejects.toThrow('password authentication failed')
+	})
+
+	test('with lazyInitFailedProjects it starts the workers of the other projects and logs the failure', async () => {
+		const { supervisor, logger, loggerHandler, startedDispatchers } = createHarness({ lazyInitFailedProjects: true })
 		const errors: unknown[] = []
 
 		const running = await supervisor.run({ logger, onError: e => errors.push(e) })

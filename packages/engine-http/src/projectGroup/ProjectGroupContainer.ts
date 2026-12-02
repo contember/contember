@@ -25,6 +25,7 @@ import { Authenticator } from '../common/index.js'
 import { ProjectMembershipFetcher, ProjectMembershipResolver } from '../content/index.js'
 import { Providers } from '../providers.js'
 import { CryptoWrapper } from '../utils/CryptoWrapper.js'
+import { ProjectInitializationMetrics } from '../prometheus/ProjectInitializationMetrics.js'
 
 /**
  * Normalizes a token list that may be provided either as an array (JSON config)
@@ -74,6 +75,7 @@ export class ProjectGroupContainerFactory {
 		private readonly projectConfigResolver: ProjectConfigResolver,
 		private readonly tenantGraphQLHandlerFactory: TenantGraphQLHandlerFactory,
 		private readonly systemGraphQLHandlerFactory: SystemGraphQLHandlerFactory,
+		private readonly projectInitializationMetrics: ProjectInitializationMetrics,
 		private readonly logger: Logger,
 		/** A03: configured trusted geo-country header name, or undefined when off. */
 		private readonly geoCountryHeader?: string,
@@ -153,6 +155,7 @@ export class ProjectGroupContainerFactory {
 					tenantProjectManager,
 					tenantReadDatabase,
 					config,
+					this.projectInitializationMetrics.forProjectGroup(slug),
 				))
 			.setupService('projectSchemaResolver', (it, { projectContainerResolver }) => {
 				it.setResolver(new ProjectSchemaResolver(projectContainerResolver))

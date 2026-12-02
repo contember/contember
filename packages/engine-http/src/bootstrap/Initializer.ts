@@ -15,11 +15,13 @@ export interface InitializerProjectGroup {
 export class Initializer {
 	constructor(
 		private readonly projectGroupContainer: InitializerProjectGroup,
+		private readonly options: { lazyInitFailedProjects: boolean },
 	) {}
 
 	/**
-	 * Runs tenant migrations and initializes every project. A project that fails to initialize is logged and skipped,
-	 * so it cannot block the others; the project container resolver retries it on the project's next request.
+	 * Runs tenant migrations and initializes every project. A project that fails to initialize stops the boot, unless
+	 * `lazyInitFailedProjects` is on: then it is logged and skipped, and the project container resolver retries it on the
+	 * project's next request.
 	 */
 	public async initialize(): Promise<string[]> {
 		const tenantMigrationsLogger = this.projectGroupContainer.logger.child()
@@ -34,6 +36,9 @@ export class Initializer {
 			try {
 				projectContainer = await this.projectGroupContainer.projectContainerResolver.getProjectContainer(projectSlug, { alias: false })
 			} catch (e) {
+				if (!this.options.lazyInitFailedProjects) {
+					throw e
+				}
 				this.projectGroupContainer.logger.error(e, {
 					message: `Project ${projectSlug} failed to initialize, retrying on its next request`,
 					project: projectSlug,

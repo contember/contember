@@ -405,6 +405,9 @@ export const serverConfigSchema = Typesafe.partial({
 	applicationWorker: Typesafe.string,
 	// How long the engine keeps serving after SIGTERM before it shuts down; unset means at once.
 	shutdownDelayMs: Typesafe.number,
+	// Off by default: a project that fails to initialize at boot stops the boot, so a broken deploy never becomes ready.
+	// On: the failure is reported, the other projects serve, and the project is initialized again on its next request.
+	lazyInitFailedProjects: Typesafe.boolean,
 	test: Typesafe.partial({
 		transactions: Typesafe.boolean,
 		transactionTtlSeconds: Typesafe.number,

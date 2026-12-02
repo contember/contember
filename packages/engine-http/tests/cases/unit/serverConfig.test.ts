@@ -86,6 +86,21 @@ test('shutdownDelayMs: undefined when the variable is unset', async () => {
 	expect(serverConfig.shutdownDelayMs).toBeUndefined()
 })
 
+test('lazyInitFailedProjects: read from CONTEMBER_LAZY_INIT_FAILED_PROJECTS', async () => {
+	process.env.CONTEMBER_LAZY_INIT_FAILED_PROJECTS = 'true'
+	try {
+		const { serverConfig } = await readConfig()
+		expect(serverConfig.lazyInitFailedProjects).toBe(true)
+	} finally {
+		delete process.env.CONTEMBER_LAZY_INIT_FAILED_PROJECTS
+	}
+})
+
+test('lazyInitFailedProjects: undefined (fail-fast boot) when the variable is unset', async () => {
+	const { serverConfig } = await readConfig()
+	expect(serverConfig.lazyInitFailedProjects).toBeUndefined()
+})
+
 test('schemaCacheMaxEntries: read from CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_ENTRIES', async () => {
 	process.env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_ENTRIES = '100'
 	try {

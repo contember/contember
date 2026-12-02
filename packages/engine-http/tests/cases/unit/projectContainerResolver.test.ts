@@ -62,6 +62,7 @@ const createHarness = () => {
 		},
 		new DatabaseContext(connection.createClient('tenant', {}), { ...providers, encrypt: unavailable, decrypt: unavailable, encryptionEnabled: false }),
 		tenantConfigSchema({ db, mailer: {}, credentials: {}, secrets: {} }),
+		{ succeeded: () => {}, failed: () => {} },
 	)
 
 	// Mimics a per-container registration such as the pool metrics: registered on 'create', released by its cleanup.

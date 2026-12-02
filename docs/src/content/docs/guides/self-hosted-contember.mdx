@@ -86,6 +86,18 @@ CONTEMBER_SHUTDOWN_DELAY_MS: "5000"
 
 This is the in-process equivalent of a Kubernetes `preStop` sleep hook; a few seconds covers endpoint propagation there. Keep it well below `terminationGracePeriodSeconds`, which counts the delay too. `SIGINT` (Ctrl+C) never waits.
 
+#### A project that fails to initialize at boot
+
+At boot the engine initializes every project, which connects to its database and runs its pending system migrations. By default the first project that fails stops the boot: the process exits, so a deploy with a broken project configuration never becomes ready and the previous version keeps serving.
+
+When one broken project must not take the others down, set `CONTEMBER_LAZY_INIT_FAILED_PROJECTS`:
+
+```yaml
+CONTEMBER_LAZY_INIT_FAILED_PROJECTS: "true"
+```
+
+The engine then logs the failure as an error (reported to Sentry when `SENTRY_DSN` is set), serves the other projects, and initializes the broken one again on its next request; until then its requests fail. With the actions worker, the project's dispatch worker starts on the next project change or restart. The monitoring endpoint exposes `contember_project_initialization_failed{contember_project="…"}`, which is `1` while the last initialization attempt of the project failed; alert on it, since the health check stays green in this state.
+
 #### Lock waits during migrations
 
 A schema migration often needs an `ACCESS EXCLUSIVE` lock on a table. While it waits for a long-running query to release the table, PostgreSQL queues every later query on that table behind it, so the application stops responding even before the migration starts its work. Set `CONTEMBER_SYSTEM_API_MIGRATION_LOCK_TIMEOUT_MS` to let a migration give up waiting after that long, roll back, and try again:

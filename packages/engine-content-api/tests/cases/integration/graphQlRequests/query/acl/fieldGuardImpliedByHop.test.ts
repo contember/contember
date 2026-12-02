@@ -145,3 +145,41 @@ test('a branch field guard the hop implies only partly stays whole', async () =>
 		return: { data: { listDeal: [{ id: testUuid(1) }] } },
 	})
 })
+
+test('a hop without its field guard shares the read-guarded join of an order by', async () => {
+	// Both read the branch through its row predicate with no join condition; the guarded sibling keeps its own join.
+	await execute({
+		schema,
+		settings: { content: { useExistsInHasManyFilter: false } },
+		permissions: {
+			...permissions,
+			Branch: { predicates: { pub: { name: { notEq: 'secret' } } }, operations: { read: { id: 'pub', name: 'pub' } } },
+		},
+		variables: { branch: { in: [branch1, branch2] } },
+		query: GQL`query { listDeal(
+			filter: { or: [{ responsible: { branch: { id: { eq: "${branch1}" } } } }, { responsible: { branch: { name: { eq: "x" } } } }] },
+			orderBy: [{ responsible: { branch: { name: asc } } }]
+		) { id } }`,
+		executes: [{
+			sql: SQL`
+				select "root_"."id" as "root_id" from "public"."deal" as "root_"
+				left join "public"."person" as "root_responsible" on "root_"."responsible_id" = "root_responsible"."id"
+				left join (select "root_responsible_branch$".* from "public"."branch" as "root_responsible_branch$" where "root_responsible_branch$"."name" != ?)
+					as "root_responsible_branch$" on "root_responsible"."branch_id" = "root_responsible_branch$"."id"
+				left join (select "root_responsible_branch$$".* from "public"."branch" as "root_responsible_branch$$" where "root_responsible_branch$$"."name" != ?)
+					as "root_responsible_branch$$" on "root_responsible"."branch_id" = "root_responsible_branch$$"."id"
+					and coalesce(("root_responsible"."branch_id" in (?, ?) or exists (select 1 from "public"."fee" as "root_responsible_fees"
+						left join "public"."deal" as "root_responsible_fees_deal" on "root_responsible_fees"."deal_id" = "root_responsible_fees_deal"."id"
+						where "root_responsible"."id" = "root_responsible_fees"."person_id" and "root_responsible_fees_deal"."amount" > ?)), false)
+				where ("root_responsible_branch$"."id" = ? or "root_responsible_branch$$"."name" = ?)
+				order by case when ("root_responsible"."branch_id" in (?, ?) or exists (select 1 from "public"."fee" as "root_responsible_fees"
+						left join "public"."deal" as "root_responsible_fees_deal" on "root_responsible_fees"."deal_id" = "root_responsible_fees_deal"."id"
+						where "root_responsible"."id" = "root_responsible_fees"."person_id" and "root_responsible_fees_deal"."amount" > ?))
+					then "root_responsible_branch$"."name" end asc, "root_"."id" asc
+			`,
+			parameters: ['secret', 'secret', branch1, branch2, 0, branch1, 'x', branch1, branch2, 0],
+			response: { rows: [{ root_id: testUuid(1) }] },
+		}],
+		return: { data: { listDeal: [{ id: testUuid(1) }] } },
+	})
+})

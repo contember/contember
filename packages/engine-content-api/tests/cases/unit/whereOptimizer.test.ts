@@ -121,6 +121,12 @@ describe('where optimized', () => {
 		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
 	})
 
+	it('keeps a has-many relation field guard', () => {
+		// The facts are lifted only through to-one relations, where the hop reads the one row the guard tests.
+		const where = { articles: { id: { eq: 'a' }, [FIELD_GUARD_KEY]: { articles: { id: { in: ['a', 'b'] } } } } }
+		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Author), where)
+	})
+
 	it('does not take eq of one value type as implying in of another', () => {
 		const where = { author: { id: { eq: 1 }, [FIELD_GUARD_KEY]: { author: { id: { in: ['1'] } } } } }
 		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)

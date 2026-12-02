@@ -1,4 +1,5 @@
-import { ProjectContainer, ProjectGroupContainer } from '@contember/engine-http'
+import { ProjectContainer, ProjectContainerResolver, ProjectGroupContainer } from '@contember/engine-http'
+import { DatabaseContext, ProjectManager } from '@contember/engine-tenant-api'
 import { AcquiringListener } from '@contember/database'
 import { Runnable, RunnableArgs, Running, Supervisor } from '@contember/engine-common'
 import { ProjectDispatcherFactory } from './ProjectDispatcher.js'
@@ -16,10 +17,18 @@ export class DispatchWorkerSupervisorFactory {
 	}
 }
 
+export interface DispatchWorkerProjectGroup {
+	projectContainerResolver: Pick<ProjectContainerResolver, 'getProjectContainer' | 'on'>
+	tenantContainer: {
+		databaseContext: DatabaseContext
+		projectManager: Pick<ProjectManager, 'getProjects'>
+	}
+}
+
 export class DispatchWorkerSupervisor implements Runnable {
 	constructor(
 		private projectDispatcherFactory: ProjectDispatcherFactory,
-		private projectGroup: ProjectGroupContainer,
+		private projectGroup: DispatchWorkerProjectGroup,
 	) {
 	}
 
@@ -109,7 +118,16 @@ export class DispatchWorkerSupervisor implements Runnable {
 			try {
 				const projects = await fetchProjects()
 				for (const project of projects) {
-					const container = await projectGroup.projectContainerResolver.getProjectContainer(project.slug)
+					let container
+					try {
+						container = await projectContainerResolver.getProjectContainer(project.slug)
+					} catch (e) {
+						logger.error(e, {
+							message: 'Project failed to initialize, its dispatch worker starts on the next project update or restart',
+							project: project.slug,
+						})
+						continue
+					}
 					if (container) {
 						await refreshProjectWorker(container, isReloading)
 					}

@@ -99,3 +99,49 @@ test('a negated branch filter keeps the branch field guard', async () => {
 		[branch1, branch2, 0, branch1],
 	)
 })
+
+test('a sibling hop on the same relation keeps the whole branch field guard', async () => {
+	// The implied hop compiles to the plain foreign key, so it never shares the guarded join of the other hop.
+	await run(
+		`{ responsible: { or: [{ branch: { id: { eq: "${branch1}" } } }, { branch: { name: { eq: "x" } } }] } }`,
+		SQL`
+			select "root_"."id" as "root_id" from "public"."deal" as "root_"
+			left join "public"."person" as "root_responsible" on "root_"."responsible_id" = "root_responsible"."id"
+			left join "public"."branch" as "root_responsible_branch$$" on "root_responsible"."branch_id" = "root_responsible_branch$$"."id"
+				and coalesce(("root_responsible"."branch_id" in (?, ?) or exists (select 1 from "public"."fee" as "root_responsible_fees"
+					left join "public"."deal" as "root_responsible_fees_deal" on "root_responsible_fees"."deal_id" = "root_responsible_fees_deal"."id"
+					where "root_responsible"."id" = "root_responsible_fees"."person_id" and "root_responsible_fees_deal"."amount" > ?)), false)
+			where ("root_responsible"."branch_id" = ? or "root_responsible_branch$$"."name" = ?)
+		`,
+		[branch1, branch2, 0, branch1, 'x'],
+	)
+})
+
+test('a branch field guard the hop implies only partly stays whole', async () => {
+	// Simplified with the first hop's facts, the guard would also gate the second hop, which tests another branch.
+	await execute({
+		schema,
+		permissions: {
+			...permissions,
+			Person: {
+				predicates: { branchReadable: { and: [{ branch: { id: 'branch' } }, { name: { eq: 'pub' } }] } },
+				operations: { read: { id: true, name: true, fees: true, branch: 'branchReadable' } },
+			},
+		},
+		variables: { branch: { in: [branch1, branch2] } },
+		query:
+			GQL`query { listDeal(filter: { responsible: { or: [{ branch: { id: { eq: "${branch1}" } } }, { branch: { name: { eq: "x" } } }] } }) { id } }`,
+		executes: [{
+			sql: SQL`
+				select "root_"."id" as "root_id" from "public"."deal" as "root_"
+				left join "public"."person" as "root_responsible" on "root_"."responsible_id" = "root_responsible"."id"
+				left join "public"."branch" as "root_responsible_branch$$" on "root_responsible"."branch_id" = "root_responsible_branch$$"."id"
+					and coalesce("root_responsible"."branch_id" in (?, ?) and "root_responsible"."name" = ?, false)
+				where ("root_responsible_branch$$"."id" = ? or "root_responsible_branch$$"."name" = ?)
+			`,
+			parameters: [branch1, branch2, 'pub', branch1, 'x'],
+			response: { rows: [{ root_id: testUuid(1) }] },
+		}],
+		return: { data: { listDeal: [{ id: testUuid(1) }] } },
+	})
+})

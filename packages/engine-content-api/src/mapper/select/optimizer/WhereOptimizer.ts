@@ -122,7 +122,10 @@ export class WhereOptimizer {
 		return result
 	}
 
-	/** The field guard of the relation hop `relationName` of `entity`, simplified with the facts of the hop's condition; undefined when it always holds. */
+	/**
+	 * Undefined when the facts of the hop's condition imply the whole field guard, else the guard unchanged: every hop
+	 * with a field guard on one relation shares one join, so a guard simplified for this hop would apply to its siblings.
+	 */
 	private simplifyFieldGuard(
 		fieldGuard: Input.OptionalWhere,
 		entity: Model.Entity,
@@ -135,14 +138,7 @@ export class WhereOptimizer {
 			return fieldGuard
 		}
 		const replaced = this.replaceFacts(fieldGuard, facts, entity)
-		if (replaced === fieldGuard) {
-			return fieldGuard
-		}
-		const optimized = this.optimizeWhere(replaced, entity, [])
-		if (optimized === true) {
-			return undefined
-		}
-		return optimized === false ? { [entity.primary]: { never: true } } : optimized
+		return replaced !== fieldGuard && this.optimizeWhere(replaced, entity, []) === true ? undefined : fieldGuard
 	}
 
 	/**

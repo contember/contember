@@ -104,13 +104,26 @@ describe('where optimized', () => {
 		)
 	})
 
-	it('simplifies a relation field guard partly implied by the in of its hop', () => {
+	it('drops a relation field guard implied by the in of its hop', () => {
 		assert.deepStrictEqual(
 			whereOptimizer.optimize({
-				author: { id: { in: ['a'] }, [FIELD_GUARD_KEY]: { and: [{ author: { id: { in: ['a', 'b'] } } }, { isPublic: { eq: true } }] } },
+				author: { id: { in: ['a'] }, [FIELD_GUARD_KEY]: { author: { id: { in: ['a', 'b'] } } } },
 			}, model.entities.Article),
-			{ author: { id: { in: ['a'] }, [FIELD_GUARD_KEY]: { isPublic: { eq: true } } } },
+			{ author: { id: { in: ['a'] } } },
 		)
+	})
+
+	it('keeps a relation field guard its hop implies only partly', () => {
+		// Hops with a field guard on one relation share one join, so the guard simplified for this hop would reach its siblings.
+		const where = {
+			author: { id: { in: ['a'] }, [FIELD_GUARD_KEY]: { and: [{ author: { id: { in: ['a', 'b'] } } }, { isPublic: { eq: true } }] } },
+		}
+		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
+	})
+
+	it('does not take eq of one value type as implying in of another', () => {
+		const where = { author: { id: { eq: 1 }, [FIELD_GUARD_KEY]: { author: { id: { in: ['1'] } } } } }
+		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
 	})
 
 	it('keeps a relation field guard its hop admits values outside of', () => {

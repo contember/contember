@@ -1,12 +1,28 @@
-import { ProjectGroupContainer } from '../projectGroup/ProjectGroupContainer.js'
+import { Logger } from '@contember/logger'
+import { ProjectContainerResolver } from '../project/ProjectContainerResolver.js'
+import { TenantContainer } from '@contember/engine-tenant-api'
+
+export interface InitializerProjectGroup {
+	logger: Logger
+	projectContainerResolver: Pick<ProjectContainerResolver, 'getProjectContainer'>
+	tenantContainer: {
+		databaseContext: TenantContainer['databaseContext']
+		migrationsRunner: Pick<TenantContainer['migrationsRunner'], 'run'>
+		projectManager: Pick<TenantContainer['projectManager'], 'getProjects'>
+	}
+}
 
 export class Initializer {
 	constructor(
-		private readonly projectGroupContainer: ProjectGroupContainer,
+		private readonly projectGroupContainer: InitializerProjectGroup,
 	) {}
 
+	/**
+	 * Runs tenant migrations and initializes every project. A project that fails to initialize is logged and skipped,
+	 * so it cannot block the others; the project container resolver retries it on the project's next request.
+	 */
 	public async initialize(): Promise<string[]> {
-		const groupContainer = await this.projectGroupContainer
+		const groupContainer = this.projectGroupContainer
 		const tenantMigrationsLogger = groupContainer.logger.child()
 		const tenantContainer = groupContainer.tenantContainer
 		await tenantContainer.migrationsRunner.run(tenantMigrationsLogger)
@@ -15,7 +31,13 @@ export class Initializer {
 
 		const tenantProjects = await tenantContainer.projectManager.getProjects(tenantContainer.databaseContext)
 		for (const { slug: projectSlug } of tenantProjects) {
-			const projectContainer = await groupContainer.projectContainerResolver.getProjectContainer(projectSlug, { alias: false })
+			let projectContainer
+			try {
+				projectContainer = await groupContainer.projectContainerResolver.getProjectContainer(projectSlug, { alias: false })
+			} catch (e) {
+				groupContainer.logger.error(e, { message: `Project ${projectSlug} failed to initialize, retrying on its next request`, project: projectSlug })
+				continue
+			}
 			if (!projectContainer) {
 				throw new Error()
 			}

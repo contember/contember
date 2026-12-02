@@ -22,9 +22,8 @@ export class Initializer {
 	 * so it cannot block the others; the project container resolver retries it on the project's next request.
 	 */
 	public async initialize(): Promise<string[]> {
-		const groupContainer = this.projectGroupContainer
-		const tenantMigrationsLogger = groupContainer.logger.child()
-		const tenantContainer = groupContainer.tenantContainer
+		const tenantMigrationsLogger = this.projectGroupContainer.logger.child()
+		const tenantContainer = this.projectGroupContainer.tenantContainer
 		await tenantContainer.migrationsRunner.run(tenantMigrationsLogger)
 
 		const projects: string[] = []
@@ -33,9 +32,12 @@ export class Initializer {
 		for (const { slug: projectSlug } of tenantProjects) {
 			let projectContainer
 			try {
-				projectContainer = await groupContainer.projectContainerResolver.getProjectContainer(projectSlug, { alias: false })
+				projectContainer = await this.projectGroupContainer.projectContainerResolver.getProjectContainer(projectSlug, { alias: false })
 			} catch (e) {
-				groupContainer.logger.error(e, { message: `Project ${projectSlug} failed to initialize, retrying on its next request`, project: projectSlug })
+				this.projectGroupContainer.logger.error(e, {
+					message: `Project ${projectSlug} failed to initialize, retrying on its next request`,
+					project: projectSlug,
+				})
 				continue
 			}
 			if (!projectContainer) {

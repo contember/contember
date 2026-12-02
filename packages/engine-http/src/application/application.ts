@@ -57,7 +57,7 @@ export class Application {
 	private websocketRoutes: Route<WebSocketController>[] = []
 
 	private suppressAccessLog: boolean | RegExp
-	private trustedProxies: string[]
+	private trustedProxies: readonly string[] | undefined
 	private forceHttpOkEnabled: boolean
 	private acceptIncomingTrace: AcceptIncomingTraceMode
 	private traceIdResponseHeader: boolean
@@ -72,7 +72,7 @@ export class Application {
 	) {
 		const suppressAccessLogRaw = serverConfig.http?.suppressAccessLog
 		this.suppressAccessLog = suppressAccessLogRaw === true ? true : suppressAccessLogRaw ? new RegExp(suppressAccessLogRaw) : false
-		this.trustedProxies = serverConfig.http?.trustedProxies ?? []
+		this.trustedProxies = serverConfig.http?.trustedProxies
 		this.forceHttpOkEnabled = serverConfig.http?.responseStatusHeader ?? true
 		this.acceptIncomingTrace = serverConfig.telemetry?.traces?.acceptIncoming ?? 'trusted-proxies'
 		this.traceIdResponseHeader = serverConfig.telemetry?.traces?.traceIdResponseHeader ?? false
@@ -482,7 +482,7 @@ export class Application {
 	}
 
 	private withIncomingTrace<T>(request: IncomingMessage, cb: () => T): T {
-		const incoming = resolveIncomingSpanContext(request, { mode: this.acceptIncomingTrace, trustedProxies: this.trustedProxies })
+		const incoming = resolveIncomingSpanContext(request, { mode: this.acceptIncomingTrace, trustedProxies: this.trustedProxies ?? [] })
 		return incoming === undefined ? cb() : withSpanContext(incoming, cb)
 	}
 

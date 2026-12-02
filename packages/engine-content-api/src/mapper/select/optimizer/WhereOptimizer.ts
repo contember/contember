@@ -1,6 +1,6 @@
 import { Input, Model, Writable } from '@contember/schema'
 import { ConditionOptimizer } from './ConditionOptimizer.js'
-import { acceptFieldVisitor, getEntity, isRelation } from '@contember/schema-utils'
+import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import { deepEqual } from '@contember/utilities'
 import { optimizeAnd, optimizeNot, optimizeOr } from './helpers.js'
 import { replaceWhere } from './WhereReplacer.js'
@@ -79,7 +79,70 @@ export class WhereOptimizer {
 		if (changed) {
 			result = this.optimize(result, entity)
 		}
-		return this.simplifyGuardsWithFacts(result, facts, entity, processedRelationPath)
+		// Every caller treats a NULL result like FALSE (a WHERE, `=== true`, CASE WHEN), so the root is not negated.
+		return this.simplifyFieldGuardsWithHopConditions(this.simplifyGuardsWithFacts(result, facts, entity, processedRelationPath), entity, false)
+	}
+
+	/**
+	 * A to-one hop reads its target only where its field guard holds. Where the hop's own `eq` / `in` conditions hold,
+	 * so does every part of the guard they imply, and where they do not, the hop is not TRUE with or without the guard.
+	 * That suffices outside a negation only: under `not`, a masked relation reads NULL where the plain one reads FALSE.
+	 */
+	private simplifyFieldGuardsWithHopConditions(where: Input.OptionalWhere, entity: Model.Entity, negated: boolean): Input.OptionalWhere {
+		let result: Writable<Input.OptionalWhere> = where
+		const write = (key: string, value: Input.OptionalWhere[string]) => {
+			if (result === where) {
+				result = { ...where }
+			}
+			result[key] = value
+		}
+		for (const key in where) {
+			const value = where[key]
+			if ((key === 'and' || key === 'or') && Array.isArray(value)) {
+				const operands: readonly Input.OptionalWhere[] = value
+				const simplified = operands.map(it => this.simplifyFieldGuardsWithHopConditions(it, entity, negated))
+				if (simplified.some((it, index) => it !== operands[index])) {
+					write(key, simplified)
+				}
+			} else if (key === 'not' && isWhere(value)) {
+				const simplified = this.simplifyFieldGuardsWithHopConditions(value, entity, !negated)
+				if (simplified !== value) {
+					write(key, simplified)
+				}
+			} else if (isWhere(value) && key in entity.fields && isRelation(entity.fields[key])) {
+				const target = getEntity(this.model, entity.fields[key].target)
+				const { fieldGuard, where: hopWhere } = splitFieldGuard(value)
+				const simplifiedHop = this.simplifyFieldGuardsWithHopConditions(hopWhere, target, negated)
+				const guard = fieldGuard === undefined || negated ? fieldGuard : this.simplifyFieldGuard(fieldGuard, entity, key, hopWhere)
+				if (guard !== fieldGuard || simplifiedHop !== hopWhere) {
+					write(key, guard === undefined ? simplifiedHop : { ...simplifiedHop, [FIELD_GUARD_KEY]: guard })
+				}
+			}
+		}
+		return result
+	}
+
+	/** The field guard of the relation hop `relationName` of `entity`, simplified with the facts of the hop's condition; undefined when it always holds. */
+	private simplifyFieldGuard(
+		fieldGuard: Input.OptionalWhere,
+		entity: Model.Entity,
+		relationName: string,
+		hopWhere: Input.OptionalWhere,
+	): Input.OptionalWhere | undefined {
+		const target = this.getToOneTarget(entity, relationName)
+		const facts = target === undefined ? [] : columnFacts(hopWhere, target).map(fact => ({ [relationName]: fact }))
+		if (facts.length === 0) {
+			return fieldGuard
+		}
+		const replaced = this.replaceFacts(fieldGuard, facts, entity)
+		if (replaced === fieldGuard) {
+			return fieldGuard
+		}
+		const optimized = this.optimizeWhere(replaced, entity, [])
+		if (optimized === true) {
+			return undefined
+		}
+		return optimized === false ? { [entity.primary]: { never: true } } : optimized
 	}
 
 	/**
@@ -152,9 +215,9 @@ export class WhereOptimizer {
 		return isToOne ? getEntity(this.model, field.target) : undefined
 	}
 
-	/** Replaces every part of `where` equal to a fact with TRUE, following the facts into to-one relations. */
+	/** Replaces every part of `where` equal to or implied by a fact with TRUE, following the facts into to-one relations. */
 	private replaceFacts(where: Input.OptionalWhere, facts: readonly Input.OptionalWhere[], entity: Model.Entity): Input.OptionalWhere {
-		if (facts.some(fact => deepEqual(where, fact))) {
+		if (facts.some(fact => deepEqual(where, fact) || isColumnConditionImplied(where, fact, entity))) {
 			return { [entity.primary]: { always: true } }
 		}
 		let result: Writable<Input.OptionalWhere> = where
@@ -489,3 +552,49 @@ const hasGuards = (value: unknown): boolean => {
 
 /** A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there). */
 const isUsableFact = (fact: Input.OptionalWhere): boolean => Object.keys(fact).length > 0 && !hasGuards(fact)
+
+/** The values an `eq` / `in` column condition admits; undefined for any other condition, which may hold on NULL. */
+const admittedValues = (condition: object): readonly unknown[] | undefined => {
+	const operators = Object.entries(condition).filter(([, value]) => value !== undefined && value !== null)
+	if (operators.length !== 1) {
+		return undefined
+	}
+	const [operator, value] = operators[0]
+	if (operator === 'eq' && isAtomicValue(value)) {
+		return [value]
+	}
+	return operator === 'in' && Array.isArray(value) && value.length > 0 && value.every(isAtomicValue) ? value : undefined
+}
+
+const isAtomicValue = (value: unknown): boolean => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+
+/** The `eq` / `in` column conditions of the top-level AND of `where`. Each holds where `where` does and fails on NULL. */
+const columnFacts = (where: Input.OptionalWhere, entity: Model.Entity): Input.OptionalWhere[] => {
+	const facts: Input.OptionalWhere[] = []
+	for (const key in where) {
+		const value = where[key]
+		if (key === 'and' && Array.isArray(value)) {
+			const operands: readonly (Input.OptionalWhere | null | undefined)[] = value
+			facts.push(...operands.filter(isWhere).flatMap(it => columnFacts(it, entity)))
+		} else if (key in entity.fields && isColumn(entity.fields[key]) && isWhere(value) && admittedValues(value) !== undefined) {
+			facts.push({ [key]: value })
+		}
+	}
+	return facts
+}
+
+/** Whether `where`, a single `eq` / `in` column condition, admits every value the fact's condition on that column admits. */
+const isColumnConditionImplied = (where: Input.OptionalWhere, fact: Input.OptionalWhere, entity: Model.Entity): boolean => {
+	const keys = Object.keys(where).filter(it => where[it] !== undefined && where[it] !== null)
+	if (keys.length !== 1 || !(keys[0] in entity.fields) || !isColumn(entity.fields[keys[0]])) {
+		return false
+	}
+	const condition = where[keys[0]]
+	const factCondition = fact[keys[0]]
+	if (!isWhere(condition) || !isWhere(factCondition)) {
+		return false
+	}
+	const values = admittedValues(condition)
+	const factValues = admittedValues(factCondition)
+	return values !== undefined && factValues !== undefined && factValues.every(it => values.includes(it))
+}

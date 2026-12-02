@@ -95,6 +95,53 @@ describe('where optimized', () => {
 		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
 	})
 
+	it('drops a relation field guard implied by the eq of its hop', () => {
+		assert.deepStrictEqual(
+			whereOptimizer.optimize({
+				author: { id: { eq: 'a' }, [FIELD_GUARD_KEY]: { or: [{ author: { id: { in: ['a', 'b'] } } }, { isPublic: { eq: true } }] } },
+			}, model.entities.Article),
+			{ author: { id: { eq: 'a' } } },
+		)
+	})
+
+	it('simplifies a relation field guard partly implied by the in of its hop', () => {
+		assert.deepStrictEqual(
+			whereOptimizer.optimize({
+				author: { id: { in: ['a'] }, [FIELD_GUARD_KEY]: { and: [{ author: { id: { in: ['a', 'b'] } } }, { isPublic: { eq: true } }] } },
+			}, model.entities.Article),
+			{ author: { id: { in: ['a'] }, [FIELD_GUARD_KEY]: { isPublic: { eq: true } } } },
+		)
+	})
+
+	it('keeps a relation field guard its hop admits values outside of', () => {
+		const where = { author: { id: { in: ['a', 'c'] }, [FIELD_GUARD_KEY]: { author: { id: { in: ['a', 'b'] } } } } }
+		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
+	})
+
+	it('keeps a relation field guard implied by its hop under a negation', () => {
+		// Where the guard fails the masked hop reads NULL, and `not` keeps NULL; the plain hop would read FALSE, negated TRUE.
+		const where = { not: { author: { id: { eq: 'a' }, [FIELD_GUARD_KEY]: { author: { id: { in: ['a', 'b'] } } } } } }
+		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
+	})
+
+	it('keeps a relation field guard when the hop condition holds on NULL', () => {
+		// The masked hop reads a NULL name where the guard fails, so the condition holds there and not on the real row.
+		const where = { author: { name: { isNull: true }, [FIELD_GUARD_KEY]: { author: { name: { isNull: true } } } } }
+		assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Article), where)
+	})
+
+	it('simplifies guards with a condition that implies them on the same row', () => {
+		assert.deepStrictEqual(
+			whereOptimizer.optimize({
+				and: [
+					{ [MASKED_CELL_KEY]: [{ guard: { author: { id: { in: ['a', 'b'] } } }, where: { title: { eq: 'y' } } }] },
+					{ author: { id: { eq: 'a' } } },
+				],
+			}, model.entities.Article),
+			{ and: [{ title: { eq: 'y' } }, { author: { id: { eq: 'a' } } }] },
+		)
+	})
+
 	it('removes unnecessary condition', () => {
 		assert.deepStrictEqual(
 			whereOptimizer.optimize({

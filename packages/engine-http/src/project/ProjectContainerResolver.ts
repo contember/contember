@@ -82,18 +82,18 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 	}
 
 	private async initializeContainer(project: ProjectWithSecrets, logger?: Logger): Promise<ProjectContainer> {
-		const projectConfig = this.projectConfigResolver(project.slug, project.config, project.secrets, this.tenantConfig)
-		const projectContainer = this.projectContainerFactory.createContainer({
-			project: projectConfig,
-		})
 		try {
+			const projectConfig = this.projectConfigResolver(project.slug, project.config, project.secrets, this.tenantConfig)
+			const projectContainer = this.projectContainerFactory.createContainer({
+				project: projectConfig,
+			})
 			await projectContainer.projectInitializer.initialize(logger ?? projectContainer.logger)
+			this.initializationRecorder.succeeded(project.slug)
+			return projectContainer
 		} catch (e) {
 			this.initializationRecorder.failed(project.slug)
 			throw e
 		}
-		this.initializationRecorder.succeeded(project.slug)
-		return projectContainer
 	}
 
 	public async destroyContainer(slug: string): Promise<void> {

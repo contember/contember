@@ -96,7 +96,11 @@ When one broken project must not take the others down, set `CONTEMBER_LAZY_INIT_
 CONTEMBER_LAZY_INIT_FAILED_PROJECTS: "true"
 ```
 
-The engine then logs the failure as an error (reported to Sentry when `SENTRY_DSN` is set), serves the other projects, and initializes the broken one again on its next request; until then its requests fail. With the actions worker, the project's dispatch worker starts on the next project change or restart. The monitoring endpoint exposes `contember_project_initialization_failed{contember_project="…"}`, which is `1` while the last initialization attempt of the project failed; alert on it, since the health check stays green in this state.
+The engine then logs the failure as an error (reported to Sentry when `SENTRY_DSN` is set), serves the other projects, and initializes the broken one again on its next request; until then its requests fail. The health check stays green in this state, so alert on the metric instead: the monitoring endpoint exposes `contember_project_initialization_failed{contember_project="…"}`, which is `1` while the last initialization attempt of the project failed and `0` once one succeeded.
+
+- With the actions worker, the project's webhook dispatch starts only on the next project change (creating, updating or deleting a project, or changing a project secret) or on a restart, even after a request has brought the project back and the metric shows `0`.
+- With `CONTEMBER_WORKER_COUNT` set, the monitoring endpoint reports the worker processes only, so a project that failed at boot shows `1` once a worker has tried it, usually on its first request.
+- The series of a project that is deleted while failing stays until the engine restarts.
 
 #### Lock waits during migrations
 

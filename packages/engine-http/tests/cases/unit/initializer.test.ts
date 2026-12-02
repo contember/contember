@@ -23,7 +23,9 @@ const unavailable = (): never => {
 
 const loginFailure = () => new Error('password authentication failed for user "broken"')
 
-const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boolean }) => {
+const createHarness = (
+	{ lazyInitFailedProjects, brokenFailsIn = 'login' }: { lazyInitFailedProjects: boolean; brokenFailsIn?: 'login' | 'config' },
+) => {
 	const loggerHandler = new TestLoggerHandler()
 	const logger = createLogger(loggerHandler)
 	const sentryReports: { error: unknown; project: string | undefined }[] = []
@@ -74,7 +76,7 @@ const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boo
 			projectInitializer: createMock<ProjectInitializer>({
 				initialize: async () => {
 					initializeCalls.set(project.slug, (initializeCalls.get(project.slug) ?? 0) + 1)
-					if (project.slug === 'broken' && brokenLoginFails) {
+					if (project.slug === 'broken' && brokenFailsIn === 'login' && brokenLoginFails) {
 						throw loginFailure()
 					}
 				},
@@ -90,7 +92,12 @@ const createHarness = ({ lazyInitFailedProjects }: { lazyInitFailedProjects: boo
 	})
 	const resolver = new ProjectContainerResolver(
 		factory,
-		(slug): ProjectConfig => ({ slug, name: slug, stages: [], db }),
+		(slug): ProjectConfig => {
+			if (slug === 'broken' && brokenFailsIn === 'config') {
+				throw new Error('ENV variable "BROKEN_DB_PASSWORD" not found.')
+			}
+			return { slug, name: slug, stages: [], db }
+		},
 		{
 			getProjectState: async () => 'valid',
 			getProjectWithSecretsBySlug: async (_db, slug) => projects.find(it => it.slug === slug) ?? null,
@@ -167,6 +174,14 @@ describe('engine boot with a project whose database login fails, with lazyInitFa
 		const healthy = await resolver.getProjectContainer('healthy')
 		expect(healthy?.project.slug).toBe('healthy')
 		expect(initializeCalls.get('healthy')).toBe(1)
+	})
+
+	test('a project whose config cannot be resolved is reported the same way', async () => {
+		const { initializer, sentryReports, initializationFailed } = createHarness({ lazyInitFailedProjects: true, brokenFailsIn: 'config' })
+
+		expect(await initializer.initialize()).toEqual(['healthy'])
+		expect(sentryReports.map(it => it.project)).toEqual(['broken'])
+		expect(await initializationFailed()).toEqual({ healthy: 0, broken: 1 })
 	})
 
 	test('the broken project is initialized again on its next request', async () => {

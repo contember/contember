@@ -1,4 +1,13 @@
-import { GraphQLError, GraphQLScalarType, Kind } from 'graphql'
+import { ASTNode, GraphQLError, GraphQLScalarType, Kind } from 'graphql'
+
+const parseDate = (value: string, node?: ASTNode): Date => {
+	const date = new Date(value)
+	// An Invalid Date would otherwise reach SQL as "0NaN-NaN-NaN…" and fail there as a database error.
+	if (Number.isNaN(date.getTime())) {
+		throw new GraphQLError(`DateTime cannot represent an invalid date: ${JSON.stringify(value)}`, { nodes: node })
+	}
+	return date
+}
 
 export const DateTimeType = new GraphQLScalarType<Date | null, string | null>({
 	name: 'DateTime',
@@ -10,12 +19,12 @@ export const DateTimeType = new GraphQLScalarType<Date | null, string | null>({
 		if (typeof value !== 'string') {
 			throw new GraphQLError('DateTime cannot represent a non string value')
 		}
-		return new Date(value)
+		return parseDate(value)
 	},
 	parseLiteral(ast) {
-		if (ast.kind === Kind.STRING) {
-			return new Date(ast.value)
+		if (ast.kind !== Kind.STRING) {
+			throw new GraphQLError('DateTime cannot represent a non string value', { nodes: ast })
 		}
-		return null
+		return parseDate(ast.value, ast)
 	},
 })

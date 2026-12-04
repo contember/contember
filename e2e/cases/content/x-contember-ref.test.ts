@@ -60,6 +60,9 @@ test('Content API: X-Contember-Ref header', async () => {
 		})
 		.expect(200)
 	const eventKey = response.get('X-Contember-Ref')
+	if (eventKey === undefined) {
+		throw new Error('the response carries no X-Contember-Ref')
+	}
 	await tester(
 		gql`
 			query {

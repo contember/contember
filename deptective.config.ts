@@ -1,27 +1,23 @@
 import type { DepsLintConfig } from 'deptective'
 
+const allowedUnusedDependencies = [
+	'pg',
+	// types-only: published declarations import 'pg'
+	'@types/pg',
+	'graphql',
+	'graphql-ts-client-api',
+]
+
 export default {
 	globalModules: [],
 	ignoredPackages: ['@contember/playground'],
-	allowedUnusedDependencies: [
-		'@popperjs/core',
-		'@aws-sdk/signature-v4-crt',
-		'pg',
-		// types-only: published declarations import 'pg'
-		'@types/pg',
-		'graphql',
-		'graphql-ts-client-api',
-		'react-dom',
-	],
+	allowedUnusedDependencies,
 	allowedDirectoryImports: [
 		'react-dom/client',
 		'yawn-yaml/cjs',
-		'nodemailer/lib/mailer',
-		'nodemailer/lib/smtp-transport',
-		'nodemailer/lib/smtp-pool',
-		'nodemailer/lib/sendmail-transport',
-		'nodemailer/lib/ses-transport',
-		'crypto-js/sha256',
-		'crypto-js/enc-hex',
 	],
+	packageOverrides: {
+		// provides the react-dom peer of its @radix-ui/* dependencies
+		'@contember/react-ui-lib-base': { allowedUnusedDependencies: [...allowedUnusedDependencies, 'react-dom'] },
+	},
 } satisfies Partial<DepsLintConfig>

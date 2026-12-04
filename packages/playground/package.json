@@ -26,7 +26,6 @@
     "@faker-js/faker": "catalog:",
     "graphql": "catalog:",
     "lucide-react": "catalog:",
-    "qrcode-generator": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "tailwindcss": "catalog:",

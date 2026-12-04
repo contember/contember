@@ -39,7 +39,6 @@
     "dprint": "^0.52.0",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "supertest": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
   },
@@ -114,7 +113,6 @@
       "slate": "^0.123.0",
       "slate-history": "^0.113.1",
       "slate-react": "^0.123.0",
-      "supertest": "^7.2.2",
       "tailwind-merge": "^3.5.0",
       "@tailwindcss/cli": "^4.2.1",
       "tailwindcss": "^4.2.1",

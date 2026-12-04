@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
-import supertest from 'supertest'
 import { c, createSchema } from '@contember/schema-definition'
-import { apiUrl, createTester, gql } from '../../src/tester.js'
+import { apiRequest, createTester, gql } from '../../src/tester.js'
 
 namespace PrimaryReadModel {
 	export class Article {
@@ -29,8 +28,7 @@ test('Content API accepts forced primary reads and exposes the mutation marker t
 	expect(query.body.data).toEqual({ listArticle: [{ title: 'Fresh' }] })
 	expect(query.get('X-Contember-Mutation')).toBeUndefined()
 
-	const preflight = await supertest(apiUrl)
-		.options(`/content/${tester.projectSlug}/live`)
+	const preflight = await apiRequest('OPTIONS', `/content/${tester.projectSlug}/live`)
 		.set('Origin', 'https://admin.example.com')
 		.set('Access-Control-Request-Method', 'POST')
 		.set('Access-Control-Request-Headers', 'content-type,authorization,x-contember-force-primary')

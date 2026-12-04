@@ -20,6 +20,8 @@ afterEach(() => {
 	cleanup()
 	if (storageDescriptor) {
 		Object.defineProperty(globalThis, 'localStorage', storageDescriptor)
+	} else {
+		Reflect.deleteProperty(globalThis, 'localStorage')
 	}
 })
 

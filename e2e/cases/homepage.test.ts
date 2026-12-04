@@ -1,10 +1,8 @@
 import { test } from 'bun:test'
-import supertest from 'supertest'
-import { apiUrl } from '../src/tester.js'
+import { apiRequest } from '../src/tester.js'
 
 test('show homepage', async () => {
-	await supertest(apiUrl)
-		.get('/')
+	await apiRequest('GET', '/')
 		.expect(200)
 		.expect('App is running')
 })

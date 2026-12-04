@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
-import supertest from 'supertest'
-import { apiUrl, createTester, executeGraphql, rand, rootToken } from '../../src/tester.js'
+import { apiRequest, createTester, executeGraphql, rand, rootToken } from '../../src/tester.js'
 import { emptySchema } from '@contember/schema-utils'
 
 const SOCKET_IP = '203.0.113.10' // pretend "proxy/socket" IP, seen via X-Forwarded-For
@@ -13,8 +12,7 @@ interface GraphqlBody {
 }
 
 const tenantWithHeaders = async (token: string, body: GraphqlBody, headers: Record<string, string> = {}) => {
-	const req = supertest(apiUrl)
-		.post('/tenant')
+	const req = apiRequest('POST', '/tenant')
 		.set('Authorization', `Bearer ${token}`)
 		.set('X-Forwarded-For', SOCKET_IP)
 	for (const [name, value] of Object.entries(headers)) {

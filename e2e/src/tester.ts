@@ -1,5 +1,4 @@
 import nodeAssert from 'node:assert'
-import supertest from 'supertest'
 import { Schema } from '@contember/schema'
 import {
 	Migration,
@@ -12,27 +11,20 @@ import {
 import { emptySchema } from '@contember/schema-utils'
 import { afterEach, beforeEach, expect } from 'bun:test'
 import { TenantClient } from './TenantClient.js'
+import { testRequest } from './request.js'
 
 export const rootToken = String(process.env.CONTEMBER_ROOT_TOKEN)
 export const loginToken = String(process.env.CONTEMBER_LOGIN_TOKEN)
 export const apiUrl = String(process.env.CONTEMBER_API_URL)
+
+/** A request to the engine under test; awaiting it sends it. */
+export const apiRequest = (method: string, path: string) => testRequest(method, apiUrl + path)
 
 // Used to allow prettier formatting of GraphQL queries
 export const gql = (strings: TemplateStringsArray) => {
 	nodeAssert.strictEqual(strings.length, 1)
 	return strings[0]
 }
-
-let latestError: any = null
-beforeEach(() => {
-	latestError = null
-})
-
-afterEach(() => {
-	// if (latestError !== null && ctx.task.result.state === 'fail') {
-	// 	console.error(latestError)
-	// }
-})
 
 // PoC: when set, every GraphQL request carries the test-session header, so the engine
 // (with CONTEMBER_TEST_TRANSACTIONS=true) routes it through a rolled-back transaction.
@@ -43,35 +35,29 @@ export const executeGraphql = (
 	query: string,
 	options: { authorizationToken?: string; variables?: Record<string, any>; keepExtensions?: boolean },
 ) => {
-	const request = supertest(apiUrl)
-		.post(path)
+	const request = apiRequest('POST', path)
 		.set('Authorization', 'Bearer ' + (options.authorizationToken || rootToken))
-	if (testSessionToken) {
-		request.set('X-Contember-Test-Session', testSessionToken)
-	}
-	const result = request
 		.send({
 			query,
 			variables: options.variables || {},
 		})
-	result.on('error', e => {
-		latestError = e
-	})
-	result.on('response', e => {
-		// The tests assert on `body.data`, which the API leaves null once a request errors out. Reporting just that
-		// null names nothing, so put whatever came back in the log — otherwise a failure here, and an intermittent
-		// one especially, carries no way to tell what went wrong.
-		const errors = e.body?.errors
-		if (Array.isArray(errors) && errors.length > 0) {
-			console.error(`GraphQL errors from POST ${path}: ${JSON.stringify(errors)}`)
-		}
-		if (!options.keepExtensions && 'extensions' in e.body) {
-			const { extensions, ...rest } = e.body
-			e.body = rest
-		}
-	})
-
-	return result
+		.onResponse(response => {
+			// The tests assert on `body.data`, which the API leaves null once a request errors out. Reporting just that
+			// null names nothing, so put whatever came back in the log — otherwise a failure here, and an intermittent
+			// one especially, carries no way to tell what went wrong.
+			const errors = response.body?.errors
+			if (Array.isArray(errors) && errors.length > 0) {
+				console.error(`GraphQL errors from POST ${path}: ${JSON.stringify(errors)}`)
+			}
+			if (!options.keepExtensions && 'extensions' in response.body) {
+				const { extensions, ...rest } = response.body
+				response.body = rest
+			}
+		})
+	if (testSessionToken) {
+		request.set('X-Contember-Test-Session', testSessionToken)
+	}
+	return request
 }
 
 const createMigrations = (schema: Schema) => {

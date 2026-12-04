@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
-import supertest from 'supertest'
 import { emptySchema } from '@contember/schema-utils'
-import { apiUrl, createTester, executeGraphql, rand, rootToken } from '../src/tester.js'
+import { apiRequest, apiUrl, createTester, executeGraphql, rand, rootToken } from '../src/tester.js'
 
 const signInMutation = `mutation($email: String!, $password: String!) {
 	signIn(email: $email, password: $password) {
@@ -22,10 +21,10 @@ const grantRolesMutation = `mutation($identityId: String!, $roles: [String!]!) {
  * for the browser the panel actually runs in; it is a CSRF signal, not authentication of direct clients.
  */
 const postAnonymous = (path: string, query: string, variables: Record<string, unknown> = {}) =>
-	supertest(apiUrl).post(path).set('Sec-Fetch-Site', 'same-origin').send({ query, variables })
+	apiRequest('POST', path).set('Sec-Fetch-Site', 'same-origin').send({ query, variables })
 
 const post = (path: string, query: string, token: string, variables: Record<string, unknown> = {}) =>
-	supertest(apiUrl).post(path).set('Authorization', `Bearer ${token}`).send({ query, variables })
+	apiRequest('POST', path).set('Authorization', `Bearer ${token}`).send({ query, variables })
 
 test('the panel API signs in an anonymous caller with the injected login token', async () => {
 	const tester = await createTester(emptySchema)
@@ -47,17 +46,17 @@ test('the anonymous tenant path is same-origin only', async () => {
 
 	// Not the access gate, so it must not carry the gate's header — the panel would otherwise read a
 	// refused cross-origin call as "this identity may not be here" and sign the user out.
-	await supertest(apiUrl).post('/panel/api/tenant').set('Origin', 'https://evil.example.com').send(body)
+	await apiRequest('POST', '/panel/api/tenant').set('Origin', 'https://evil.example.com').send(body)
 		.expect(403)
 		.expect(res => {
 			if (res.headers['x-contember-panel-error'] !== undefined) {
 				throw new Error('a cross-origin refusal must not look like a panel access denial')
 			}
 		})
-	await supertest(apiUrl).post('/panel/api/tenant').set('Sec-Fetch-Site', 'cross-site').send(body).expect(403)
+	await apiRequest('POST', '/panel/api/tenant').set('Sec-Fetch-Site', 'cross-site').send(body).expect(403)
 	// A subdomain the attacker controls is not the panel's origin either.
-	await supertest(apiUrl).post('/panel/api/tenant').set('Sec-Fetch-Site', 'same-site').send(body).expect(403)
-	await supertest(apiUrl).post('/panel/api/tenant').set('Sec-Fetch-Site', 'same-origin').send(body).expect(200)
+	await apiRequest('POST', '/panel/api/tenant').set('Sec-Fetch-Site', 'same-site').send(body).expect(403)
+	await apiRequest('POST', '/panel/api/tenant').set('Sec-Fetch-Site', 'same-origin').send(body).expect(200)
 })
 
 test('the anonymous tenant path requires same-origin browser signals', async () => {
@@ -65,9 +64,9 @@ test('the anonymous tenant path requires same-origin browser signals', async () 
 	const email = `panel-${rand()}@doe.com`
 	const body = { query: signInMutation, variables: { email, password: 'HWGA51KKpJ4lSW' } }
 
-	await supertest(apiUrl).post('/panel/api/tenant').send(body).expect(403)
+	await apiRequest('POST', '/panel/api/tenant').send(body).expect(403)
 	// An `Origin` naming this host is accepted: browsers that predate `Sec-Fetch-Site` still send it.
-	await supertest(apiUrl).post('/panel/api/tenant').set('Origin', apiUrl).send(body).expect(200)
+	await apiRequest('POST', '/panel/api/tenant').set('Origin', apiUrl).send(body).expect(200)
 })
 
 test('the panel content and system mounts refuse an anonymous caller', async () => {

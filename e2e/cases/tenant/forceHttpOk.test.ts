@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
-import supertest from 'supertest'
-import { apiUrl, rootToken } from '../../src/tester.js'
+import { apiRequest, rootToken } from '../../src/tester.js'
 
 const meQuery = `query { me { id } }`
 const invalidToken = 'invalidtoken0000000000000000000000000000000000000000'
@@ -14,16 +13,14 @@ const invalidToken = 'invalidtoken0000000000000000000000000000000000000000'
 // shouldForceHttpOk unit tests in packages/engine-http.
 
 test('auth failure returns 401 by default (no force-ok header)', async () => {
-	const resp = await supertest(apiUrl)
-		.post('/tenant')
+	const resp = await apiRequest('POST', '/tenant')
 		.set('Authorization', 'Bearer ' + invalidToken)
 		.send({ query: meQuery })
 	expect(resp.status).toBe(401)
 })
 
 test('X-Contember-Force-Ok coerces auth failure to HTTP 200 with errors in body', async () => {
-	const resp = await supertest(apiUrl)
-		.post('/tenant')
+	const resp = await apiRequest('POST', '/tenant')
 		.set('Authorization', 'Bearer ' + invalidToken)
 		.set('X-Contember-Force-Ok', 'true')
 		.send({ query: meQuery })
@@ -34,8 +31,7 @@ test('X-Contember-Force-Ok coerces auth failure to HTTP 200 with errors in body'
 })
 
 test('X-Contember-Force-Ok=false (falsy) does not coerce an auth failure', async () => {
-	const resp = await supertest(apiUrl)
-		.post('/tenant')
+	const resp = await apiRequest('POST', '/tenant')
 		.set('Authorization', 'Bearer ' + invalidToken)
 		.set('X-Contember-Force-Ok', 'false')
 		.send({ query: meQuery })
@@ -44,8 +40,7 @@ test('X-Contember-Force-Ok=false (falsy) does not coerce an auth failure', async
 })
 
 test('X-Contember-Force-Ok leaves a genuine 200 success untouched (no original-status header)', async () => {
-	const resp = await supertest(apiUrl)
-		.post('/tenant')
+	const resp = await apiRequest('POST', '/tenant')
 		.set('Authorization', 'Bearer ' + rootToken)
 		.set('X-Contember-Force-Ok', 'true')
 		.send({ query: meQuery })
@@ -56,8 +51,7 @@ test('X-Contember-Force-Ok leaves a genuine 200 success untouched (no original-s
 })
 
 test('X-Contember-Force-Ok coerces auth failure on the system API', async () => {
-	const resp = await supertest(apiUrl)
-		.post('/system/nonexistent')
+	const resp = await apiRequest('POST', '/system/nonexistent')
 		.set('Authorization', 'Bearer ' + invalidToken)
 		.set('X-Contember-Force-Ok', 'true')
 		.send({ query: `query { stages { id } }` })
@@ -66,8 +60,7 @@ test('X-Contember-Force-Ok coerces auth failure on the system API', async () => 
 })
 
 test('X-Contember-Force-Ok coerces auth failure on the content API', async () => {
-	const resp = await supertest(apiUrl)
-		.post('/content/nonexistent/live')
+	const resp = await apiRequest('POST', '/content/nonexistent/live')
 		.set('Authorization', 'Bearer ' + invalidToken)
 		.set('X-Contember-Force-Ok', 'true')
 		.send({ query: `query { __typename }` })

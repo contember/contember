@@ -1,4 +1,5 @@
 import { HttpController } from '../application/index.js'
+import { readFormBody } from '../application/requestBody.js'
 import { HttpErrorResponse, HttpResponse } from '../common/index.js'
 
 /**
@@ -29,7 +30,8 @@ export class OidcBackchannelLogoutMiddlewareFactory {
 				return new HttpErrorResponse(400, 'Missing "provider" query parameter')
 			}
 
-			const body = koa.request.body
+			// the engine parses only JSON globally (CSRF); this route must accept the spec's form encoding
+			const body = (await readFormBody(koa)) ?? koa.request.body
 			const logoutToken = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).logout_token : undefined
 			if (typeof logoutToken !== 'string' || logoutToken === '') {
 				return new HttpErrorResponse(400, 'Missing "logout_token"')

@@ -9,7 +9,7 @@ import { FingerCrossedLoggerHandler, Logger } from '@contember/logger'
 import { ServerConfig } from '../config/config.js'
 import { createCompressionMiddleware } from './compression.js'
 import { createCorsMiddleware } from './cors.js'
-import { createRequestBodyMiddleware, defaultFormBodyLimit, defaultJsonBodyLimit } from './requestBody.js'
+import { createRequestBodyMiddleware, defaultJsonBodyLimit } from './requestBody.js'
 import stream, { Duplex, Readable } from 'node:stream'
 import { ProjectGroupResolver } from '../projectGroup/ProjectGroupResolver.js'
 import { ProjectGroupContainer } from '../projectGroup/ProjectGroupContainer.js'
@@ -130,10 +130,7 @@ export class Application {
 			koa.use(middleware)
 		}
 		koa.use(createCompressionMiddleware())
-		koa.use(createRequestBodyMiddleware({
-			json: this.serverConfig.http?.requestBodySize ?? defaultJsonBodyLimit,
-			form: defaultFormBodyLimit,
-		}))
+		koa.use(createRequestBodyMiddleware(this.serverConfig.http?.requestBodySize ?? defaultJsonBodyLimit))
 		koa.use(createCorsMiddleware({ exposeHeaders: ['X-Contember-Mutation'] }))
 		const versionMatch = this.version?.match(/^(0\.\d+|\d+)/)
 		const versionSimplified = versionMatch?.[1] ?? 'unknown'

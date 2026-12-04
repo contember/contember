@@ -43,8 +43,7 @@
     "graphql-ts-client-api": "catalog:"
   },
   "peerDependencies": {
-    "react": "catalog:",
-    "react-dom": "catalog:"
+    "react": "catalog:"
   },
   "devDependencies": {
     "react": "catalog:",

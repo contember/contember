@@ -41,14 +41,6 @@
         "@contember/utilities": "workspace:*",
         "chevrotain": "catalog:",
       },
-      "devDependencies": {
-        "react": "catalog:",
-        "react-dom": "catalog:",
-      },
-      "peerDependencies": {
-        "react": "catalog:",
-        "react-dom": "catalog:",
-      },
     },
     "packages/binding-legacy": {
       "name": "@contember/binding-legacy",
@@ -106,7 +98,6 @@
       "name": "@contember/cli-common",
       "version": "2.2.0-alpha.25",
       "devDependencies": {
-        "@types/js-yaml": "catalog:",
         "@types/node": "catalog:",
       },
     },
@@ -629,7 +620,6 @@
         "@tailwindcss/vite": "catalog:",
         "graphql": "catalog:",
         "lucide-react": "catalog:",
-        "qrcode-generator": "catalog:",
         "react": "catalog:",
         "react-dom": "catalog:",
         "tailwindcss": "catalog:",
@@ -742,11 +732,9 @@
       },
       "devDependencies": {
         "react": "catalog:",
-        "react-dom": "catalog:",
       },
       "peerDependencies": {
         "react": "catalog:",
-        "react-dom": "catalog:",
       },
     },
     "packages/react-client-tenant": {
@@ -767,7 +755,6 @@
       },
       "peerDependencies": {
         "react": "catalog:",
-        "react-dom": "catalog:",
       },
     },
     "packages/react-dataview": {
@@ -800,13 +787,10 @@
       },
       "devDependencies": {
         "@types/react": "catalog:",
-        "@types/react-dom": "catalog:",
         "react": "catalog:",
-        "react-dom": "catalog:",
       },
       "peerDependencies": {
         "react": "catalog:",
-        "react-dom": "catalog:",
       },
     },
     "packages/react-form": {
@@ -1108,11 +1092,11 @@
         "lucide-react": "catalog:",
         "qrcode-generator": "catalog:",
         "react": "catalog:",
-        "react-dom": "catalog:",
       },
       "devDependencies": {
         "@contember/graphql-client": "workspace:*",
         "@testing-library/react": "catalog:",
+        "react-dom": "catalog:",
       },
     },
     "packages/react-uploader": {

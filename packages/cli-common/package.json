@@ -23,7 +23,6 @@
     }
   },
   "devDependencies": {
-    "@types/js-yaml": "catalog:",
     "@types/node": "catalog:"
   },
   "type": "module",

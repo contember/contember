@@ -1,11 +1,12 @@
 import { IncomingMessage } from 'node:http'
 import { Readable, Transform } from 'node:stream'
 import { createBrotliDecompress, createUnzip } from 'node:zlib'
+import { HttpErrorResponse } from '../common/index.js'
 import { KoaContext, KoaMiddleware } from './types.js'
 
 declare module 'koa' {
 	interface Request {
-		/** The parsed JSON or form body; `{}` for any other content type. */
+		/** The parsed JSON body; `{}` for any other content type. */
 		body?: unknown
 	}
 }
@@ -255,34 +256,24 @@ export const parseFormBody = (text: string): Record<string, string | string[]> =
 export const defaultJsonBodyLimit = 1024 ** 2
 export const defaultFormBodyLimit = 56 * 1024
 
-/** Bytes after decompression. */
-export interface RequestBodyLimits {
-	readonly json: number
-	readonly form: number
-}
-
-const parseBody = async (ctx: KoaContext<unknown>, limits: RequestBodyLimits): Promise<unknown> => {
-	const type = parseMediaType(ctx.get('Content-Type'))
-	if (type !== undefined && jsonTypes.has(type)) {
-		const parsed = parseJsonBody(await readRequestText(ctx.req, limits.json))
-		return parsed.ok ? parsed.value : ctx.throw(400)
-	}
-	if (type === formType) {
-		return parseFormBody(await readRequestText(ctx.req, limits.form))
-	}
-	return {}
-}
-
 /**
- * Parses JSON and form bodies into `ctx.request.body`, unless an earlier middleware set it. Other content types are not
- * read, so a handler can still stream the request (the import API reads `application/x-ndjson` itself).
+ * Parses JSON bodies into `ctx.request.body`, unless an earlier middleware set it; any other content type is `{}` and
+ * left unread. Form bodies are not parsed here: a cross-site HTML form can send them without a CORS preflight, so only
+ * a route that needs one reads it, through `readFormBody`. A handler can also stream the request itself (the import API
+ * reads `application/x-ndjson`).
  */
-export const createRequestBodyMiddleware = (limits: RequestBodyLimits): KoaMiddleware<unknown> => async (ctx, next) => {
+export const createRequestBodyMiddleware = (jsonLimit: number): KoaMiddleware<unknown> => async (ctx, next) => {
 	if (ctx.request.body !== undefined) {
 		return await next()
 	}
+	const type = parseMediaType(ctx.get('Content-Type'))
+	if (type === undefined || !jsonTypes.has(type)) {
+		ctx.request.body = {}
+		return await next()
+	}
+	let text: string
 	try {
-		ctx.request.body = await parseBody(ctx, limits)
+		text = await readRequestText(ctx.req, jsonLimit)
 	} catch (error) {
 		if (error instanceof BodyReadError) {
 			const { status, message } = error.failure
@@ -291,5 +282,28 @@ export const createRequestBodyMiddleware = (limits: RequestBodyLimits): KoaMiddl
 		}
 		throw error
 	}
+	const parsed = parseJsonBody(text)
+	ctx.request.body = parsed.ok ? parsed.value : ctx.throw(400)
 	await next()
+}
+
+/**
+ * Reads an `application/x-www-form-urlencoded` body, for a route that has to accept one (OIDC back-channel logout);
+ * `undefined` for any other content type, whose body stays unread. A read failure throws an `HttpErrorResponse`.
+ */
+export const readFormBody = async (
+	ctx: KoaContext<unknown>,
+	limit: number = defaultFormBodyLimit,
+): Promise<Record<string, string | string[]> | undefined> => {
+	if (parseMediaType(ctx.get('Content-Type')) !== formType) {
+		return undefined
+	}
+	try {
+		return parseFormBody(await readRequestText(ctx.req, limit))
+	} catch (error) {
+		if (error instanceof BodyReadError) {
+			throw new HttpErrorResponse(error.failure.status, error.failure.message)
+		}
+		throw error
+	}
 }

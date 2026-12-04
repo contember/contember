@@ -22,7 +22,7 @@ import { ForbiddenError } from '@contember/graphql-utils'
 import { createLogger, TestLoggerHandler, withLogger } from '@contember/logger'
 import { Schema } from '@contember/schema'
 import { AllowAllPermissionFactory, c, createSchema } from '@contember/schema-definition'
-import { createRequestBodyMiddleware, defaultFormBodyLimit, defaultJsonBodyLimit } from '../../../src/application/requestBody.js'
+import { createRequestBodyMiddleware, defaultJsonBodyLimit } from '../../../src/application/requestBody.js'
 import { ContentApiSpecificCache } from '../../../src/content/ContentApiSpecificCache.js'
 import { ContentGraphqlContext } from '../../../src/content/ContentGraphqlContext.js'
 import { ContentGraphQLEngine, ContentGraphQLEngineResolver } from '../../../src/content/ContentGraphQLEngine.js'
@@ -251,7 +251,7 @@ const request = async (engine: ContentGraphQLEngine, role: string, query: string
 	const result = await schemaFactories[engine].create(schema, { projectRoles: [role] }, project)
 	const handler = new ContentQueryHandlerFactory(false).create(result.schema)
 	const app = new Koa()
-	app.use(createRequestBodyMiddleware({ json: defaultJsonBodyLimit, form: defaultFormBodyLimit }))
+	app.use(createRequestBodyMiddleware(defaultJsonBodyLimit))
 	app.use(async context => {
 		await withLogger(
 			createLogger(new TestLoggerHandler()),

@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { OidcBackchannelLogoutMiddlewareFactory } from '../../../src/tenant/OidcBackchannelLogoutMiddlewareFactory.js'
 import { HttpContext } from '../../../src/application/index.js'
+import { IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
 
 type LogoutResult = Awaited<ReturnType<any>>
 
@@ -8,6 +10,8 @@ const createContext = (opts: {
 	method?: string
 	provider?: string | null
 	body?: unknown
+	/** sent as `application/x-www-form-urlencoded`, which the global body parser leaves unread */
+	formBody?: string
 	logout?: (db: unknown, slug: string, token: string) => Promise<LogoutResult>
 }) => {
 	const responseHeaders: Record<string, string> = {}
@@ -16,9 +20,17 @@ const createContext = (opts: {
 	if (opts.provider) {
 		url.searchParams.set('provider', opts.provider)
 	}
+	const req = new IncomingMessage(new Socket())
+	if (opts.formBody !== undefined) {
+		req.headers = { 'content-type': 'application/x-www-form-urlencoded' }
+		req.push(opts.formBody)
+		req.push(null)
+	}
 	const ctx = {
 		url,
 		koa: {
+			req,
+			get: (name: string) => String(req.headers[name.toLowerCase()] ?? ''),
 			request: {
 				method: opts.method ?? 'POST',
 				body: opts.body,
@@ -59,6 +71,20 @@ test('valid logout token → 200 and revokes via the manager', async () => {
 	expect(JSON.parse(response?.body as string)).toEqual({ ok: true, revoked: 2 })
 	expect(responseHeaders['cache-control']).toBe('no-store')
 	expect(calls).toEqual([{ slug: 'corp', token: 'TOKEN-123' }])
+})
+
+test('form-encoded logout token, the encoding the spec mandates → 200', async () => {
+	const { ctx, calls } = createContext({ provider: 'corp', body: {}, formBody: 'logout_token=TOKEN-FORM' })
+	const response = await controller(ctx)
+	expect(response?.code).toBe(200)
+	expect(calls).toEqual([{ slug: 'corp', token: 'TOKEN-FORM' }])
+})
+
+test('form body without logout_token → 400', async () => {
+	const { ctx, calls } = createContext({ provider: 'corp', body: {}, formBody: 'other=1' })
+	const response = await controller(ctx)
+	expect(response?.code).toBe(400)
+	expect(calls).toHaveLength(0)
 })
 
 test('non-POST method → 405, manager not called', async () => {

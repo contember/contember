@@ -9,8 +9,10 @@ import {
 	parseFormBody,
 	parseJsonBody,
 	parseMediaType,
+	readFormBody,
 	readRequestText,
 } from '../../../src/application/requestBody.js'
+import { HttpErrorResponse } from '../../../src/common/index.js'
 
 describe('parseByteSize', () => {
 	test('reads plain bytes and binary units', () => {
@@ -155,7 +157,7 @@ describe('request body middleware', () => {
 		const koa = new Koa()
 		koa.silent = true
 		koa.on('error', error => errors.push(error))
-		koa.use(createRequestBodyMiddleware({ json: 1000, form: 50 }))
+		koa.use(createRequestBodyMiddleware(1000))
 		koa.use(async ctx => {
 			if (ctx.get('Content-Type') === 'application/x-ndjson') {
 				let text = ''
@@ -177,10 +179,18 @@ describe('request body middleware', () => {
 
 	const json = { 'Content-Type': 'application/json' }
 
-	test('parses JSON and form bodies', async () => {
+	test('parses JSON bodies', async () => {
 		expect((await send(port, json, '{"a":1}')).body).toBe('{"body":{"a":1}}')
-		expect((await send(port, { 'Content-Type': 'application/x-www-form-urlencoded' }, 'a=1')).body).toBe('{"body":{"a":"1"}}')
 		expect((await send(port, { 'Content-Type': 'application/vnd.api+json' }, '{"b":2}')).body).toBe('{"body":{"b":2}}')
+	})
+
+	test('a body an HTML form can send cross-site without a preflight is not parsed', async () => {
+		const query = 'query=mutation%7Bx%7D'
+		expect((await send(port, { 'Content-Type': 'application/x-www-form-urlencoded' }, query)).body).toBe('{"body":{}}')
+		expect((await send(port, { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, query)).body).toBe('{"body":{}}')
+		expect((await send(port, { 'Content-Type': 'text/plain' }, '{"query":"mutation{x}"}')).body).toBe('{"body":{}}')
+		const multipart = '--b\r\nContent-Disposition: form-data; name="query"\r\n\r\nmutation{x}\r\n--b--\r\n'
+		expect((await send(port, { 'Content-Type': 'multipart/form-data; boundary=b' }, multipart)).body).toBe('{"body":{}}')
 	})
 
 	test('other content types are not read', async () => {
@@ -205,7 +215,6 @@ describe('request body middleware', () => {
 		// a declared length over the limit is refused before any of the body arrives
 		const declaredOnly = ['POST / HTTP/1.1', 'Host: localhost', 'Content-Type: application/json', 'Content-Length: 2000', '', '']
 		expect(await sendRaw(port, declaredOnly.join('\r\n'))).toStartWith('HTTP/1.1 413 ')
-		expect(await send(port, { 'Content-Type': 'application/x-www-form-urlencoded' }, `a=${'x'.repeat(50)}`)).toMatchObject({ status: 413 })
 		expect(await send(port, json, `{"a":"${'x'.repeat(992)}"}`)).toMatchObject({ status: 200 })
 	})
 
@@ -248,6 +257,51 @@ describe('request body middleware', () => {
 		const bodyErrors = () => errors.filter(it => Reflect.get(it, 'code') !== 'HPE_INVALID_EOF_STATE')
 		await waitFor(() => bodyErrors().length >= 2)
 		expect(bodyErrors().map(it => [Reflect.get(it, 'status'), it.message])).toEqual([[400, 'request aborted'], [400, 'request aborted']])
+	})
+})
+
+describe('readFormBody', () => {
+	let server: Server
+	let port: number
+
+	beforeAll(async () => {
+		const koa = new Koa()
+		koa.silent = true
+		koa.use(createRequestBodyMiddleware(1000))
+		koa.use(async ctx => {
+			try {
+				ctx.body = { form: (await readFormBody(ctx, 50)) ?? null, body: ctx.request.body }
+			} catch (error) {
+				if (!(error instanceof HttpErrorResponse)) {
+					throw error
+				}
+				ctx.status = error.code
+				ctx.body = error.message ?? ''
+			}
+		})
+		server = koa.listen(0)
+		await new Promise(resolve => server.once('listening', resolve))
+		port = (server.address() as AddressInfo).port
+	})
+
+	afterAll(() => {
+		server.close()
+	})
+
+	const form = { 'Content-Type': 'application/x-www-form-urlencoded' }
+
+	test('reads a form body the middleware left unread', async () => {
+		expect((await send(port, form, 'a=1&a=2&b=3')).body).toBe('{"form":{"a":["1","2"],"b":"3"},"body":{}}')
+	})
+
+	test('is undefined for any other content type', async () => {
+		expect((await send(port, { 'Content-Type': 'application/json' }, '{"a":1}')).body).toBe('{"form":null,"body":{"a":1}}')
+		expect((await send(port, { 'Content-Type': 'text/plain' }, 'a=1')).body).toBe('{"form":null,"body":{}}')
+	})
+
+	test('a read failure is an HttpErrorResponse', async () => {
+		expect(await send(port, form, `a=${'x'.repeat(50)}`)).toMatchObject({ status: 413, body: 'request entity too large' })
+		expect(await send(port, { ...form, 'Content-Encoding': 'compress' }, 'a=1')).toMatchObject({ status: 415 })
 	})
 })
 
@@ -298,7 +352,7 @@ describe('request body middleware after other middlewares', () => {
 			}
 			await next()
 		})
-		koa.use(createRequestBodyMiddleware({ json: 1000, form: 50 }))
+		koa.use(createRequestBodyMiddleware(1000))
 		koa.use(async ctx => {
 			completed.push(ctx.path)
 			ctx.body = { body: ctx.request.body }

@@ -5,7 +5,7 @@ Koa-based HTTP/WebSocket layer that routes requests to Content, System, and Tena
 ## Request Flow
 
 ```
-HTTP Request → Koa middleware (compress, bodyparse, CORS)
+HTTP Request → Koa middleware (compress, JSON body parse, CORS)
   → Route matching (path-to-regexp)
   → ProjectGroupResolver (tenant from domain/header)
   → Authenticator (Bearer token via ApiKeyManager)
@@ -13,6 +13,10 @@ HTTP Request → Koa middleware (compress, bodyparse, CORS)
   → GraphQL execution (with LRU-cached parsed documents)
   → Response (JSON, optional Server-Timing header in debug mode)
 ```
+
+The global body parser (`application/requestBody.ts`) parses JSON only. Do not add form, multipart or text parsing there:
+a same-site HTML form sends those without a CORS preflight. A route that must accept a form reads it with `readFormBody`
+(only `/oidc/backchannel-logout`, per the OIDC spec).
 
 ## Routes
 

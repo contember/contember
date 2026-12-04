@@ -269,14 +269,17 @@ describe('readFormBody', () => {
 		koa.silent = true
 		koa.use(createRequestBodyMiddleware(1000))
 		koa.use(async ctx => {
+			if (ctx.path === '/consumed') {
+				for await (const _ of ctx.req) {
+					// drained before the route reads it
+				}
+			}
 			try {
 				ctx.body = { form: (await readFormBody(ctx, 50)) ?? null, body: ctx.request.body }
 			} catch (error) {
-				if (!(error instanceof HttpErrorResponse)) {
-					throw error
-				}
-				ctx.status = error.code
-				ctx.body = error.message ?? ''
+				// the application sends an HttpErrorResponse as is, and logs anything else as a 500
+				ctx.status = error instanceof HttpErrorResponse ? error.code : 500
+				ctx.body = error instanceof HttpErrorResponse ? error.message ?? '' : 'unhandled'
 			}
 		})
 		server = koa.listen(0)
@@ -302,6 +305,10 @@ describe('readFormBody', () => {
 	test('a read failure is an HttpErrorResponse', async () => {
 		expect(await send(port, form, `a=${'x'.repeat(50)}`)).toMatchObject({ status: 413, body: 'request entity too large' })
 		expect(await send(port, { ...form, 'Content-Encoding': 'compress' }, 'a=1')).toMatchObject({ status: 415 })
+	})
+
+	test('a body already read is not a client error, so it reaches the error log', async () => {
+		expect(await send(port, form, 'a=1', 'POST', '/consumed')).toMatchObject({ status: 500, body: 'unhandled' })
 	})
 })
 

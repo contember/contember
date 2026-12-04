@@ -257,10 +257,9 @@ export const defaultJsonBodyLimit = 1024 ** 2
 export const defaultFormBodyLimit = 56 * 1024
 
 /**
- * Parses JSON bodies into `ctx.request.body`, unless an earlier middleware set it; any other content type is `{}` and
- * left unread. Form bodies are not parsed here: a cross-site HTML form can send them without a CORS preflight, so only
- * a route that needs one reads it, through `readFormBody`. A handler can also stream the request itself (the import API
- * reads `application/x-ndjson`).
+ * Parses JSON into `ctx.request.body` unless an earlier middleware set it; any other type is `{}` and left unread, so a
+ * handler can stream it (`/import`). No form parsing: an HTML form sends one cross-site without a CORS preflight.
+ * A route that has to accept a form reads it through `readFormBody`.
  */
 export const createRequestBodyMiddleware = (jsonLimit: number): KoaMiddleware<unknown> => async (ctx, next) => {
 	if (ctx.request.body !== undefined) {
@@ -289,7 +288,7 @@ export const createRequestBodyMiddleware = (jsonLimit: number): KoaMiddleware<un
 
 /**
  * Reads an `application/x-www-form-urlencoded` body, for a route that has to accept one (OIDC back-channel logout);
- * `undefined` for any other content type, whose body stays unread. A read failure throws an `HttpErrorResponse`.
+ * `undefined` for any other content type, whose body stays unread. A client-side read failure throws `HttpErrorResponse`.
  */
 export const readFormBody = async (
 	ctx: KoaContext<unknown>,
@@ -301,7 +300,8 @@ export const readFormBody = async (
 	try {
 		return parseFormBody(await readRequestText(ctx.req, limit))
 	} catch (error) {
-		if (error instanceof BodyReadError) {
+		// a 500 is a programming error: rethrown as is, so the request handler logs it
+		if (error instanceof BodyReadError && error.failure.status !== 500) {
 			throw new HttpErrorResponse(error.failure.status, error.failure.message)
 		}
 		throw error

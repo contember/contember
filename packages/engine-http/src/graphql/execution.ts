@@ -146,6 +146,11 @@ export const createGraphQLQueryHandler = <Context>({
 			const document = doc
 			const operationName = resolvedRequest.operationName ?? null
 			const operation = resolveOperationType(document, operationName)
+			// A GET needs no CORS preflight (a link or an <img> sends one cross-site), so only a POST may change data.
+			if (request.method !== 'POST' && operation !== 'query') {
+				response.set('Allow', 'POST')
+				return respond(405, { errors: [{ message: `Can only perform a ${operation} operation from a POST request.` }] })
+			}
 
 			const context = createContext({ operation, queryHash })
 			listenersQueue.forEach(it => {
@@ -159,18 +164,18 @@ export const createGraphQLQueryHandler = <Context>({
 			})
 			// GraphQL turns a budget failure inside a nullable resolver into partial data; reject the whole response instead.
 			// A mutation reports it in its own result, because sibling mutations may already be committed.
-			const response = operation === 'query' && getMemoryBudget?.(context)?.exceeded
+			const result = operation === 'query' && getMemoryBudget?.(context)?.exceeded
 				? { data: null, errors: withMemoryBudgetError(executionResult.errors) }
 				: executionResult
 			listenersQueue.forEach(it => {
-				it.onResponse && listenersQueue.push(it.onResponse({ context, response }) || {})
+				it.onResponse && listenersQueue.push(it.onResponse({ context, response: result }) || {})
 			})
-			if (response.errors && response.errors.length > 0) {
-				const [code, errors] = processErrors(response.errors)
+			if (result.errors && result.errors.length > 0) {
+				const [code, errors] = processErrors(result.errors)
 				// An aborted request keeps 499 even with partial data, so logs and metrics count it as the client's cancellation.
-				respond(code && (!response.data || code === clientClosedRequestStatus) ? code : 200, { ...response, errors })
+				respond(code && (!result.data || code === clientClosedRequestStatus) ? code : 200, { ...result, errors })
 			} else {
-				respond(200, response)
+				respond(200, result)
 			}
 		} catch (e) {
 			if (e instanceof GraphQLError) {

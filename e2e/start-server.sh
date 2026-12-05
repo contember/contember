@@ -1,6 +1,7 @@
 #!/bin/bash
 
-bun ./dist/start.js &
+# The server outlives this step, so its output goes to a file that a later step can print.
+bun ./dist/start.js >"${ENGINE_SERVER_LOG:-engine-server.log}" 2>&1 &
 
 max_retry=20
 counter=0

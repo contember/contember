@@ -360,7 +360,7 @@ jobs:
         if: failure()
         run: |
           if [ -f "$ENGINE_SERVER_LOG" ]; then
-            echo "Engine server log: $(wc -l < "$ENGINE_SERVER_LOG") lines, showing the last 5000. The full log is uploaded as an artifact."
+            echo "Engine server log: $(wc -l < "$ENGINE_SERVER_LOG") lines, showing at most the last 5000. The full log is uploaded as an artifact."
             tail -n 5000 "$ENGINE_SERVER_LOG"
           else
             echo "No engine server log: the server was not started."
@@ -372,3 +372,5 @@ jobs:
           name: engine-server-log-pg${{ matrix.postgres }}-${{ matrix.engine || 'graphql-js' }}
           path: ${{ env.ENGINE_SERVER_LOG }}
           if-no-files-found: ignore
+          # A rerun of the failed job uploads under the same name.
+          overwrite: true

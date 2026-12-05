@@ -19,3 +19,6 @@
 
 # scratch workspaces written by e2e cases that need repo-local module resolution
 e2e/.tmp-*
+
+# engine output written by e2e/start-server.sh
+/engine-server.log

@@ -102,6 +102,29 @@ databaseDescribe('OldValuesQuery', () => {
 		return Object.fromEntries(result.rows.map(it => [it.id, it.values]))
 	}
 
+	// The statement OldValuesQuery executes, so it can be explained with its own parameters.
+	const executedQuery = async (ids: readonly string[]): Promise<Connection.Query> => {
+		const executed: Connection.Query[] = []
+		const capture = (query: Connection.Query) => executed.push(query)
+		connection.eventManager.on(EventManager.Event.queryEnd, capture)
+		try {
+			await db.queryHandler.fetch(new OldValuesQuery(ids))
+		} finally {
+			connection.eventManager.removeListener(EventManager.Event.queryEnd, capture)
+		}
+		expect(executed).toHaveLength(1)
+		return executed[0]
+	}
+
+	const explain = async (sql: string, parameters: unknown[]): Promise<PlanNode> => {
+		const result = await connection.query<{ 'QUERY PLAN': { Plan: PlanNode }[] }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, parameters)
+		return result.rows[0]['QUERY PLAN'][0].Plan
+	}
+
+	// Total rows produced by all plan nodes, a deterministic measure of the work a statement does.
+	const planRows = (node: PlanNode): number =>
+		node['Actual Rows'] * node['Actual Loops'] + (node.Plans ?? []).reduce((sum, child) => sum + planRows(child), 0)
+
 	test('returns the latest earlier value of every column, across a delete and re-create of the row', async () => {
 		const article = [crypto.randomUUID()]
 		const tagged = [article[0], crypto.randomUUID()]
@@ -175,7 +198,7 @@ databaseDescribe('OldValuesQuery', () => {
 
 	test('matches the previous implementation on random histories', async () => {
 		// Deterministic pseudo-random sequence, so a failure reproduces.
-		let seed = 1347
+		let seed = 7919
 		const random = () => {
 			seed = (seed * 1103515245 + 12345) % 2147483648
 			return seed / 2147483648
@@ -220,29 +243,43 @@ databaseDescribe('OldValuesQuery', () => {
 		const ids = await insertEvents(events)
 		const requested = ids.slice(-requestedCount)
 
-		// Total rows produced by all plan nodes, a deterministic measure of the work a statement does.
-		const planWork = async (sql: string, parameters: unknown[]): Promise<number> => {
-			const result = await connection.query<{ 'QUERY PLAN': PlanRoot[] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, parameters)
-			const sumRows = (node: PlanNode): number =>
-				node['Actual Rows'] * node['Actual Loops'] + (node.Plans ?? []).reduce((sum, child) => sum + sumRows(child), 0)
-			return result.rows[0]['QUERY PLAN'].reduce((sum, root) => sum + sumRows(root.Plan), 0)
-		}
-
-		const executed: Connection.Query[] = []
-		const capture = (query: Connection.Query) => executed.push(query)
-		connection.eventManager.on(EventManager.Event.queryEnd, capture)
-		try {
-			await db.queryHandler.fetch(new OldValuesQuery(requested))
-		} finally {
-			connection.eventManager.removeListener(EventManager.Event.queryEnd, capture)
-		}
-		expect(executed).toHaveLength(1)
+		const executed = await executedQuery(requested)
 
 		const bound = 20 * (history + requestedCount * columns)
-		expect(await planWork(executed[0].sql, executed[0].parameters)).toBeLessThan(bound)
-		expect(await planWork(previousOldValuesSql, [requested])).toBeGreaterThan(bound)
+		expect(planRows(await explain(executed.sql, executed.parameters))).toBeLessThan(bound)
+		expect(planRows(await explain(previousOldValuesSql, [requested]))).toBeGreaterThan(bound)
+	}, setupTimeoutMs)
+
+	test('reads a large out-of-line value once per event, not once per column', async () => {
+		const rowCount = 10
+		const columns = 20
+		// Stored out of line in at most about valueBytes / 2000 TOAST chunks (fewer if compressed).
+		const valueBytes = 128 * 1024
+		const events: EventInput[] = []
+		for (let row = 0; row < rowCount; row++) {
+			const rowIds = [crypto.randomUUID()]
+			const values = Object.fromEntries(
+				Array.from({ length: columns }, (_, i) => [`col${i}`, i === 0 ? crypto.randomBytes(valueBytes / 2).toString('hex') : i]),
+			)
+			events.push({ type: 'create', table: 'document', rowIds, values, createdAt: at(row * 10) })
+			events.push({ type: 'update', table: 'document', rowIds, values: { col1: 'changed' }, createdAt: at(row * 10 + 1) })
+		}
+		const ids = await insertEvents(events)
+		const requested = ids.filter((_, i) => events[i].type === 'update')
+
+		const executed = await executedQuery(requested)
+		const plan = await explain(executed.sql, executed.parameters)
+
+		// Detoasting once per column would read about columns times as many buffers.
+		const chunksPerValue = valueBytes / 2000
+		expect(plan['Shared Hit Blocks'] + plan['Shared Read Blocks']).toBeLessThan(3 * rowCount * chunksPerValue)
 	}, setupTimeoutMs)
 })
 
-type PlanNode = { 'Actual Rows': number; 'Actual Loops': number; Plans?: PlanNode[] }
-type PlanRoot = { Plan: PlanNode }
+type PlanNode = {
+	'Actual Rows': number
+	'Actual Loops': number
+	'Shared Hit Blocks': number
+	'Shared Read Blocks': number
+	Plans?: PlanNode[]
+}

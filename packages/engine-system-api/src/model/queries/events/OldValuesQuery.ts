@@ -28,7 +28,8 @@ export class OldValuesQuery extends DatabaseQuery<Record<string, object>> {
 					ON history.row_ids -> 0 = page_row.row_ids -> 0
 					AND history.row_ids = page_row.row_ids
 					AND history.created_at < page_row.until
-				-- Detoasts a large value once per event, not once per column; OFFSET 0 keeps the subquery from being inlined.
+				-- Detoasts a large value once per event, not once per column: "|| '{}'" forces the detoast (a bare column passes
+				-- the TOAST pointer on) and OFFSET 0 keeps the subquery from being inlined into every "->".
 				CROSS JOIN LATERAL (SELECT history.values || '{}'::jsonb AS values OFFSET 0) AS detoasted
 				CROSS JOIN JSONB_OBJECT_KEYS(detoasted.values) AS changed(key)
 			), row_key AS (

@@ -118,6 +118,19 @@ All values must be positive integers (the retry delay may be `0`), because Postg
 
 To add a sequence to an existing column without rewriting the table, see [Adding a sequence without rewriting the table](/reference/engine/migrations/advanced/writing-schema-migrations#adding-a-sequence-without-rewriting-the-table).
 
+#### Limiting the event history query
+
+:::note[Available since 2.2]
+:::
+
+A System API `events` query with `oldValues` over a large event history can run for a long time and hold the database server busy. Set `CONTEMBER_SYSTEM_API_EVENTS_STATEMENT_TIMEOUT_MS` to let PostgreSQL cancel such a statement after that long:
+
+```yaml
+CONTEMBER_SYSTEM_API_EVENTS_STATEMENT_TIMEOUT_MS: "30000"
+```
+
+The timeout applies to every statement of the `events` query and of its `oldValues` lookup, and only to those. It overrides the [database `statementTimeoutMs`](/reference/engine/configuration/database#timeouts) there, without changing it for migrations or the Content API. A request that hits it fails with an error, and the client can retry with a narrower filter or a smaller `limit`. Unset, these statements run as long as PostgreSQL lets them. The value must be a positive integer, because PostgreSQL reads a `statement_timeout` of `0` as no limit.
+
 After the server is running, use Contember CLI to set up other API tokens and invite users. Deploy the
 `blog` project to this instance with `CONTEMBER_API_URL` and `CONTEMBER_API_TOKEN` set:
 

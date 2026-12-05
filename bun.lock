@@ -396,6 +396,7 @@
       },
       "devDependencies": {
         "@contember/schema-definition": "workspace:*",
+        "@graphql-tools/schema": "catalog:",
         "@types/node": "catalog:",
         "graphql": "catalog:",
         "pg": "catalog:",

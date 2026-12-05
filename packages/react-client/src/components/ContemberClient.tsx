@@ -72,16 +72,34 @@ export const ContemberClient = memo<ContemberClientProps & { children: React.Rea
 })
 
 const useLocalStorageSessionToken = (): [value: string | undefined, set: (token: string | undefined) => void] => {
-	const [sessionTokenInner, setSessionTokenInner] = useState(() => localStorage.getItem(sessionTokenKey) ?? undefined)
+	const [sessionTokenInner, setSessionTokenInner] = useState(readStoredSessionToken)
 
 	const setSessionToken = useCallback((token: string | undefined) => {
+		writeStoredSessionToken(token)
+		setSessionTokenInner(token)
+	}, [])
+
+	return [sessionTokenInner, setSessionToken]
+}
+
+// Storage access throws (SecurityError) when the browser blocks it, e.g. cookies disabled or a sandboxed iframe.
+// The token then lives in memory only and the props token stays in use.
+const readStoredSessionToken = (): string | undefined => {
+	try {
+		return localStorage.getItem(sessionTokenKey) ?? undefined
+	} catch {
+		return undefined
+	}
+}
+
+const writeStoredSessionToken = (token: string | undefined): void => {
+	try {
 		if (token !== undefined) {
 			localStorage.setItem(sessionTokenKey, token)
 		} else {
 			localStorage.removeItem(sessionTokenKey)
 		}
-		setSessionTokenInner(token)
-	}, [])
-
-	return [sessionTokenInner, setSessionToken]
+	} catch {
+		// Blocked storage: the token stays in memory only.
+	}
 }

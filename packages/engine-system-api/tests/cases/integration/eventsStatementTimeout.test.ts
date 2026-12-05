@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import crypto from 'node:crypto'
 import { graphql } from 'graphql'
 import { makeExecutableSchema } from '@graphql-tools/schema'
-import { Connection, DatabaseMetadataResolver, wrapIdentifier } from '@contember/database'
+import { Connection, DatabaseMetadataResolver, EventManager, wrapIdentifier } from '@contember/database'
 import { createLogger, NullLoggerHandler } from '@contember/logger'
 import { ProjectRole } from '@contember/schema'
 import { ModificationHandlerFactory, SchemaMigrator } from '@contember/schema-migrations'
@@ -60,13 +60,16 @@ const eventsQuery = `
 
 databaseDescribe('System API events statement timeout', () => {
 	const database = `est_${crypto.randomBytes(4).toString('hex')}`
-	const project = { slug: 'test', stages: [{ slug: 'live', name: 'live' }], systemSchema: 'system', db: connectionConfig(database) }
+	// Built in beforeAll: the describe body also runs when the suite is skipped, without a database URL.
+	const createProject = () => ({ slug: 'test', stages: [{ slug: 'live', name: 'live' }], systemSchema: 'system', db: connectionConfig(database) })
+	let project: ReturnType<typeof createProject>
 	const dbContextFactory = new DatabaseContextFactory('system', { uuid: () => crypto.randomUUID() })
 	const modificationHandlerFactory = new ModificationHandlerFactory(ModificationHandlerFactory.defaultFactoryMap)
 	let connection: Connection
 	let updateEventId: string
 
 	beforeAll(async () => {
+		project = createProject()
 		const schemaProvider = new SchemaProvider(new ExecutedMigrationsResolver(), new SchemaMigrator(modificationHandlerFactory))
 		await new SystemMigrationsRunner(dbContextFactory, project, schemaProvider, {}, new DatabaseMetadataResolver())
 			.run(createLogger(new NullLoggerHandler()))
@@ -94,7 +97,7 @@ databaseDescribe('System API events statement timeout', () => {
 		await connection?.end()
 		const maintenance = Connection.createSingle(connectionConfig(new URL(databaseUrl ?? '').pathname.slice(1) || 'postgres'), throwError)
 		try {
-			await maintenance.query('DROP DATABASE IF EXISTS ' + wrapIdentifier(database))
+			await maintenance.query('DROP DATABASE IF EXISTS ' + wrapIdentifier(database) + ' WITH (FORCE)')
 		} finally {
 			await maintenance.end()
 		}
@@ -119,9 +122,8 @@ databaseDescribe('System API events statement timeout', () => {
 			getSchema: async () => emptySchema,
 			db: dbContextFactory.create(db),
 		})
-		const start = Date.now()
 		const result = await graphql({ schema, source: eventsQuery, contextValue })
-		return { result, elapsedMs: Date.now() - start }
+		return { result, finishedAt: Date.now() }
 	}
 
 	// Holds an ACCESS EXCLUSIVE lock on the event table until released; resolves once the lock is granted or, with `queued`,
@@ -141,18 +143,31 @@ databaseDescribe('System API events statement timeout', () => {
 			granted()
 			await held
 		})
-		if (queued) {
-			await waitForQueuedLock()
-		} else {
-			await lockGranted
+		const release = async () => {
+			releaseLock()
+			await transaction
+			await lockConnection.end()
 		}
-		return {
-			release: async () => {
-				releaseLock()
-				await transaction
-				await lockConnection.end()
-			},
+		try {
+			await (queued ? waitForQueuedLock() : Promise.race([lockGranted, transaction]))
+		} catch (error) {
+			releaseLock()
+			await lockConnection.end()
+			throw error
 		}
+		return { release }
+	}
+
+	// Releases the lock after lockHeldMs; until then `releasedAt` is Infinity.
+	const releaseLater = (lock: { release: () => Promise<void> }) => {
+		const state = { releasedAt: Number.POSITIVE_INFINITY, released: Promise.resolve() }
+		state.released = new Promise<void>((resolve, reject) => {
+			setTimeout(() => {
+				state.releasedAt = Date.now()
+				lock.release().then(resolve, reject)
+			}, lockHeldMs)
+		})
+		return state
 	}
 
 	const waitForQueuedLock = async () => {
@@ -172,44 +187,49 @@ databaseDescribe('System API events statement timeout', () => {
 	const noIdentities: IdentityFetcher = { fetchIdentities: async (): Promise<TenantIdentity[]> => [] }
 
 	test('without a timeout, the events query waits for a lock as long as it is held', async () => {
-		const lock = await lockEventTable({ queued: false })
-		setTimeout(() => void lock.release(), lockHeldMs)
+		const executed: string[] = []
+		const capture = (query: Connection.Query) => executed.push(query.sql)
+		connection.eventManager.on(EventManager.Event.queryEnd, capture)
+		const lock = releaseLater(await lockEventTable({ queued: false }))
+		try {
+			const { result, finishedAt } = await executeEvents(undefined, noIdentities)
+			await lock.released
 
-		const { result, elapsedMs } = await executeEvents(undefined, noIdentities)
-
-		expect(result.errors).toBeUndefined()
-		expect(result.data?.events).toContainEqual({ id: updateEventId, oldValues: { title: 'a' } })
-		expect(elapsedMs).toBeGreaterThanOrEqual(lockHeldMs - 100)
+			expect(result.errors).toBeUndefined()
+			expect(result.data?.events).toContainEqual({ id: updateEventId, oldValues: { title: 'a' } })
+			expect(finishedAt).toBeGreaterThanOrEqual(lock.releasedAt)
+			expect(executed.filter(sql => sql.includes('statement_timeout'))).toEqual([])
+		} finally {
+			connection.eventManager.removeListener(EventManager.Event.queryEnd, capture)
+		}
 	}, setupTimeoutMs)
 
 	test('with a timeout, the events query gives up', async () => {
-		const lock = await lockEventTable({ queued: false })
-		const released = new Promise(resolve => setTimeout(() => resolve(lock.release()), lockHeldMs))
+		const lock = releaseLater(await lockEventTable({ queued: false }))
 
-		const { result, elapsedMs } = await executeEvents(statementTimeoutMs, noIdentities)
-		await released
+		const { result, finishedAt } = await executeEvents(statementTimeoutMs, noIdentities)
+		await lock.released
 
 		expect(result.errors?.map(it => it.message).join('\n')).toContain('statement timeout')
-		expect(elapsedMs).toBeLessThan(lockHeldMs)
+		expect(finishedAt).toBeLessThan(lock.releasedAt)
 	}, setupTimeoutMs)
 
 	test('with a timeout, the oldValues lookup gives up', async () => {
 		// Queued while the events query still holds its snapshot, so the lock is granted before oldValues runs.
-		let released: Promise<unknown> = Promise.resolve()
+		let lock: ReturnType<typeof releaseLater> | undefined
 		const lockDuringEvents: IdentityFetcher = {
 			fetchIdentities: async (): Promise<TenantIdentity[]> => {
-				const lock = await lockEventTable({ queued: true })
-				released = new Promise(resolve => setTimeout(() => resolve(lock.release()), lockHeldMs))
+				lock = releaseLater(await lockEventTable({ queued: true }))
 				return []
 			},
 		}
 
-		const { result, elapsedMs } = await executeEvents(statementTimeoutMs, lockDuringEvents)
-		await released
+		const { result, finishedAt } = await executeEvents(statementTimeoutMs, lockDuringEvents)
+		await lock?.released
 
 		expect(result.errors?.map(it => it.message).join('\n')).toContain('statement timeout')
 		expect(result.errors?.map(it => it.path?.at(-1))).toContain('oldValues')
-		expect(elapsedMs).toBeLessThan(lockHeldMs)
+		expect(finishedAt).toBeLessThan(lock?.releasedAt ?? 0)
 	}, setupTimeoutMs)
 
 	test('the timeout does not stay on the connection after the request', async () => {

@@ -96,7 +96,11 @@
     "packages/cli-common": {
       "name": "@contember/cli-common",
       "version": "2.2.0-alpha.25",
+      "dependencies": {
+        "js-yaml": "catalog:",
+      },
       "devDependencies": {
+        "@types/js-yaml": "catalog:",
         "@types/node": "catalog:",
       },
     },

@@ -193,6 +193,26 @@ test('migration lock options: zero and negative values are rejected', () => {
 	expect(() => serverConfigSchema({ systemApi: { migrationLockTimeoutMs: 500, migrationRetryDelayMs: -1 } })).toThrow('must be a non-negative integer')
 })
 
+test('events statement timeout: read from CONTEMBER_SYSTEM_API_EVENTS_STATEMENT_TIMEOUT_MS', async () => {
+	process.env.CONTEMBER_SYSTEM_API_EVENTS_STATEMENT_TIMEOUT_MS = '30000'
+	try {
+		const { serverConfig } = await readConfig()
+		expect(serverConfig.systemApi?.eventsStatementTimeoutMs).toBe(30000)
+	} finally {
+		delete process.env.CONTEMBER_SYSTEM_API_EVENTS_STATEMENT_TIMEOUT_MS
+	}
+})
+
+test('events statement timeout: unset when the variable is not set', async () => {
+	const { serverConfig } = await readConfig()
+	expect(serverConfig.systemApi?.eventsStatementTimeoutMs).toBeUndefined()
+})
+
+test('events statement timeout: zero and negative values are rejected', () => {
+	expect(() => serverConfigSchema({ systemApi: { eventsStatementTimeoutMs: 0 } })).toThrow('must be a positive integer')
+	expect(() => serverConfigSchema({ systemApi: { eventsStatementTimeoutMs: -1 } })).toThrow('must be a positive integer')
+})
+
 test('egress: the guard is off when nothing is configured', async () => {
 	const { serverConfig } = await readConfig()
 	expect(serverConfig.egress?.guard).toBeUndefined()

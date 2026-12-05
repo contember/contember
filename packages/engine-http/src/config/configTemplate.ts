@@ -108,6 +108,7 @@ export const configTemplate: any = {
 			migrationLockTimeoutMs: '%?env.CONTEMBER_SYSTEM_API_MIGRATION_LOCK_TIMEOUT_MS::number%',
 			migrationMaxAttempts: '%?env.CONTEMBER_SYSTEM_API_MIGRATION_MAX_ATTEMPTS::number%',
 			migrationRetryDelayMs: '%?env.CONTEMBER_SYSTEM_API_MIGRATION_RETRY_DELAY_MS::number%',
+			eventsStatementTimeoutMs: '%?env.CONTEMBER_SYSTEM_API_EVENTS_STATEMENT_TIMEOUT_MS::number%',
 		},
 		contentApi: {
 			schemaCacheTtlSeconds: '%?env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_TTL_SECONDS::number%',

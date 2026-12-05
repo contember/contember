@@ -338,6 +338,8 @@ export const serverConfigSchema = Typesafe.partial({
 			migrationLockTimeoutMs: positiveInteger,
 			migrationMaxAttempts: positiveInteger,
 			migrationRetryDelayMs: nonNegativeInteger,
+			// Opt-in: unset, the `events` query and its `oldValues` run as long as PostgreSQL lets them; zero would mean no limit too.
+			eventsStatementTimeoutMs: positiveInteger,
 		}),
 		(value, input, path) => {
 			const hasRetrySettings = value.migrationMaxAttempts !== undefined || value.migrationRetryDelayMs !== undefined

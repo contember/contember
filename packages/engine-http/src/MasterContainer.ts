@@ -140,7 +140,13 @@ export class MasterContainerFactory {
 			.addService(
 				'systemContainerFactory',
 				({ providers, modificationHandlerFactory, contentQueryExecutor, serverConfig }) =>
-					new SystemContainerFactory(providers, modificationHandlerFactory, contentQueryExecutor, createMigrationLockOptions(serverConfig.systemApi)),
+					new SystemContainerFactory(
+						providers,
+						modificationHandlerFactory,
+						contentQueryExecutor,
+						createMigrationLockOptions(serverConfig.systemApi),
+						serverConfig.systemApi?.eventsStatementTimeoutMs,
+					),
 			)
 			.addService('contentPermissionFactory', ({}) => new PermissionFactory())
 			.addService('databaseMetadataResolver', () => new DatabaseMetadataResolver())

@@ -4,6 +4,7 @@ import { MigrationDescriber, ModificationHandlerFactory, SchemaDiffer, SchemaMig
 import {
 	ContentQueryExecutor,
 	EventResponseBuilder,
+	EventsStatementTimeout,
 	ExecutedMigrationsResolver,
 	IdentityFetcher,
 	MigrationAlterer,
@@ -47,6 +48,7 @@ export class SystemContainerFactory {
 		private readonly modificationHandlerFactory: ModificationHandlerFactory,
 		private readonly contentQueryExecutor: ContentQueryExecutor,
 		private readonly migrationLockOptions?: MigrationLockOptions,
+		private readonly eventsStatementTimeoutMs?: number,
 	) {
 	}
 
@@ -99,8 +101,12 @@ export class SystemContainerFactory {
 			)
 			.addService('truncateMutationResolver', ({ projectTruncateExecutor }) => new TruncateMutationResolver(projectTruncateExecutor))
 			.addService('migrationAlterMutationResolver', ({ migrationAlterer }) => new MigrationAlterMutationResolver(migrationAlterer))
-			.addService('eventsQueryResolver', ({ eventResponseBuilder }) => new EventsQueryResolver(eventResponseBuilder))
-			.addService('eventOldValuesResolver', () => new EventOldValuesResolver())
+			.addService('eventsStatementTimeout', () => new EventsStatementTimeout(this.eventsStatementTimeoutMs))
+			.addService(
+				'eventsQueryResolver',
+				({ eventResponseBuilder, eventsStatementTimeout }) => new EventsQueryResolver(eventResponseBuilder, eventsStatementTimeout),
+			)
+			.addService('eventOldValuesResolver', ({ eventsStatementTimeout }) => new EventOldValuesResolver(eventsStatementTimeout))
 			.addService('schemaQueryResolver', () => new SchemaQueryResolver())
 			.addService(
 				'systemResolversFactory',

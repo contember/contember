@@ -74,8 +74,9 @@ describe('Pnpm.readWorkspacePackages', () => {
 	})
 
 	test.each([
-		['packages is a string', 'packages: packages/*\n', '"packages" must be a list of strings.'],
-		['packages contains a non-string', 'packages:\n  - packages/*\n  - 1\n', '"packages" must be a list of strings.'],
+		['packages is a string', 'packages: packages/*\n', '"packages" must be a list of non-empty strings.'],
+		['packages contains a non-string', 'packages:\n  - packages/*\n  - 1\n', '"packages" must be a list of non-empty strings.'],
+		['packages contains an empty string', 'packages:\n  - ""\n', '"packages" must be a list of non-empty strings.'],
 		['the document is a list', '- packages/*\n', 'expected a mapping.'],
 		['the YAML is malformed', 'packages: [packages/*\n', ''],
 	])('rejects pnpm-workspace.yaml where %s', async (_, content, message) => {

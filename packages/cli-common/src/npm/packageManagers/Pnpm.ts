@@ -63,8 +63,8 @@ export class Pnpm implements PackageManager {
 		if (packages === undefined || packages === null) {
 			return []
 		}
-		if (!Array.isArray(packages) || !packages.every((it): it is string => typeof it === 'string')) {
-			throw new CliError(`Invalid ${path}: "packages" must be a list of strings.`, { code: 'INVALID_PNPM_WORKSPACE' })
+		if (!Array.isArray(packages) || !packages.every((it): it is string => typeof it === 'string' && it !== '')) {
+			throw new CliError(`Invalid ${path}: "packages" must be a list of non-empty strings.`, { code: 'INVALID_PNPM_WORKSPACE' })
 		}
 		return packages
 	}

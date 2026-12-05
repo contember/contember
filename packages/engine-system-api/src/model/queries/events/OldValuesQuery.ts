@@ -1,23 +1,55 @@
-import { DatabaseQuery, DatabaseQueryable, Literal, Operator, SelectBuilder } from '@contember/database'
+import { DatabaseQuery, DatabaseQueryable, wrapIdentifier } from '@contember/database'
 
-export class OldValuesQuery extends DatabaseQuery<Record<string, any>> {
-	constructor(private readonly ids: string[]) {
+/**
+ * Old values of a row before each given event: per column, the value from the latest earlier event of the same row.
+ */
+export class OldValuesQuery extends DatabaseQuery<Record<string, object>> {
+	constructor(private readonly ids: readonly string[]) {
 		super()
 	}
 
-	async fetch(queryable: DatabaseQueryable): Promise<Record<string, any>> {
-		const qb = SelectBuilder.create()
-			.select(expr => expr.raw('JSONB_OBJECT_AGG(values.key, values.value ORDER BY previous.created_at ASC)'), 'values')
-			.select(['event_data', 'id'])
-			.from('event_data')
-			.join('event_data', 'previous', on =>
-				on
-					.columnsEq(['event_data', 'row_ids'], ['previous', 'row_ids'])
-					.compareColumns(['event_data', 'created_at'], Operator.gt, ['previous', 'created_at']))
-			.join(new Literal('JSONB_EACH(previous.values)'), 'values')
-			.where(where => where.in(['event_data', 'id'], this.ids))
-			.groupBy(['event_data', 'id'])
+	async fetch({ db }: DatabaseQueryable): Promise<Record<string, object>> {
+		if (this.ids.length === 0) {
+			return {}
+		}
+		const eventData = `${wrapIdentifier(db.schema)}.${wrapIdentifier('event_data')}`
 
-		return Object.fromEntries((await qb.getResult(queryable.db)).map(it => [it.id, it.values]))
+		// One pass over each row's history: a marker per (event, column) takes the latest change sorted strictly before it (ord 0 < 1).
+		// `row_ids -> 0` is redundant but hits the existing index; JSONB_EACH is avoided as it allocates per call outside work_mem.
+		const sql = `
+			WITH page AS (
+				SELECT id, row_ids, created_at FROM ${eventData} WHERE id = ANY(?::uuid[])
+			), page_row AS (
+				SELECT row_ids, MAX(created_at) AS until FROM page GROUP BY row_ids
+			), change AS (
+				SELECT history.row_ids, history.created_at, changed.key, history.values -> changed.key AS value
+				FROM page_row
+				JOIN ${eventData} AS history
+					ON history.row_ids -> 0 = page_row.row_ids -> 0
+					AND history.row_ids = page_row.row_ids
+					AND history.created_at < page_row.until
+				CROSS JOIN JSONB_OBJECT_KEYS(history.values) AS changed(key)
+			), row_key AS (
+				SELECT DISTINCT row_ids, key FROM change
+			), stream AS (
+				SELECT row_ids, key, created_at, 1 AS ord, value, NULL::uuid AS page_id FROM change
+				UNION ALL
+				SELECT page.row_ids, row_key.key, page.created_at, 0, NULL, page.id FROM page JOIN row_key USING (row_ids)
+			), grouped AS (
+				SELECT
+					*,
+					COUNT(*) FILTER (WHERE ord = 1) OVER (PARTITION BY row_ids, key ORDER BY created_at, ord ROWS UNBOUNDED PRECEDING) AS change_no
+				FROM stream
+			), resolved AS (
+				SELECT page_id, key, change_no, FIRST_VALUE(value) OVER (PARTITION BY row_ids, key, change_no ORDER BY created_at, ord) AS value
+				FROM grouped
+			)
+			SELECT page_id AS id, JSONB_OBJECT_AGG(key, value) AS values
+			FROM resolved
+			WHERE page_id IS NOT NULL AND change_no > 0
+			GROUP BY page_id`
+
+		const result = await db.query<{ id: string; values: object }>(sql, [this.ids])
+		return Object.fromEntries(result.rows.map(it => [it.id, it.values]))
 	}
 }

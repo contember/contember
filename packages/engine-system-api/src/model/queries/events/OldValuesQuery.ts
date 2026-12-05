@@ -22,13 +22,15 @@ export class OldValuesQuery extends DatabaseQuery<Record<string, object>> {
 			), page_row AS (
 				SELECT row_ids, MAX(created_at) AS until FROM page GROUP BY row_ids
 			), change AS (
-				SELECT history.row_ids, history.created_at, changed.key, history.values -> changed.key AS value
+				SELECT history.row_ids, history.created_at, changed.key, detoasted.values -> changed.key AS value
 				FROM page_row
 				JOIN ${eventData} AS history
 					ON history.row_ids -> 0 = page_row.row_ids -> 0
 					AND history.row_ids = page_row.row_ids
 					AND history.created_at < page_row.until
-				CROSS JOIN JSONB_OBJECT_KEYS(history.values) AS changed(key)
+				-- Detoasts a large value once per event, not once per column; OFFSET 0 keeps the subquery from being inlined.
+				CROSS JOIN LATERAL (SELECT history.values || '{}'::jsonb AS values OFFSET 0) AS detoasted
+				CROSS JOIN JSONB_OBJECT_KEYS(detoasted.values) AS changed(key)
 			), row_key AS (
 				SELECT DISTINCT row_ids, key FROM change
 			), stream AS (

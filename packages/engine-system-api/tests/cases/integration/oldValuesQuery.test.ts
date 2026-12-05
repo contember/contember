@@ -107,6 +107,9 @@ databaseDescribe('OldValuesQuery', () => {
 		const tagged = [article[0], crypto.randomUUID()]
 		const sameInstant = [crypto.randomUUID()]
 		const orphan = [crypto.randomUUID()]
+		const widened = [crypto.randomUUID()]
+		// Large enough to be stored out of line (TOAST).
+		const largeBody = crypto.randomBytes(64 * 1024).toString('hex')
 		const ids = await insertEvents([
 			{ type: 'create', table: 'article', rowIds: article, values: { id: article[0], title: 'a', body: 'b', views: 1 }, createdAt: at(1) },
 			{ type: 'update', table: 'article', rowIds: article, values: { title: 'a2' }, createdAt: at(2) },
@@ -120,9 +123,41 @@ databaseDescribe('OldValuesQuery', () => {
 			{ type: 'create', table: 'article', rowIds: sameInstant, values: { id: sameInstant[0], title: 'x' }, createdAt: at(9) },
 			{ type: 'update', table: 'article', rowIds: sameInstant, values: { title: 'y' }, createdAt: at(9) },
 			{ type: 'update', table: 'article', rowIds: orphan, values: { title: 'z' }, createdAt: at(10) },
+			{ type: 'create', table: 'article', rowIds: widened, values: { id: widened[0], title: 'p', body: largeBody }, createdAt: at(11) },
+			{ type: 'update', table: 'article', rowIds: widened, values: { title: 'p2' }, createdAt: at(12) },
+			// A column that first appears after the row was created, e.g. added by a later schema migration.
+			{ type: 'update', table: 'article', rowIds: widened, values: { extra: 'e' }, createdAt: at(13) },
+			{ type: 'update', table: 'article', rowIds: widened, values: { title: 'p3' }, createdAt: at(14) },
 		])
-		const [, firstUpdate, , thirdUpdate, articleDelete, , updateAfterRecreate, , tagDelete, , sameInstantUpdate, orphanUpdate] = ids
-		const requested = [firstUpdate, thirdUpdate, articleDelete, updateAfterRecreate, tagDelete, sameInstantUpdate, orphanUpdate]
+		const [
+			,
+			firstUpdate,
+			,
+			thirdUpdate,
+			articleDelete,
+			,
+			updateAfterRecreate,
+			,
+			tagDelete,
+			,
+			sameInstantUpdate,
+			orphanUpdate,
+			,
+			beforeExtra,
+			,
+			afterExtra,
+		] = ids
+		const requested = [
+			firstUpdate,
+			thirdUpdate,
+			articleDelete,
+			updateAfterRecreate,
+			tagDelete,
+			sameInstantUpdate,
+			orphanUpdate,
+			beforeExtra,
+			afterExtra,
+		]
 
 		const result = await db.queryHandler.fetch(new OldValuesQuery(requested))
 
@@ -132,6 +167,8 @@ databaseDescribe('OldValuesQuery', () => {
 			[articleDelete]: { id: article[0], title: 'a3', body: null, views: 2 },
 			[updateAfterRecreate]: { id: article[0], title: 'new', body: null, views: 2 },
 			[tagDelete]: { article_id: tagged[0], tag_id: tagged[1] },
+			[beforeExtra]: { id: widened[0], title: 'p', body: largeBody },
+			[afterExtra]: { id: widened[0], title: 'p2', body: largeBody, extra: 'e' },
 		})
 		expect(result).toEqual(await fetchPrevious(requested))
 	})

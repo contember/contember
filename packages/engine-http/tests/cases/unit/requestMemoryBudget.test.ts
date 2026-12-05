@@ -8,6 +8,7 @@ import { createLogger, TestLoggerHandler, withLogger } from '@contember/logger'
 import { buildSchema, builtInScalars } from '@contember/graphql-json'
 import { createGraphQLJsExecutor, createGraphQLJsonExecutor, createGraphQLQueryHandler, GraphQLExecutor } from '../../../src/graphql/execution.js'
 import { serverConfigSchema } from '../../../src/config/configSchema.js'
+import { createRequestBodyMiddleware, defaultJsonBodyLimit } from '../../../src/application/requestBody.js'
 import { readConfig } from '../../../src/config/config.js'
 
 type BudgetContext = { budget: RequestMemoryBudget }
@@ -82,6 +83,7 @@ async function request(engine: Engine, maxBytes: number, chargeInResolver: boole
 		getMemoryBudget: context => context.budget,
 	})
 	const app = new Koa()
+	app.use(createRequestBodyMiddleware(defaultJsonBodyLimit))
 	app.use(async context => {
 		await withLogger(
 			createLogger(new TestLoggerHandler()),
@@ -95,7 +97,11 @@ async function request(engine: Engine, maxBytes: number, chargeInResolver: boole
 		if (!address || typeof address === 'string') {
 			throw new Error('Expected a TCP listener')
 		}
-		const response = await fetch(`http://127.0.0.1:${address.port}/?query=${encodeURIComponent(query)}`)
+		const response = await fetch(`http://127.0.0.1:${address.port}/`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ query }),
+		})
 		return { status: response.status, body: await response.json(), responses }
 	} finally {
 		await new Promise<void>((resolve, reject) => {

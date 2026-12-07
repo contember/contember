@@ -207,6 +207,7 @@ export class MasterContainerFactory {
 						projectInitializationMetrics,
 						logger,
 						serverConfig.http?.geoCountryHeader,
+						serverConfig.projectIdleTimeoutSeconds,
 					),
 			)
 			.addService(

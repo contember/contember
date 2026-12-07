@@ -79,6 +79,7 @@ export class ProjectGroupContainerFactory {
 		private readonly logger: Logger,
 		/** A03: configured trusted geo-country header name, or undefined when off. */
 		private readonly geoCountryHeader?: string,
+		private readonly projectIdleTimeoutSeconds?: number,
 	) {}
 
 	public create({ config, slug }: ProjectGroupContainerFactoryArgs): ProjectGroupContainer {
@@ -148,15 +149,19 @@ export class ProjectGroupContainerFactory {
 			.addService('projectContainerFactory', ({ schemaProvider, logger }) => this.projectContainerFactoryFactory.create(schemaProvider, logger))
 			.addService('tenantProjectManager', ({ tenantContainer }) => tenantContainer.projectManager)
 			.addService('tenantProjectMemberManager', ({ tenantContainer }) => tenantContainer.projectMemberManager)
-			.addService('projectContainerResolver', ({ projectContainerFactory, tenantProjectManager, tenantReadDatabase }) =>
-				new ProjectContainerResolver(
-					projectContainerFactory,
-					this.projectConfigResolver,
-					tenantProjectManager,
-					tenantReadDatabase,
-					config,
-					this.projectInitializationMetrics.forProjectGroup(slug),
-				))
+			.addService(
+				'projectContainerResolver',
+				({ projectContainerFactory, tenantProjectManager, tenantReadDatabase, logger }) =>
+					new ProjectContainerResolver(
+						projectContainerFactory,
+						this.projectConfigResolver,
+						tenantProjectManager,
+						tenantReadDatabase,
+						config,
+						this.projectInitializationMetrics.forProjectGroup(slug),
+						this.projectIdleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: this.projectIdleTimeoutSeconds, logger } : undefined,
+					),
+			)
 			.setupService('projectSchemaResolver', (it, { projectContainerResolver }) => {
 				it.setResolver(new ProjectSchemaResolver(projectContainerResolver))
 			})

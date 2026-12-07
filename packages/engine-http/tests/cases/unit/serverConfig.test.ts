@@ -350,3 +350,27 @@ test('content request log: `until` from a YAML config must be quoted', async () 
 	expect(serverConfig.contentApi?.requestLog?.until).toBe(until)
 	await expect(readConfig([{ type: 'yaml', data: yaml(until) }])).rejects.toThrow(/quote it in YAML/)
 })
+
+test('projectIdleTimeoutSeconds: read from CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS', async () => {
+	process.env.CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS = '7200'
+	try {
+		const { serverConfig } = await readConfig()
+		expect(serverConfig.projectIdleTimeoutSeconds).toBe(7200)
+	} finally {
+		delete process.env.CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS
+	}
+})
+
+test('projectIdleTimeoutSeconds: undefined when the variable is unset', async () => {
+	const { serverConfig } = await readConfig()
+	expect(serverConfig.projectIdleTimeoutSeconds).toBeUndefined()
+})
+
+test('projectIdleTimeoutSeconds: rejects a timeout shorter than 10 minutes', async () => {
+	process.env.CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS = '60'
+	try {
+		await expect(readConfig()).rejects.toThrow(/at least 600 seconds/)
+	} finally {
+		delete process.env.CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS
+	}
+})

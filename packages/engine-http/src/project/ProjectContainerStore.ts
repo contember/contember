@@ -1,7 +1,7 @@
 import { PromiseMap } from '@contember/engine-common'
 import { ProjectContainer } from './ProjectContainer.js'
 
-type ContainerWithMeta = { container: ProjectContainer; cleanups: (() => void)[]; timestamp: Date }
+export type ContainerWithMeta = { container: ProjectContainer; cleanups: (() => void)[]; timestamp: Date }
 
 export class ProjectContainerStore {
 	private containers = new PromiseMap<string, ContainerWithMeta>()

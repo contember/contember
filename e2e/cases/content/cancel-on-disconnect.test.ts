@@ -10,8 +10,9 @@ namespace CancelOnDisconnectModel {
 	}
 
 	// Watches the statement through the engine itself, so the test needs no database access of its own.
+	// md5()::uuid rather than gen_random_uuid(), which PostgreSQL 12 lacks.
 	@c.View(`
-		SELECT gen_random_uuid() AS id, pid AS backend
+		SELECT md5(pid::text)::uuid AS id, pid AS backend
 		FROM pg_stat_activity
 		WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid() AND query LIKE '%disconnect_sleep%'
 	`)

@@ -129,3 +129,54 @@ databaseTest('an abort after the last statement prevents the commit', async () =
 		}
 	}
 })
+
+databaseTest('a connection ended by an abort is not returned to the pool, even when the caller swallows the abort', async () => {
+	const connection = createConnection()
+	try {
+		const base = connection.createClient('public', {})
+		const controller = new AbortController()
+		const marker = `query_abort_${randomUUID().replaceAll('-', '')}`
+		const swallowed = base.withAbortSignal(controller.signal).scope(async client => {
+			const sleeping = client.query(`SELECT pg_sleep(30) AS ${marker}`).then(() => undefined, (error: unknown) => error)
+			expect(await waitForRunningStatements(base, marker, 1, 2000)).toBe(1)
+			controller.abort()
+			return await sleeping
+		})
+		expect(await swallowed).toBeInstanceOf(QueryAbortedError)
+		// With a pool of three, each of these would hit the ended connection if it went back to the pool.
+		for (let i = 0; i < 4; i++) {
+			expect((await base.query('SELECT 42 AS value')).rows).toEqual([{ value: 42 }])
+		}
+	} finally {
+		await connection.end()
+	}
+})
+
+databaseTest('an abort while COMMIT waits behind another scope of the transaction prevents the commit', async () => {
+	const connection = createConnection()
+	const base = connection.createClient('public', {})
+	const table = `query_abort_${randomUUID().replaceAll('-', '')}`
+	try {
+		await base.query(`CREATE TABLE "${table}" (value integer)`)
+		const controller = new AbortController()
+		let releaseScope = () => {}
+		await expect(
+			base.withAbortSignal(controller.signal).transaction(async transaction => {
+				await transaction.query(`INSERT INTO "${table}" VALUES (42)`)
+				// Holds the transaction's connection without a running statement, so COMMIT queues behind it.
+				void transaction.scope(() => new Promise<void>(resolve => (releaseScope = resolve)))
+				setTimeout(() => {
+					controller.abort()
+					releaseScope()
+				}, 50)
+			}),
+		).rejects.toBeInstanceOf(QueryAbortedError)
+		expect((await base.query(`SELECT * FROM "${table}"`)).rows).toEqual([])
+	} finally {
+		try {
+			await base.query(`DROP TABLE IF EXISTS "${table}"`)
+		} finally {
+			await connection.end()
+		}
+	}
+})

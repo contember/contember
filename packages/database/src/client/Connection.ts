@@ -75,9 +75,15 @@ class Connection implements Connection.ConnectionLike, Connection.ClientFactory,
 		acquired.client.on('error', onError)
 		eventManager.on(EventManager.Event.queryEnd, onAnswer)
 		try {
-			const connection = new AcquiredConnection(acquired.client, eventManager)
+			const physicalConnection = { terminated: false }
+			const connection = new AcquiredConnection(acquired.client, eventManager, physicalConnection)
 			const result = await callback(connection)
-			this.pool.release(acquired)
+			// An abort may end the connection while the callback still succeeds, e.g. when it swallows the abort.
+			if (physicalConnection.terminated) {
+				this.pool.dispose(acquired)
+			} else {
+				this.pool.release(acquired)
+			}
 
 			return { stale: false, result }
 		} catch (e) {

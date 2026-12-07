@@ -55,6 +55,7 @@ databaseTest('an abort cancels the running statement on the server and the pool 
 		expect(await outcome).toBeInstanceOf(QueryAbortedError)
 		expect(await waitForRunningStatements(base, marker, 0, 1000)).toBe(0)
 		expect(Date.now() - abortedAt).toBeLessThan(1000)
+		expect(connection.getPoolStatus().active).toBe(0)
 
 		expect((await base.query('SELECT 42 AS value')).rows).toEqual([{ value: 42 }])
 	} finally {

@@ -118,6 +118,10 @@ jobs:
           TENANT_MAILER_HOST: 'localhost'
           TENANT_MAILER_PORT: '1025'
           TENANT_MAILER_FROM: 'contember@localhost'
+      - name: "Run database integration tests"
+        run: bun test --conditions=typescript packages/database/tests/cases/integration
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: "Run E2E tests"
         run: bun run test:e2e --no-file-parallelism
         env:

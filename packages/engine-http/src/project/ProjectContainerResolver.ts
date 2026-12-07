@@ -17,6 +17,8 @@ export type ProjectContainerIdleEviction = {
 	logger: Logger
 }
 
+const maxIdleSweepIntervalMs = 5 * 60 * 1000
+
 type ContainerUsage = {
 	container: ProjectContainer
 	lastUsedAt: number
@@ -44,7 +46,7 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		if (idleEviction) {
 			this.idleSweep = setInterval(() => {
 				this.evictIdle().catch(e => idleEviction.logger.error(e, { message: 'Evicting idle project containers failed' }))
-			}, idleEviction.idleTimeoutSeconds * 1000 / 2)
+			}, Math.min(idleEviction.idleTimeoutSeconds * 1000 / 2, maxIdleSweepIntervalMs))
 			this.idleSweep.unref()
 		}
 	}
@@ -58,11 +60,15 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		if (existing) {
 			const existingAwaited = await existing
 			const state = await this.projectManager.getProjectState(this.tenantDatabase, slug, existingAwaited.timestamp)
-			if (state === 'valid') {
+			// the container may have been evicted or replaced while the state was fetched; then resolve the current one below
+			const stillCurrent = this.projectContainers.getContainer(slug) === existing
+			if (state === 'valid' && stillCurrent) {
 				this.markUsed(existingAwaited.container)
 				return existingAwaited.container
 			}
-			await this.destroyContainer(slug)
+			if (state !== 'valid') {
+				await this.destroyContainer(slug)
+			}
 			if (state === 'not_found') {
 				return undefined
 			}

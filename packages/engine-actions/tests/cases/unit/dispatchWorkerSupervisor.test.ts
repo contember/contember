@@ -241,4 +241,28 @@ describe('dispatch worker supervisor and idle eviction', () => {
 		await running.end()
 		expect(retainedSlugs(retained)).toEqual([])
 	})
+
+	test('a destroy ends the worker only when it destroys the container that worker runs on', async () => {
+		const { supervisor, logger, retained, resolverEvents, createContainer, endedDispatchers } = createHarness({
+			lazyInitFailedProjects: false,
+			brokenFromStart: false,
+		})
+		const running = await supervisor.run({ logger, onError: () => {} })
+		const healthy = [...retained.keys()].find(it => it.project.slug === 'healthy')
+		if (!healthy) {
+			throw new Error('the healthy project has no retained container')
+		}
+
+		resolverEvents.fire('destroy', { container: createContainer('healthy') })
+		await Bun.sleep(5)
+		expect(endedDispatchers).toEqual([])
+		expect(retained.get(healthy)).toBe(1)
+
+		resolverEvents.fire('destroy', { container: healthy })
+		await waitUntil(() => endedDispatchers.length > 0)
+		expect(endedDispatchers).toEqual(['healthy'])
+		expect(retained.get(healthy)).toBe(0)
+
+		await running.end()
+	})
 })

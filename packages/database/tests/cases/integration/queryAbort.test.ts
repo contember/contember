@@ -144,7 +144,7 @@ databaseTest('a connection ended by an abort is not returned to the pool, even w
 			return await sleeping
 		})
 		expect(await swallowed).toBeInstanceOf(QueryAbortedError)
-		// With a pool of three, each of these would hit the ended connection if it went back to the pool.
+		// The pool reuses the last released connection first, so the next query would get the ended one.
 		for (let i = 0; i < 4; i++) {
 			expect((await base.query('SELECT 42 AS value')).rows).toEqual([{ value: 42 }])
 		}

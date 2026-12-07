@@ -24,6 +24,17 @@ Builders compile to `Literal` objects (SQL string + parameters array). The `Comp
 - `client.transaction(callback)` — REPEATABLE_READ isolation, nested via SAVEPOINTs
 - `client.locked(lockNumber, callback)` — PostgreSQL advisory locks
 
+## Query Abort
+
+`client.withAbortSignal(signal)` binds an `AbortSignal` to the client's `EventManager`:
+
+- Once the signal aborts, every query of the client is refused with `QueryAbortedError` (`EventManager.checkAborted()`, checked before acquiring, after acquiring and before each query).
+- Every in-flight query of the client subscribes to it: an abort ends its physical connection, marks it terminated and sends a protocol CancelRequest, so the statement stops on the server and the transaction rolls back. Ending the connection also keeps a late CancelRequest from hitting the next statement of a reused connection.
+- `QueryAbort` subscribes to the signal once and fans out through a plain set: a request may run more concurrent queries than Node allows listeners on one signal without a warning.
+- `rollback()` detaches the abort. `commit()` checks the abort before it sends `COMMIT` (a request aborted by then rolls back) and runs `COMMIT` itself detached from it: cancelling a `COMMIT` on the wire would leave its outcome unknown.
+- engine-http binds it to the Content API request client, aborting when the HTTP response closes before it finished (client disconnect). Mutations are bound too: one whose client disconnects before its commit rolls back. A GraphQL error caused by it answers 499 and is not logged; the SQL error metric ignores it.
+- The live-DB tests in `tests/cases/integration/` skip without `TEST_DATABASE_URL`.
+
 ## Pool Configuration
 
 `maxConnections`, `maxIdle`, `idleTimeoutMs`, `acquireTimeoutMs`, `reconnectIntervalMs`, `rateLimitCount/PeriodMs`, `maxUses`, `maxAgeMs`

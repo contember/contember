@@ -4,6 +4,7 @@ import { Connection } from './Connection'
 import { EventManager } from './EventManager'
 import { QueryHandler } from '@contember/queryable'
 import { withDatabaseAdvisoryLock, wrapIdentifier } from '../utils'
+import { QueryAbort } from './QueryAbort'
 
 class Client<ConnectionType extends Connection.ConnectionLike = Connection.ConnectionLike> implements Connection.Queryable {
 	constructor(
@@ -15,8 +16,16 @@ class Client<ConnectionType extends Connection.ConnectionLike = Connection.Conne
 	}
 
 	public forSchema(schema: string): Client<ConnectionType> {
-		const eventManager = new EventManager(this.eventManager.parent)
+		const eventManager = new EventManager(this.eventManager.parent, this.eventManager.queryAbort)
 		return new Client<ConnectionType>(this.connection, schema, this.queryMeta, eventManager)
+	}
+
+	/**
+	 * Binds an abort signal: once it aborts, every query of the returned client is refused, and a running one is cancelled
+	 * on the server and its connection closed, so the enclosing transaction rolls back.
+	 */
+	public withAbortSignal(signal: AbortSignal): Client<ConnectionType> {
+		return new Client(this.connection, this.schema, this.queryMeta, new EventManager(this.eventManager, new QueryAbort(signal)))
 	}
 
 	async scope<T>(callback: (wrapper: Client<ConnectionType & Connection.AcquiredConnectionLike>) => Promise<T> | T): Promise<T> {
@@ -74,6 +83,7 @@ class Client<ConnectionType extends Connection.ConnectionLike = Connection.Conne
 		parameters: readonly any[] = [],
 		meta: Record<string, any> = {},
 	): Promise<Connection.Result<Row>> {
+		this.eventManager.checkAborted()
 		return this.connection.scope(
 			connection => connection.query(sql, parameters, { ...this.queryMeta, ...meta }),
 			{ eventManager: this.eventManager },

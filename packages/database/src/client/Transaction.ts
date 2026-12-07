@@ -2,7 +2,7 @@ import { Connection } from './Connection'
 import { EventManager } from './EventManager'
 import { wrapIdentifier } from '../utils'
 import { Notification } from 'pg'
-import { DatabaseError, CannotCommitError } from './errors'
+import { CannotCommitError, DatabaseError, TerminatedConnectionError } from './errors'
 
 export class Transaction implements Connection.TransactionLike {
 	public get isClosed(): boolean {
@@ -55,18 +55,23 @@ export class Transaction implements Connection.TransactionLike {
 	}
 
 	async rollback(): Promise<void> {
-		await this.close('ROLLBACK')
+		await this.close('ROLLBACK', new EventManager(this.eventManager, null))
 	}
 
 	async commit(): Promise<void> {
-		const commitResult = await this.close('COMMIT')
+		// An abort decides only before COMMIT is sent: cancelling a COMMIT on the wire would leave its outcome unknown.
+		this.eventManager.checkAborted()
+		const commitResult = await this.close('COMMIT', new EventManager(this.eventManager, null))
 		if (commitResult.command !== 'COMMIT') {
 			throw new CannotCommitError('Unexpected commit result: ' + commitResult.command)
 		}
 	}
 
-	private async close(command: string) {
-		const result = await this.query(command)
+	private async close(command: string, eventManager: EventManager) {
+		if (this.isClosed) {
+			throw new Error('Transaction is already closed')
+		}
+		const result = await this.connection.scope(connection => connection.query(command), { eventManager })
 		this.state.close()
 		return result
 	}
@@ -126,15 +131,18 @@ class SavePoint implements Connection.TransactionLike {
 	}
 
 	async rollback(): Promise<void> {
-		await this.close(`ROLLBACK TO SAVEPOINT ${wrapIdentifier(this.savepointName)}`)
+		await this.close(`ROLLBACK TO SAVEPOINT ${wrapIdentifier(this.savepointName)}`, new EventManager(this.eventManager, null))
 	}
 
 	async commit(): Promise<void> {
-		await this.close(`RELEASE SAVEPOINT ${wrapIdentifier(this.savepointName)}`)
+		await this.close(`RELEASE SAVEPOINT ${wrapIdentifier(this.savepointName)}`, this.eventManager)
 	}
 
-	private async close(sql: string) {
-		await this.query(sql)
+	private async close(sql: string, eventManager: EventManager) {
+		if (this.isClosed) {
+			throw new Error(`Savepoint ${this.savepointName} is already closed.`)
+		}
+		await this.connection.scope(connection => connection.query(sql), { eventManager })
 		this.state.close()
 	}
 }
@@ -178,7 +186,14 @@ export const executeTransaction =  async <Result>(
 		return result
 	} catch (e) {
 		if (!transaction.isClosed) {
-			await transaction.rollback()
+			try {
+				await transaction.rollback()
+			} catch (rollbackError) {
+				// PostgreSQL already rolled back the transaction of a terminated connection.
+				if (!(rollbackError instanceof TerminatedConnectionError)) {
+					throw rollbackError
+				}
+			}
 		}
 		throw e
 	}

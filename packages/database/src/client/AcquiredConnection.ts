@@ -9,11 +9,14 @@ import {
 	NotNullViolationError,
 	QueryError,
 	SerializationFailureError,
+	TerminatedConnectionError,
 	TransactionAbortedError,
 	UniqueViolationError,
 } from './errors'
 import { PgClient } from './PgClient'
-import { Notification } from 'pg'
+import { Notification, QueryResultRow } from 'pg'
+import { cancelRunningStatement } from './cancelRunningStatement'
+import { QueryAbort, QueryAbortedError } from './QueryAbort'
 
 export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 	private mutex = new Mutex()
@@ -21,6 +24,7 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 	constructor(
 		private readonly pgClient: PgClient,
 		public readonly eventManager: EventManager,
+		private readonly physicalConnection = { terminated: false },
 	) {
 	}
 
@@ -29,7 +33,7 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 		options: { eventManager?: EventManager } = {},
 	): Promise<Result> {
 		return await this.mutex.execute(async () => {
-			return await callback(new AcquiredConnection(this.pgClient, options.eventManager ?? this.eventManager))
+			return await callback(new AcquiredConnection(this.pgClient, options.eventManager ?? this.eventManager, this.physicalConnection))
 		})
 	}
 
@@ -50,13 +54,18 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 		meta: Record<string, any> = {},
 	): Promise<Connection.Result<Row>> {
 		return await this.mutex.execute(async () => {
+			// A refusal before queryStart fires no event, so cleanup on a terminated connection stays out of query error metrics.
+			this.refuseAbortedOrTerminated()
 			try {
 				this.eventManager.fire(EventManager.Event.queryStart, { sql, parameters, meta })
 
 				let result: Connection.Result<Row>
 				const startHrTime = process.hrtime.bigint()
 
-				result = await this.pgClient.query(prepareSql(sql), parameters)
+				const queryAbort = this.eventManager.queryAbort
+				result = queryAbort
+					? await this.queryAbortable<Row>(prepareSql(sql), parameters, queryAbort)
+					: await this.pgClient.query(prepareSql(sql), parameters)
 
 				const endHrTime = process.hrtime.bigint()
 				const durationUs = Math.floor(Number(endHrTime - startHrTime) / 1000)
@@ -77,6 +86,11 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 				}
 				this.eventManager.fire(EventManager.Event.queryError, { sql, parameters, meta }, error)
 
+				// an abort is not a postgres failure, keep it untranslated
+				if (error instanceof QueryAbortedError || error instanceof TerminatedConnectionError) {
+					throw error
+				}
+
 				switch ((error as any).code) {
 					case ClientErrorCodes.NOT_NULL_VIOLATION:
 						throw new NotNullViolationError(sql, parameters, error)
@@ -96,6 +110,43 @@ export class AcquiredConnection implements Connection.AcquiredConnectionLike {
 				}
 			}
 		})
+	}
+
+	private refuseAbortedOrTerminated(): void {
+		// The abort goes first: a connection it terminated reports it to every query still bound to it.
+		this.eventManager.checkAborted()
+		if (this.physicalConnection.terminated) {
+			throw new TerminatedConnectionError()
+		}
+	}
+
+	/** Runs the query and stops it once the request aborts, also while it still waits for its first row. */
+	private async queryAbortable<Row extends QueryResultRow>(
+		sql: string,
+		parameters: unknown[],
+		queryAbort: QueryAbort,
+	): Promise<Connection.Result<Row>> {
+		let unsubscribe = () => {}
+		const aborted = new Promise<never>((resolve, reject) => {
+			unsubscribe = queryAbort.onAbort(error => {
+				// An abort invalidates this connection; the enclosing pool scope disposes it.
+				// Closing it also keeps a late cancel request from hitting the next statement of a reused connection.
+				this.physicalConnection.terminated = true
+				// Ending the socket alone leaves a statement still waiting for its first row running on the server.
+				// Cancelling is best effort and must not mask the abort.
+				cancelRunningStatement(this.pgClient).catch(() => {})
+				this.pgClient.end().catch(() => {})
+				reject(error)
+			})
+		})
+		const running = this.pgClient.query<Row>(sql, parameters)
+		// Once an abort ends the connection, the query rejects too; the abort is the error reported.
+		running.catch(() => {})
+		try {
+			return await Promise.race([running, aborted])
+		} finally {
+			unsubscribe()
+		}
 	}
 
 	on(event: 'end' | 'notification' | 'error', cb: (() => void) | ((notification: Notification) => void) | ((error: any) => void)) {

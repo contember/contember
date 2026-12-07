@@ -1,6 +1,6 @@
 #!/bin/bash
 
-bun ./dist/start.js &
+node ./dist/start.js &
 
 max_retry=20
 counter=0

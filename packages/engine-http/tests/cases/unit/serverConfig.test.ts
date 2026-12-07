@@ -49,3 +49,7 @@ test('projectIdleTimeoutSeconds: rejects a timeout shorter than 10 minutes', asy
 test('schemaCacheMaxSizeMb: rejects zero', async () => {
 	await expect(withEnv({ CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB: '0' }, () => readConfig())).rejects.toThrow(/positive number/)
 })
+
+test('schemaCacheMaxSizeMb: rejects a value that parses to Infinity', async () => {
+	await expect(withEnv({ CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB: '1e309' }, () => readConfig())).rejects.toThrow(/finite positive number/)
+})

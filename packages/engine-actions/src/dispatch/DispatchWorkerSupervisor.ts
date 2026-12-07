@@ -33,7 +33,7 @@ export class DispatchWorkerSupervisor implements Runnable {
 
 		const cleanupListener = projectContainerResolver.on('destroy', async ({ container }) => {
 			const runningForProject = running.get(container.project.slug)
-			if (!runningForProject) {
+			if (runningForProject?.container !== container) {
 				return
 			}
 			running.delete(container.project.slug)

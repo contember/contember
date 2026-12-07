@@ -9,6 +9,8 @@ type Entry<V> = {
 type RecencyItem<V> = {
 	cacheMapRef: WeakRef<Map<string, Entry<V>>>
 	scalarKey: string
+	// all entries of the same Map; does not reference the Map, so it can be the held value of its finalizer
+	siblings: Set<Entry<V>>
 }
 
 export class ContentApiSpecificCache<ObjectKey extends object, Value> {
@@ -17,6 +19,14 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 	// Only filled when maxSize is set; Map order is recency order, least recently used first.
 	private recency = new Map<Entry<Value>, RecencyItem<Value>>()
 	private totalSize = 0
+	private siblingsByMap = new WeakMap<Map<string, Entry<Value>>, Set<Entry<Value>>>()
+	// the recency Map holds values strongly; once an ObjectKey is collected, its values are released here
+	private collectedKeys = new FinalizationRegistry<Set<Entry<Value>>>(entries => {
+		for (const entry of entries) {
+			clearTimeout(entry.timer)
+			this.forget(entry)
+		}
+	})
 
 	constructor(
 		private options: {
@@ -34,6 +44,11 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 		if (!cacheMap) {
 			cacheMap = new Map()
 			this.cache.set(objectKey, cacheMap)
+			if (this.options.maxSize !== undefined) {
+				const siblings = new Set<Entry<Value>>()
+				this.siblingsByMap.set(cacheMap, siblings)
+				this.collectedKeys.register(cacheMap, siblings)
+			}
 		}
 
 		const cacheValue = cacheMap.get(scalarKey)
@@ -56,8 +71,10 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 		entry.timer = this.createTimer(cacheMap, scalarKey, entry)
 		cacheMap.set(scalarKey, entry)
 
-		if (this.options.maxSize !== undefined) {
-			this.recency.set(entry, { cacheMapRef: new WeakRef(cacheMap), scalarKey })
+		const siblings = this.siblingsByMap.get(cacheMap)
+		if (this.options.maxSize !== undefined && siblings) {
+			siblings.add(entry)
+			this.recency.set(entry, { cacheMapRef: new WeakRef(cacheMap), scalarKey, siblings })
 			this.totalSize += entry.size
 			this.evictOverMaxSize(this.options.maxSize)
 		}
@@ -69,7 +86,7 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 		if (!this.options.ttlSeconds) {
 			return undefined
 		}
-		// weak references, so neither the Map nor the value are kept alive by the timer once their ObjectKey is garbage collected
+		// weak references, so the timer keeps neither the Map nor the value alive
 		const cacheMapRef = new WeakRef(cacheMap)
 		const entryRef = new WeakRef(entry)
 		return setTimeout(() => {
@@ -101,7 +118,10 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 	}
 
 	private forget(entry: Entry<Value>): void {
-		if (this.recency.delete(entry)) {
+		const item = this.recency.get(entry)
+		if (item) {
+			item.siblings.delete(entry)
+			this.recency.delete(entry)
 			this.totalSize -= entry.size
 		}
 	}

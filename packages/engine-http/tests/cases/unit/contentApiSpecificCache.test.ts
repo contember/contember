@@ -71,4 +71,37 @@ describe('content api specific cache size bound', () => {
 		fetch(schema, 'admin', 2)
 		expect(created).toEqual(['admin', 'admin'])
 	})
+
+	test('a value whose key was garbage collected is released', async () => {
+		const cache = new ContentApiSpecificCache<object, Value>({ maxSize: 10, sizeOf: it => it.size })
+		const valueRef = cacheUnderTemporaryKey(cache)
+		expect(await collected(valueRef)).toBe(true)
+		cache.fetch({}, 'other', () => ({ name: 'other', size: 1 })) // keeps the cache itself alive until here
+	})
+
+	test('an expired value is released', async () => {
+		const cache = new ContentApiSpecificCache<object, Value>({ maxSize: 10, sizeOf: it => it.size, ttlSeconds: 0.02 })
+		const key = {}
+		const valueRef = cacheValue(cache, key)
+		await sleep(60)
+		expect(await collected(valueRef)).toBe(true)
+		cache.fetch(key, 'other', () => ({ name: 'other', size: 1 })) // keeps the cache and the key alive until here
+	})
 })
+
+// separate functions, so no reference to the key or the value stays on the test's stack
+const cacheValue = (cache: ContentApiSpecificCache<object, Value>, key: object): WeakRef<Value> =>
+	new WeakRef(cache.fetch(key, 'admin', () => ({ name: 'admin', size: 2 })))
+
+const cacheUnderTemporaryKey = (cache: ContentApiSpecificCache<object, Value>): WeakRef<Value> => cacheValue(cache, {})
+
+const collected = async (ref: WeakRef<Value>): Promise<boolean> => {
+	for (let i = 0; i < 20; i++) {
+		Bun.gc(true)
+		await sleep(10)
+		if (ref.deref() === undefined) {
+			return true
+		}
+	}
+	return false
+}

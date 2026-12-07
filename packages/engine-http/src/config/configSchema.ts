@@ -99,7 +99,7 @@ export const tenantConfigSchema = Typesafe.intersection(
 
 const positiveNumber = (input: unknown, path: PropertyKey[] = []): number => {
 	const value = Typesafe.number(input, path)
-	return value > 0 ? value : Typesafe.fail(path, `must be a positive number, ${value} given`)
+	return value > 0 && Number.isFinite(value) ? value : Typesafe.fail(path, `must be a finite positive number, ${value} given`)
 }
 
 // A container destroyed while a request still uses it keeps working, but a shorter timeout would rebuild active projects for nothing.

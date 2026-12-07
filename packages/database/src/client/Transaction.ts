@@ -59,19 +59,23 @@ export class Transaction implements Connection.TransactionLike {
 	}
 
 	async commit(): Promise<void> {
-		// An abort decides only before COMMIT is sent: cancelling a COMMIT on the wire would leave its outcome unknown.
-		this.eventManager.checkAborted()
-		const commitResult = await this.close('COMMIT', new EventManager(this.eventManager, null))
+		const abortable = this.eventManager
+		// An abort decides only until COMMIT is sent: cancelling a COMMIT on the wire would leave its outcome unknown.
+		// It is checked once the connection is ours, as COMMIT may wait behind another scope of the transaction.
+		const commitResult = await this.close('COMMIT', new EventManager(this.eventManager, null), () => abortable.checkAborted())
 		if (commitResult.command !== 'COMMIT') {
 			throw new CannotCommitError('Unexpected commit result: ' + commitResult.command)
 		}
 	}
 
-	private async close(command: string, eventManager: EventManager) {
+	private async close(command: string, eventManager: EventManager, beforeSend: () => void = () => {}) {
 		if (this.isClosed) {
 			throw new Error('Transaction is already closed')
 		}
-		const result = await this.connection.scope(connection => connection.query(command), { eventManager })
+		const result = await this.connection.scope(connection => {
+			beforeSend()
+			return connection.query(command)
+		}, { eventManager })
 		this.state.close()
 		return result
 	}

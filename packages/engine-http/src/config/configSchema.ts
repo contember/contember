@@ -97,6 +97,20 @@ export const tenantConfigSchema = Typesafe.intersection(
 	}),
 )
 
+const positiveNumber = (input: unknown, path: PropertyKey[] = []): number => {
+	const value = Typesafe.number(input, path)
+	return value > 0 ? value : Typesafe.fail(path, `must be a positive number, ${value} given`)
+}
+
+// A container destroyed while a request still uses it keeps working, but a shorter timeout would rebuild active projects for nothing.
+const minProjectIdleTimeoutSeconds = 600
+const projectIdleTimeoutSeconds = (input: unknown, path: PropertyKey[] = []): number => {
+	const value = Typesafe.integer(input, path)
+	return value >= minProjectIdleTimeoutSeconds
+		? value
+		: Typesafe.fail(path, `must be at least ${minProjectIdleTimeoutSeconds} seconds, ${value} given`)
+}
+
 export const serverConfigSchema = Typesafe.partial({
 	port: Typesafe.number,
 	http: Typesafe.partial({
@@ -119,6 +133,7 @@ export const serverConfigSchema = Typesafe.partial({
 	}),
 	contentApi: Typesafe.partial({
 		schemaCacheTtlSeconds: Typesafe.integer,
+		schemaCacheMaxSizeMb: positiveNumber,
 		whereOptimizer: Typesafe.partial({
 			disable: Typesafe.boolean,
 			maxCrossOptimizationInput: Typesafe.number,
@@ -149,6 +164,8 @@ export const serverConfigSchema = Typesafe.partial({
 	applicationWorker: Typesafe.string,
 	// How long the engine keeps serving after SIGTERM before it shuts down; unset means at once.
 	shutdownDelayMs: Typesafe.number,
+	// How long an unused project container (DB pools, cached schemas) is kept; unset means for the life of the process.
+	projectIdleTimeoutSeconds,
 })
 
 export const stageConfig = Typesafe.record(

@@ -1,7 +1,7 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="../../types/prom-client/index.d.ts" />
 import prom from 'prom-client'
-import { Connection, EventManager, PoolStats, poolStatsDescription } from '@contember/database'
+import { Connection, EventManager, PoolStats, poolStatsDescription, QueryAbortedError } from '@contember/database'
 import { CustomMetric } from './CustomMetric'
 
 
@@ -137,7 +137,10 @@ const createSqlMetricsRegistrar = (registry: prom.Registry): SqlMetricsRegistrar
 				timing ? Math.round(timing.selfDuration / 1000) : 0,
 			)
 		}
-		const queryErrorCallback: EventManager.ListenerTypes[EventManager.Event.queryError] = ({ meta }) => {
+		const queryErrorCallback: EventManager.ListenerTypes[EventManager.Event.queryError] = ({ meta }, error) => {
+			if (error instanceof QueryAbortedError) {
+				return
+			}
 			sqlErrorRate.inc({
 				...labels,
 				contember_module: meta.module || labels.contember_module,

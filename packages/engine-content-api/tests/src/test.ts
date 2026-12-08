@@ -103,12 +103,21 @@ export const execute = async (test: Test) => {
 		engine: 'graphql-json',
 		schema: new JsonContentSchemaBuilder(test.schema, authorizator, rootAuthorizator).build(),
 	})
-	if (test.graphqlJsReturn) {
-		expect(normalizeGraphQlResult(graphqlJs.result)).toStrictEqual(test.graphqlJsReturn)
-		assertGraphQlTestResult(graphqlJson.result, test.return)
-	} else {
-		expect(graphqlJson.serialized).toBe(graphqlJs.serialized)
-		assertGraphQlTestResult(graphqlJs.result, test.return)
+	try {
+		if (test.graphqlJsReturn) {
+			expect(normalizeGraphQlResult(graphqlJs.result)).toStrictEqual(test.graphqlJsReturn)
+			assertGraphQlTestResult(graphqlJson.result, test.return)
+		} else {
+			expect(graphqlJson.serialized).toBe(graphqlJs.serialized)
+			assertGraphQlTestResult(graphqlJs.result, test.return)
+		}
+	} catch (e) {
+		// a test expecting the thrown error must still fail on unused queries
+		if (graphqlJs.unusedQueries.length > 0 || graphqlJson.unusedQueries.length > 0) {
+			const unused = JSON.stringify({ graphqlJs: graphqlJs.unusedQueries, graphqlJson: graphqlJson.unusedQueries }, undefined, '  ')
+			throw new AggregateError([e, new Error(`Unused expected queries: ${unused}`)], 'The request failed and left expected queries unused')
+		}
+		throw e
 	}
 	expect(graphqlJs.unusedQueries).toStrictEqual([])
 	expect(graphqlJson.unusedQueries).toStrictEqual([])

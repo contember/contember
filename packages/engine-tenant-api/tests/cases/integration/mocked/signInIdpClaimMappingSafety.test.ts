@@ -115,13 +115,13 @@ test('a DB error during the membership apply rolls back the whole sign-in (no se
 				parameters: [membershipId, mappedProjectId, identityId, 'editor', 'editor'],
 				response: { rows: [] },
 			},
-			// The apply throws here; the exception propagates out of the transaction so COMMIT is never
-			// reached (no `COMMIT;` is enqueued below) — i.e. the sign-in is rolled back, not committed.
-			// (The connection mock surfaces the throw without emitting a ROLLBACK statement of its own.)
+			// The apply throws here; the exception propagates out of the transaction, which rolls back.
+			{ sql: SQL`ROLLBACK;`, response: { rowCount: 1 } },
 		],
 		return: (response: any) => {
 			expect(response.data?.signInIDP ?? null).toBe(null)
-			expect(Array.isArray(response.errors) && response.errors.length > 0).toBe(true)
+			// the ImplementationException has no message; any other error (e.g. a mock mismatch) has one
+			expect(response.errors).toEqual([{ message: '' }])
 		},
 		// the sign-in throws before the resolver audits anything, so no auth log is emitted
 	})

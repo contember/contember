@@ -1,13 +1,17 @@
 import { Input, Model } from '@contember/schema'
 import { Compiler, ConditionBuilder as SqlConditionBuilder, formatColumnIdentifier, Literal, Operator, QueryBuilder } from '@contember/database'
 import { UserError } from '../../exception.js'
+import { blankTemporalValueMessage, isBlankTemporalValue } from '../../utils/index.js'
+
+// convertError reports it as InvalidDataInput inside a mutation; elsewhere (a query, a delete's result nodes) it is a 400.
+export class InvalidConditionValueError extends UserError {}
 
 export class ConditionBuilder {
 	public build(
 		builder: SqlConditionBuilder,
 		tableName: string,
 		columnName: string,
-		columnType: Pick<Model.AnyColumn, 'type' | 'list' | 'columnType'>,
+		columnType: Pick<Model.AnyColumn, 'name' | 'type' | 'list' | 'columnType'>,
 		condition: Input.Condition<any> | null,
 	): SqlConditionBuilder {
 		if (condition === null) {
@@ -22,6 +26,12 @@ export class ConditionBuilder {
 			throw new UserError(
 				'Only single field is allowed. If you want to combine multiple conditions, use "and" or "or". Got: '
 					+ JSON.stringify(condition),
+			)
+		}
+		const [operator, operand] = entries[0]
+		if (isBlankTemporalValue(columnType, operand)) {
+			throw new InvalidConditionValueError(
+				`Invalid value of field "${columnType.name}" in operator "${operator}": ${blankTemporalValueMessage(columnType)}`,
 			)
 		}
 		const columnIdentifier: QueryBuilder.ColumnIdentifier = [tableName, columnName]

@@ -64,7 +64,8 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 				this.markUsed(existingAwaited.container)
 				return existingAwaited.container
 			}
-			if (state !== 'valid') {
+			// a replaced container was already removed, and its successor was checked against newer data
+			if (state !== 'valid' && stillCurrent) {
 				await this.destroyContainer(slug)
 			}
 			if (state === 'not_found') {

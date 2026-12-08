@@ -285,6 +285,31 @@ describe('project container resolver idle eviction', () => {
 		await resolver.dispose()
 	})
 
+	test('a stale outdated state check does not destroy the container that replaced the checked one', async () => {
+		const { resolver, destroyed, setProjectState } = createHarness()
+		const outdated = await resolveBlog(resolver)
+
+		let finishStateCheck = (_: 'updated') => {}
+		const stateCheckStarted = new Promise<void>(started => {
+			setProjectState(() =>
+				new Promise(resolve => {
+					finishStateCheck = resolve
+					started()
+				})
+			)
+		})
+		const pending = resolveBlog(resolver)
+		await stateCheckStarted
+		// another request found the container outdated first and replaced it
+		await resolver.destroyContainer('blog')
+		const successor = await resolveBlog(resolver)
+		finishStateCheck('updated')
+
+		expect(await pending).toBe(successor)
+		expect(destroyed).toEqual([outdated])
+		await resolver.dispose()
+	})
+
 	test('concurrent destroys of one container fire destroy once', async () => {
 		const { resolver, destroyed, registered } = createHarness()
 		const container = await resolveBlog(resolver)

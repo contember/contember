@@ -154,6 +154,8 @@ export class MasterContainerFactory {
 				new ContentApiSpecificCache<Schema, GraphQLSchemaFactoryResult>({
 					ttlSeconds: serverConfig.contentApi?.schemaCacheTtlSeconds,
 					maxEntries: serverConfig.contentApi?.schemaCacheMaxEntries,
+					maxSize: serverConfig.contentApi?.schemaCacheMaxSizeMb,
+					sizeOf: estimateGraphQLSchemaSizeMb,
 				}))
 			.addService(
 				'graphQlSchemaFactory',
@@ -411,4 +413,12 @@ export class MasterContainerFactory {
 		const container = this.createBuilder(args).build()
 		return container.pick('initializer', 'application', 'providers', 'applicationWorkers', 'monitoringKoa', 'contentRequestLog')
 	}
+}
+
+// Retained heap per GraphQL type of a graphql-js content schema, from heap snapshots of large real schemas (3.4-4.1 KB).
+// graphql-json schemas take several times less, so for them this is a conservative upper estimate.
+const graphQLSchemaMbPerType = 0.004
+const estimateGraphQLSchemaSizeMb = ({ schema }: GraphQLSchemaFactoryResult): number => {
+	const typeCount = schema.engine === 'graphql-js' ? Object.keys(schema.schema.getTypeMap()).length : Object.keys(schema.schema.schema.t).length
+	return typeCount * graphQLSchemaMbPerType
 }

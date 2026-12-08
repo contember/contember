@@ -4,6 +4,8 @@ type RecencyToken<V> = {
 	// weak, so the recency order keeps neither the Map nor its ObjectKey alive
 	cacheMapRef: WeakRef<Map<string, Entry<V>>>
 	scalarKey: string
+	// estimated by sizeOf when the entry was stored; 0 without maxSize
+	size: number
 }
 
 type Entry<V> = {
@@ -15,14 +17,18 @@ type Entry<V> = {
 export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 	private cache = new WeakMap<ObjectKey, Map<string, Entry<Value>>>()
 
-	// Least recently used first, tracked only with maxEntries: nothing else removes a token whose Map was garbage-collected.
-	// With maxEntries, such a token stays counted until it is evicted as the oldest.
+	// Least recently used first, tracked only with maxEntries or maxSize: nothing else removes a token whose Map was
+	// garbage-collected. With a limit, such a token stays counted (and its size too) until it is evicted as the oldest.
 	private recency = new Set<RecencyToken<Value>>()
+	private totalSize = 0
 
 	constructor(
 		private options: {
 			ttlSeconds?: number
 			maxEntries?: number
+			// in the unit of sizeOf; without sizeOf every entry has size 0
+			maxSize?: number
+			sizeOf?: (value: Value) => number
 		},
 	) {
 	}
@@ -56,12 +62,16 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 			this.remove(existing.recency)
 		}
 
+		const size = this.options.maxSize && this.options.sizeOf ? this.options.sizeOf(value) : 0
 		const entry: Entry<Value> = {
 			value,
-			recency: { cacheMapRef: new WeakRef(cacheMap), scalarKey },
+			recency: { cacheMapRef: new WeakRef(cacheMap), scalarKey, size },
 		}
 		cacheMap.set(scalarKey, entry)
 		this.markUsed(entry)
+		if (this.isLimited()) {
+			this.totalSize += size
+		}
 		this.evictOverLimit()
 
 		return entry.value
@@ -73,19 +83,25 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 			const token = entry.recency
 			entry.timer = setTimeout(() => this.remove(token), this.options.ttlSeconds * 1000)
 		}
-		if (this.options.maxEntries) {
+		if (this.isLimited()) {
 			this.recency.delete(entry.recency)
 			this.recency.add(entry.recency)
 		}
 	}
 
+	private isLimited(): boolean {
+		return !!this.options.maxEntries || !!this.options.maxSize
+	}
+
+	private isWithinLimits(): boolean {
+		const { maxEntries, maxSize } = this.options
+		return (!maxEntries || this.recency.size <= maxEntries) && (!maxSize || this.totalSize <= maxSize)
+	}
+
+	// Evicts the least recently used entries until both limits hold, but always keeps the newest one.
 	private evictOverLimit(): void {
-		const maxEntries = this.options.maxEntries
-		if (!maxEntries) {
-			return
-		}
 		for (const token of this.recency) {
-			if (this.recency.size <= maxEntries) {
+			if (this.recency.size <= 1 || this.isWithinLimits()) {
 				return
 			}
 			this.remove(token)
@@ -93,7 +109,10 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 	}
 
 	private remove(token: RecencyToken<Value>): void {
-		this.recency.delete(token)
+		if (this.recency.delete(token)) {
+			// with no entries left, reset so that float rounding of the sizes does not accumulate
+			this.totalSize = this.recency.size === 0 ? 0 : this.totalSize - token.size
+		}
 		const cacheMap = token.cacheMapRef.deref()
 		const entry = cacheMap?.get(token.scalarKey)
 		if (!cacheMap || entry?.recency !== token) {

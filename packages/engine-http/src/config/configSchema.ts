@@ -370,6 +370,13 @@ export const serverConfigSchema = Typesafe.partial({
 			const maxEntries = Typesafe.integer(input, path)
 			return maxEntries > 0 ? maxEntries : Typesafe.fail(path, 'must be a positive integer')
 		},
+		schemaCacheMaxSizeMb: (input: unknown, path: PropertyKey[] = []): number | undefined => {
+			if (input === undefined) {
+				return undefined
+			}
+			const maxSizeMb = Typesafe.number(input, path)
+			return maxSizeMb > 0 && Number.isFinite(maxSizeMb) ? maxSizeMb : Typesafe.fail(path, `must be a finite positive number, ${maxSizeMb} given`)
+		},
 		forcePrimaryHeader: Typesafe.boolean,
 		// an empty variable means unset, as for graphqlJsonProjects
 		graphqlEngine: (val: unknown, path: PropertyKey[] = []): 'graphql-js' | 'graphql-json' | undefined =>

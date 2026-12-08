@@ -262,7 +262,7 @@ test('set must be the only item', async () => {
           }
         }`,
 			executes: [
-				...sqlTransaction([]),
+				...failedTransaction([]),
 			],
 			return: {},
 		})
@@ -812,13 +812,7 @@ test('set: null is rejected as a missing operation', async () => {
           }
         }`,
 			executes: [
-				...sqlTransaction([
-					{
-						sql: SQL`select "root_"."id" from "public"."post" as "root_" where "root_"."id" = ?`,
-						parameters: [testUuid(2)],
-						response: { rows: [{ id: testUuid(2) }] },
-					},
-				]),
+				...failedTransaction([]),
 			],
 			return: {},
 		})

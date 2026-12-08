@@ -84,11 +84,23 @@ ${expected.sql}`
 	): Promise<Result> {
 		await this.query('BEGIN;')
 		const transaction = new ConnectionMock(this.queries, this.counter, new EventManager(options.eventManager ?? this.eventManager))
-		const result = await trx(transaction)
-		if (!transaction.isClosed) {
-			await transaction.commit()
+		try {
+			const result = await trx(transaction)
+			if (!transaction.isClosed) {
+				await transaction.commit()
+			}
+			return result
+		} catch (e) {
+			if (!transaction.isClosed) {
+				try {
+					await transaction.rollback()
+				} catch (rollbackError) {
+					// a ROLLBACK the test did not expect must not hide the error that caused it
+					throw new AggregateError([e, rollbackError], 'The transaction failed and its ROLLBACK did not match the expected query')
+				}
+			}
+			throw e
 		}
-		return result
 	}
 
 	isClosed: boolean = false

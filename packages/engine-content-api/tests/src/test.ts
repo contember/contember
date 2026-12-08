@@ -30,6 +30,8 @@ export interface Test {
 	return: object
 	/** A known difference: graphql-js answers this instead (errors reduced to their messages). */
 	graphqlJsReturn?: object
+	/** A known difference: graphql-js runs these queries instead of `executes`. */
+	graphqlJsExecutes?: SqlQuery[]
 }
 
 const SQL_BEGIN = {
@@ -84,7 +86,7 @@ export const failedTransaction = (executes: SqlQuery[]): SqlQuery[] => {
 
 /**
  * Runs the request on graphql-js, as clients get it by default, and on graphql-json. Both must answer with the same bytes
- * (key order and errors included) and leave the same expected queries unused; then the answer is checked against `return`.
+ * (key order and errors included) and consume every expected query; then the answer is checked against `return`.
  */
 export const execute = async (test: Test) => {
 	const permissions: Acl.Permissions = test.permissions || new AllowAllPermissionFactory().create(test.schema)
@@ -93,33 +95,34 @@ export const execute = async (test: Test) => {
 	const authorizator = new Authorizator(nestedPermissions, false, false)
 	const rootAuthorizator = new Authorizator(permissions, false, false)
 
-	const graphqlJs = await executeOnEngine(test, permissions, nestedPermissions, {
+	const graphqlJs = await executeOnEngine(test, test.graphqlJsExecutes ?? test.executes, permissions, nestedPermissions, {
 		engine: 'graphql-js',
 		schema: new GraphQlSchemaBuilderFactory().create(test.schema, authorizator, rootAuthorizator).build(),
 	})
-	const graphqlJson = await executeOnEngine(test, permissions, nestedPermissions, {
+	const graphqlJson = await executeOnEngine(test, test.executes, permissions, nestedPermissions, {
 		engine: 'graphql-json',
 		schema: new JsonContentSchemaBuilder(test.schema, authorizator, rootAuthorizator).build(),
 	})
 	if (test.graphqlJsReturn) {
 		expect(normalizeGraphQlResult(graphqlJs.result)).toStrictEqual(test.graphqlJsReturn)
 		assertGraphQlTestResult(graphqlJson.result, test.return)
-		return
+	} else {
+		expect(graphqlJson.serialized).toBe(graphqlJs.serialized)
+		assertGraphQlTestResult(graphqlJs.result, test.return)
 	}
-	expect(graphqlJson.serialized).toBe(graphqlJs.serialized)
-	expect(graphqlJson.unusedQueries).toBe(graphqlJs.unusedQueries)
-
-	assertGraphQlTestResult(graphqlJs.result, test.return)
+	expect(graphqlJs.unusedQueries).toStrictEqual([])
+	expect(graphqlJson.unusedQueries).toStrictEqual([])
 }
 
 const executeOnEngine = async (
 	test: Test,
+	executes: SqlQuery[],
 	permissions: Acl.Permissions,
 	nestedPermissions: Acl.Permissions,
 	graphQLSchema: GraphQlTestSchema,
 ) => {
 	// the mock consumes the list, and a run must not see rows the other run's hydration touched
-	const expectedQueries = test.executes.map(it => ({ ...it, response: structuredClone(it.response) }))
+	const expectedQueries = executes.map(it => ({ ...it, response: structuredClone(it.response) }))
 	const connection = createConnectionMock(expectedQueries)
 
 	const db = new Client(connection, 'public', {})
@@ -164,5 +167,5 @@ const executeOnEngine = async (
 		queryVariables: test.queryVariables,
 		schema: graphQLSchema,
 	})
-	return { result, serialized: serializeGraphQlResult(result), unusedQueries: expectedQueries.length }
+	return { result, serialized: serializeGraphQlResult(result), unusedQueries: expectedQueries.map(it => it.sql) }
 }

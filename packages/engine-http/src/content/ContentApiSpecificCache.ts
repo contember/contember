@@ -4,7 +4,7 @@ type RecencyToken<V> = {
 	// weak, so the recency order keeps neither the Map nor its ObjectKey alive
 	cacheMapRef: WeakRef<Map<string, Entry<V>>>
 	scalarKey: string
-	// estimated by sizeOf when the entry was stored; 0 without maxSize
+	// estimated by maxSize.sizeOf when the entry was stored; 0 without maxSize
 	size: number
 }
 
@@ -26,9 +26,8 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 		private options: {
 			ttlSeconds?: number
 			maxEntries?: number
-			// in the unit of sizeOf; without sizeOf every entry has size 0
-			maxSize?: number
-			sizeOf?: (value: Value) => number
+			// limit is in the unit of sizeOf
+			maxSize?: { limit: number; sizeOf: (value: Value) => number }
 		},
 	) {
 	}
@@ -62,7 +61,7 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 			this.remove(existing.recency)
 		}
 
-		const size = this.options.maxSize && this.options.sizeOf ? this.options.sizeOf(value) : 0
+		const size = this.options.maxSize ? this.options.maxSize.sizeOf(value) : 0
 		const entry: Entry<Value> = {
 			value,
 			recency: { cacheMapRef: new WeakRef(cacheMap), scalarKey, size },
@@ -95,7 +94,7 @@ export class ContentApiSpecificCache<ObjectKey extends object, Value> {
 
 	private isWithinLimits(): boolean {
 		const { maxEntries, maxSize } = this.options
-		return (!maxEntries || this.recency.size <= maxEntries) && (!maxSize || this.totalSize <= maxSize)
+		return (!maxEntries || this.recency.size <= maxEntries) && (!maxSize || this.totalSize <= maxSize.limit)
 	}
 
 	// Evicts the least recently used entries until both limits hold, but always keeps the newest one.

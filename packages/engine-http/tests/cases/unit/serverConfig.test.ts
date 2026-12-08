@@ -139,6 +139,11 @@ test('schemaCacheMaxSizeMb: zero is refused', () => {
 	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxSizeMb: 0 } })).toThrow('must be a finite positive number')
 })
 
+test('schemaCacheMaxSizeMb: a negative or non-numeric value is refused', () => {
+	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxSizeMb: -1 } })).toThrow('must be a finite positive number')
+	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxSizeMb: Number('abc') } })).toThrow('must be a finite positive number')
+})
+
 test('schemaCacheMaxSizeMb: a value that parses to Infinity is refused', async () => {
 	process.env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB = '1e309'
 	try {

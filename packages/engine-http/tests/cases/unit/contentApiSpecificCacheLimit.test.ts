@@ -62,8 +62,8 @@ test('an entry expired by ttl frees its slot', async () => {
 	expect(cache.fetch(objectKey, 'a', () => 'a2')).toBe('a2')
 })
 
-const sized = (options: { maxSize: number; maxEntries?: number; ttlSeconds?: number }) =>
-	new ContentApiSpecificCache<object, { size: number }>({ ...options, sizeOf: value => value.size })
+const sized = ({ maxSize, ...options }: { maxSize: number; maxEntries?: number; ttlSeconds?: number }) =>
+	new ContentApiSpecificCache<object, { size: number }>({ ...options, maxSize: { limit: maxSize, sizeOf: value => value.size } })
 
 test('maxSize evicts the least recently used entries until the total size fits', () => {
 	const objectKey = {}
@@ -77,7 +77,10 @@ test('maxSize evicts the least recently used entries until the total size fits',
 	expect(cache.fetch(objectKey, 'a', notCalled)).toBe(a)
 	expect(cache.fetch(objectKey, 'c', notCalled)).toBe(c)
 	expect(cache.fetch(objectKey, 'b', () => ({ size: 1 })).size).toBe(1)
-	expect(cache['totalSize']).toBe(9)
+	// 4 + 4 + 1 + 1 fits exactly, so nothing more is evicted
+	cache.fetch(objectKey, 'd', () => ({ size: 1 }))
+	expect(cache.get(objectKey, 'a')).toBe(a)
+	expect(cache.get(objectKey, 'c')).toBe(c)
 })
 
 test('maxSize keeps the newest entry even when it alone is over the limit', () => {
@@ -101,8 +104,7 @@ test('maxSize and maxEntries combine: whichever is exceeded evicts', () => {
 	const d = cache.fetch(objectKey, 'd', () => ({ size: 10 }))
 
 	expect(cache.fetch(objectKey, 'd', notCalled)).toBe(d)
-	expect([...cache['recency']].map(it => it.scalarKey)).toEqual(['d'])
-	expect(cache['totalSize']).toBe(10)
+	expect(['a', 'b', 'c'].map(key => cache.get(objectKey, key))).toEqual([undefined, undefined, undefined])
 })
 
 test('replacing an entry subtracts the size of the replaced one', () => {
@@ -111,8 +113,10 @@ test('replacing an entry subtracts the size of the replaced one', () => {
 	cache.set(objectKey, 'kept', { size: 1 })
 	cache.set(objectKey, 'a', { size: 4 })
 	cache.set(objectKey, 'a', { size: 6 })
+	// 1 + 6 + 3 fits only if the replaced size 4 was subtracted
+	cache.set(objectKey, 'x', { size: 3 })
 
-	expect(cache['totalSize']).toBe(7)
+	expect(cache.get(objectKey, 'kept')).toEqual({ size: 1 })
 })
 
 test('an entry expired by ttl frees its size', async () => {
@@ -123,19 +127,9 @@ test('an entry expired by ttl frees its size', async () => {
 	cache.fetch(objectKey, 'b', () => ({ size: 2 }))
 	await new Promise(resolve => setTimeout(resolve, 60))
 
-	// a expired, b has not yet
-	expect(cache['totalSize']).toBe(2)
+	// a expired, b has not yet; 2 + 8 fits only if a's size was freed
+	expect(cache.get(objectKey, 'a')).toBeUndefined()
 	const c = cache.fetch(objectKey, 'c', () => ({ size: 8 }))
-	expect(cache.fetch(objectKey, 'c', notCalled)).toBe(c)
-	expect(cache['totalSize']).toBe(10)
-})
-
-test('without sizeOf, maxSize counts every entry as 0 and evicts nothing', () => {
-	const objectKey = {}
-	const cache = new ContentApiSpecificCache<object, number>({ maxSize: 1 })
-	for (let i = 0; i < 10; i++) {
-		cache.fetch(objectKey, String(i), () => i)
-	}
-
-	expect(cache.fetch(objectKey, '0', notCalled)).toBe(0)
+	expect(cache.get(objectKey, 'b')).toEqual({ size: 2 })
+	expect(cache.get(objectKey, 'c')).toBe(c)
 })

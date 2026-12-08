@@ -38,7 +38,9 @@ All options are disabled by default, and they can be combined. With both limits 
 :::note[Available since 2.1: `schemaCacheMaxSizeMb`]
 :::
 
-One schema can take from a few megabytes, for a role that sees little of the model, to tens of megabytes, for a role that sees all of a large model. A limit on the number of schemas therefore bounds memory only loosely; `schemaCacheMaxSizeMb` follows the size. The size of a schema is estimated from the number of its GraphQL types, at 4 KB per type, as measured on large `graphql-js` schemas. For the `graphql-json` engine, which takes several times less memory, the estimate is an upper bound.
+One schema can take from a few megabytes, for a role that sees little of the model, to tens of megabytes, for a role that sees all of a large model. A limit on the number of schemas therefore bounds memory only loosely; `schemaCacheMaxSizeMb` follows the size. The size of a schema is estimated from the number of its GraphQL types, at 4 KB per type, as measured on large `graphql-js` schemas. For the `graphql-json` engine the estimate was not measured and likely overestimates.
+
+A cached schema of a project whose schema changed is not used again, but it still counts toward `schemaCacheMaxSizeMb` and `schemaCacheMaxEntries` until it is the least recently used one. Combine a limit with `schemaCacheTtlSeconds` so that such schemas are removed sooner.
 
 A request whose schema was removed builds it again. This costs CPU time and adds latency to that request, so set the limits high enough for the combinations of roles that are in active use.
 

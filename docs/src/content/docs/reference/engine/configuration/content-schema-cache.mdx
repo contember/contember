@@ -11,6 +11,7 @@ By default, a cached schema stays in memory until the project schema changes. An
 ```bash
 CONTEMBER_CONTENT_API_SCHEMA_CACHE_TTL_SECONDS=1800
 CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_ENTRIES=100
+CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB=1200
 ```
 
 or in the server config:
@@ -20,17 +21,26 @@ server:
   contentApi:
     schemaCacheTtlSeconds: 1800
     schemaCacheMaxEntries: 100
+    schemaCacheMaxSizeMb: 1200
 ```
 
 | Option | Meaning |
 |---|---|
 | `schemaCacheTtlSeconds` | A schema that no request used for this number of seconds is removed. Every use restarts the period. |
 | `schemaCacheMaxEntries` | The maximum number of schemas in the cache, counted across all projects. When the cache is full, the schema used least recently is removed. Must be a positive integer. |
+| `schemaCacheMaxSizeMb` | The maximum estimated size of all cached schemas in megabytes. When the cache is over it, the schemas used least recently are removed; the schema just built is always kept. Must be a positive number. |
 
-Both options are disabled by default, and they can be combined.
+All options are disabled by default, and they can be combined. With both limits set, the schemas used least recently are removed until both hold.
 
 :::note[Available since 2.2: `schemaCacheMaxEntries`]
 :::
+
+:::note[Available since 2.1: `schemaCacheMaxSizeMb`]
+:::
+
+One schema can take from a few megabytes, for a role that sees little of the model, to tens of megabytes, for a role that sees all of a large model. A limit on the number of schemas therefore bounds memory only loosely; `schemaCacheMaxSizeMb` follows the size. The size of a schema is estimated from the number of its GraphQL types, at 4 KB per type, as measured on large `graphql-js` schemas. For the `graphql-json` engine the estimate was not measured and likely overestimates.
+
+A cached schema of a project whose schema changed is not used again, but it still counts toward `schemaCacheMaxSizeMb` and `schemaCacheMaxEntries` until it is the least recently used one. Combine a limit with `schemaCacheTtlSeconds` so that such schemas are removed sooner.
 
 A request whose schema was removed builds it again. This costs CPU time and adds latency to that request, so set the limits high enough for the combinations of roles that are in active use.
 

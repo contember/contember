@@ -120,6 +120,39 @@ test('schemaCacheMaxEntries: zero is refused', () => {
 	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxEntries: 0 } })).toThrow()
 })
 
+test('schemaCacheMaxSizeMb: read from CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB', async () => {
+	process.env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB = '1200.5'
+	try {
+		const { serverConfig } = await readConfig()
+		expect(serverConfig.contentApi?.schemaCacheMaxSizeMb).toBe(1200.5)
+	} finally {
+		delete process.env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB
+	}
+})
+
+test('schemaCacheMaxSizeMb: undefined when the variable is unset', async () => {
+	const { serverConfig } = await readConfig()
+	expect(serverConfig.contentApi?.schemaCacheMaxSizeMb).toBeUndefined()
+})
+
+test('schemaCacheMaxSizeMb: zero is refused', () => {
+	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxSizeMb: 0 } })).toThrow('must be a finite positive number')
+})
+
+test('schemaCacheMaxSizeMb: a negative or non-numeric value is refused', () => {
+	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxSizeMb: -1 } })).toThrow('must be a finite positive number')
+	expect(() => serverConfigSchema({ contentApi: { schemaCacheMaxSizeMb: Number('abc') } })).toThrow('must be a finite positive number')
+})
+
+test('schemaCacheMaxSizeMb: a value that parses to Infinity is refused', async () => {
+	process.env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB = '1e309'
+	try {
+		await expect(readConfig()).rejects.toThrow('must be a finite positive number')
+	} finally {
+		delete process.env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB
+	}
+})
+
 test('graphql engine: unset when no variable is set', async () => {
 	const { serverConfig } = await readConfig()
 	expect(serverConfig.contentApi?.graphqlEngine).toBeUndefined()

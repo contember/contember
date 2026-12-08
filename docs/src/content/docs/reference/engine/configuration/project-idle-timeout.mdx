@@ -1,0 +1,31 @@
+---
+title: Idle project timeout
+---
+
+:::note[Available since 2.1]
+:::
+
+The Engine keeps the state of each project it has served in memory: the project's database pool, its schema and the data derived from it. By default this state stays until the process exits or the project changes. An Engine that serves many projects, most of them idle, therefore keeps all of them.
+
+With an idle timeout set, the Engine drops the state of a project that no request used for that long. The next request to the project creates it again, which adds the project's initialization (database connection and checks) to that request.
+
+## Configuration
+
+```bash
+CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS=1800
+```
+
+or in the server config:
+
+```yaml
+server:
+  projectIdleTimeoutSeconds: 1800
+```
+
+The value must be an integer of at least 600. The option is disabled by default.
+
+- The Engine checks for idle projects every half of the timeout, at most every 5 minutes, so a project can stay up to 5 minutes longer.
+- Dropping a project does not close its database pool at once. Requests that still use it finish, and its connections close on the pool's idle timeout.
+- A project that the Actions dispatch worker runs for is never dropped by the process that runs that worker. In a process that runs the worker for all projects (`CONTEMBER_APPLICATION_WORKER=all`), the timeout therefore frees nothing for projects with Actions.
+
+The [Content API schema cache](/reference/engine/configuration/content-schema-cache) has its own limits; a dropped project's cached schemas are released once nothing else uses them.

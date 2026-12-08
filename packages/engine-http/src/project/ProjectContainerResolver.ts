@@ -1,6 +1,6 @@
 import { ProjectContainer, ProjectContainerFactory } from './ProjectContainer.js'
 import { DatabaseContext, ProjectManager, ProjectWithSecrets } from '@contember/engine-tenant-api'
-import { ProjectContainerStore } from './ProjectContainerStore.js'
+import { ContainerWithMeta, ProjectContainerStore } from './ProjectContainerStore.js'
 import { ProjectConfigResolver } from '../config/projectConfigResolver.js'
 import { TenantConfig } from '../config/config.js'
 import { Logger } from '@contember/logger'
@@ -12,10 +12,25 @@ export type ProjectContainerResolverEvents = {
 	destroy: (args: { container: ProjectContainer }) => void
 }
 
+export type ProjectContainerIdleEviction = {
+	idleTimeoutSeconds: number
+	logger: Logger
+}
+
+const maxIdleSweepIntervalMs = 5 * 60 * 1000
+
+type ContainerUsage = {
+	container: ProjectContainer
+	lastUsedAt: number
+	retainCount: number
+}
+
 export class ProjectContainerResolver implements EventEmitter<ProjectContainerResolverEvents> {
 	private projectContainers = new ProjectContainerStore()
 	private eventManager = new EventManager<ProjectContainerResolverEvents>()
 	private disposed = false
+	private usage = new Map<string, ContainerUsage>()
+	private idleSweep: ReturnType<typeof setInterval> | undefined
 
 	public readonly on = this.eventManager.on.bind(this.eventManager)
 
@@ -26,7 +41,15 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		private readonly tenantDatabase: DatabaseContext,
 		private readonly tenantConfig: TenantConfig,
 		private readonly initializationRecorder: ProjectInitializationRecorder,
-	) {}
+		private readonly idleEviction?: ProjectContainerIdleEviction,
+	) {
+		if (idleEviction) {
+			this.idleSweep = setInterval(() => {
+				this.evictIdle().catch(e => idleEviction.logger.error(e, { message: 'Evicting idle project containers failed' }))
+			}, Math.min(idleEviction.idleTimeoutSeconds * 1000 / 2, maxIdleSweepIntervalMs))
+			this.idleSweep.unref()
+		}
+	}
 
 	public async getProjectContainer(slug: string, { alias = false }: { alias?: boolean } = {}): Promise<ProjectContainer | undefined> {
 		const realSlug = this.projectContainers.resolveAlias(slug)
@@ -37,10 +60,16 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		if (existing) {
 			const existingAwaited = await existing
 			const state = await this.projectManager.getProjectState(this.tenantDatabase, slug, existingAwaited.timestamp)
-			if (state === 'valid') {
+			// the container may have been evicted or replaced while the state was fetched; then resolve the current one below
+			const stillCurrent = this.projectContainers.getContainer(slug) === existing
+			if (state === 'valid' && stillCurrent) {
+				this.markUsed(existingAwaited.container)
 				return existingAwaited.container
 			}
-			await this.destroyContainer(slug)
+			// a replaced container was already removed, and its successor was checked against newer data
+			if (state !== 'valid' && stillCurrent) {
+				await this.destroyContainer(slug)
+			}
 			if (state === 'not_found') {
 				return undefined
 			}
@@ -61,16 +90,69 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 			// A request that still holds the disposed group gets a container nobody tracks; its pool closes on idle timeout.
 			return await this.initializeContainer(project, logger)
 		}
-		return (await this.projectContainers.fetchContainer(project.slug, async () => {
+		const container = (await this.projectContainers.fetchContainer(project.slug, async () => {
 			const projectContainer = await this.initializeContainer(project, logger)
 
 			const cleanups = this.eventManager.fire('create', { container: projectContainer }).map(it => it ?? (() => null))
+			this.usage.set(project.slug, { container: projectContainer, lastUsedAt: Date.now(), retainCount: 0 })
 			return {
 				container: projectContainer,
 				cleanups,
 				timestamp: project.updatedAt,
 			}
 		})).container
+		this.markUsed(container)
+		return container
+	}
+
+	/**
+	 * Keeps the container from idle eviction until the returned release is called, for holders that use it without
+	 * resolving it again (e.g. a long-running worker).
+	 */
+	public retain(container: ProjectContainer): () => void {
+		const usage = this.usage.get(container.project.slug)
+		if (usage?.container !== container) {
+			return () => {}
+		}
+		usage.retainCount++
+		let released = false
+		return () => {
+			if (released) {
+				return
+			}
+			released = true
+			usage.retainCount--
+			usage.lastUsedAt = Date.now()
+		}
+	}
+
+	/**
+	 * Destroys containers that were neither resolved nor retained for the idle timeout. A request that already holds
+	 * a destroyed container finishes with it; the next one gets a new container.
+	 */
+	public async evictIdle(): Promise<void> {
+		if (!this.idleEviction) {
+			return
+		}
+		const idleSince = Date.now() - this.idleEviction.idleTimeoutSeconds * 1000
+		const isIdle = (usage: ContainerUsage) => usage.retainCount === 0 && usage.lastUsedAt < idleSince
+		let evicted = 0
+		for (const [slug, usage] of [...this.usage]) {
+			const existing = this.projectContainers.getContainer(slug)
+			if (!existing || !isIdle(usage)) {
+				continue
+			}
+			const existingAwaited = await existing
+			// checked again after the await: the container may have been picked up, replaced or destroyed meanwhile
+			if (existingAwaited.container !== usage.container || !isIdle(usage) || this.projectContainers.getContainer(slug) !== existing) {
+				continue
+			}
+			this.removeContainer(slug, existingAwaited)
+			evicted++
+		}
+		if (evicted > 0) {
+			this.idleEviction.logger.debug('Idle project containers evicted', { count: evicted })
+		}
 	}
 
 	/**
@@ -78,6 +160,7 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 	 */
 	public async dispose(): Promise<void> {
 		this.disposed = true
+		clearInterval(this.idleSweep)
 		await Promise.allSettled(this.projectContainers.getSlugs().map(slug => this.destroyContainer(slug)))
 	}
 
@@ -100,15 +183,31 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		const existing = this.projectContainers.getContainer(slug)
 		if (existing) {
 			const existingAwaited = await existing
-			existingAwaited.cleanups.forEach(it => it())
-			this.eventManager.fire('destroy', { container: existingAwaited.container })
-			existingAwaited.container.project.alias?.forEach(it => this.projectContainers.removeAlias(it))
-			this.projectContainers.removeContainer(slug)
+			if (this.projectContainers.getContainer(slug) === existing) {
+				this.removeContainer(slug, existingAwaited)
+			}
 		}
 		process.nextTick(() => {
 			if (global.gc) {
 				global.gc()
 			}
 		})
+	}
+
+	private removeContainer(slug: string, existing: ContainerWithMeta): void {
+		existing.cleanups.forEach(it => it())
+		this.eventManager.fire('destroy', { container: existing.container })
+		existing.container.project.alias?.forEach(it => this.projectContainers.removeAlias(it))
+		this.projectContainers.removeContainer(slug)
+		if (this.usage.get(slug)?.container === existing.container) {
+			this.usage.delete(slug)
+		}
+	}
+
+	private markUsed(container: ProjectContainer): void {
+		const usage = this.usage.get(container.project.slug)
+		if (usage?.container === container) {
+			usage.lastUsedAt = Date.now()
+		}
 	}
 }

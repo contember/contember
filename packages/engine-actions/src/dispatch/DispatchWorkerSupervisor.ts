@@ -24,7 +24,7 @@ export class DispatchWorkerSupervisorFactory {
 }
 
 export interface DispatchWorkerProjectGroup {
-	projectContainerResolver: Pick<ProjectContainerResolver, 'getProjectContainer' | 'on'>
+	projectContainerResolver: Pick<ProjectContainerResolver, 'getProjectContainer' | 'on' | 'retain'>
 	tenantContainer: {
 		databaseContext: DatabaseContext
 		projectManager: Pick<ProjectManager, 'getProjects'>
@@ -44,16 +44,18 @@ export class DispatchWorkerSupervisor implements Runnable {
 		const tenantContainer = projectGroup.tenantContainer
 		const projectContainerResolver = projectGroup.projectContainerResolver
 
-		const running = new Map<string, { worker: Promise<Running>; container: ProjectContainer }>()
+		// a running worker retains its container, so idle eviction does not destroy it under the worker
+		const running = new Map<string, { worker: Promise<Running>; container: ProjectContainer; release: () => void }>()
 		// every slug a worker was started for, including ones a container destroy already ended, so a reload can drop their metrics
 		const startedSlugs = new Set<string>()
 
 		const cleanupListener = projectContainerResolver.on('destroy', async ({ container }) => {
 			const runningForProject = running.get(container.project.slug)
-			if (!runningForProject) {
+			if (runningForProject?.container !== container) {
 				return
 			}
 			running.delete(container.project.slug)
+			runningForProject.release()
 			await (await runningForProject.worker).end()
 		})
 
@@ -75,17 +77,22 @@ export class DispatchWorkerSupervisor implements Runnable {
 					throw new ImplementationException('supervised project dispatcher crashed')
 				},
 			})
-			running.set(container.project.slug, { worker, container })
+			const release = projectContainerResolver.retain(container)
+			running.set(container.project.slug, { worker, container, release })
 			startedSlugs.add(container.project.slug)
 			try {
 				if (current) {
+					current.release()
 					await (await current.worker).end()
 				}
 				await worker
 				logger.debug('Project dispatch worker started', { project: container.project.slug })
 			} catch (e) {
 				logger.error(e, { message: 'Project dispatch worker start failed', project: container.project.slug })
-				running.delete(container.project.slug)
+				if (running.get(container.project.slug)?.worker === worker) {
+					running.delete(container.project.slug)
+				}
+				release()
 				throw e
 			}
 		}
@@ -151,6 +158,7 @@ export class DispatchWorkerSupervisor implements Runnable {
 		const endProjectWorkers = async () => {
 			const workers = [...running.values()]
 			running.clear()
+			workers.forEach(({ release }) => release())
 			await Promise.allSettled(workers.map(async ({ worker }) => await (await worker).end()))
 		}
 		const endAll = async () => {

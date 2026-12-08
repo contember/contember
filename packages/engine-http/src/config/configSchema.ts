@@ -237,6 +237,15 @@ const contentRequestLog = (input: unknown, path: PropertyKey[] = []): ContentReq
 	return { projects, file, maxRequests, until: new Date(untilTime).toISOString() }
 }
 
+// A container destroyed while a request still uses it keeps working, but a shorter timeout would rebuild active projects for nothing.
+const minProjectIdleTimeoutSeconds = 600
+const projectIdleTimeoutSeconds = (input: unknown, path: PropertyKey[] = []): number => {
+	const value = Typesafe.integer(input, path)
+	return value >= minProjectIdleTimeoutSeconds
+		? value
+		: Typesafe.fail(path, `must be at least ${minProjectIdleTimeoutSeconds} seconds, ${value} given`)
+}
+
 export const serverConfigSchema = Typesafe.partial({
 	port: Typesafe.number,
 	http: Typesafe.partial({
@@ -414,6 +423,8 @@ export const serverConfigSchema = Typesafe.partial({
 		transactions: Typesafe.boolean,
 		transactionTtlSeconds: Typesafe.number,
 	}),
+	// How long an unused project container (DB pools, cached schemas) is kept; unset means for the life of the process.
+	projectIdleTimeoutSeconds,
 })
 
 export const stageConfig = Typesafe.record(

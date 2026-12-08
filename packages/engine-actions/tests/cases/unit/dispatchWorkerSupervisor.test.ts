@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Client, Connection, EventManager } from '@contember/database'
-import { Running } from '@contember/engine-common'
-import { ProjectContainer } from '@contember/engine-http'
+import { EventManager as ResolverEventManager, Running } from '@contember/engine-common'
+import { ProjectContainer, ProjectContainerResolverEvents } from '@contember/engine-http'
 import { DatabaseContextFactory } from '@contember/engine-system-api'
 import { DatabaseContext, Project } from '@contember/engine-tenant-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
@@ -64,7 +64,13 @@ const waitUntil = async (condition: () => boolean) => {
 	}
 }
 
-const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { lazyInitFailedProjects: boolean; brokenFromStart?: boolean }) => {
+const createHarness = (
+	{ lazyInitFailedProjects, brokenFromStart = true, failingDispatcher }: {
+		lazyInitFailedProjects: boolean
+		brokenFromStart?: boolean
+		failingDispatcher?: string
+	},
+) => {
 	const loggerHandler = new TestLoggerHandler()
 	const logger = createLogger(loggerHandler)
 	const db = { host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test' }
@@ -95,11 +101,15 @@ const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { laz
 	}
 
 	const startedDispatchers: string[] = []
+	const endedDispatchers: string[] = []
 	const dispatcherFactory = createMock<ProjectDispatcherFactory>({
 		create: ({ projectSlug }) => ({
 			run: async (): Promise<Running> => {
+				if (projectSlug === failingDispatcher) {
+					throw new Error(`dispatcher of ${projectSlug} failed to start`)
+				}
 				startedDispatchers.push(projectSlug)
-				return { end: async () => {} }
+				return { end: async () => void endedDispatchers.push(projectSlug) }
 			},
 		}),
 		removeProjectMetrics: () => {},
@@ -119,10 +129,24 @@ const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { laz
 		encryptionEnabled: false,
 	})
 
+	// Retains per container, as ProjectContainerResolver counts them for idle eviction.
+	const retained = new Map<ProjectContainer, number>()
+	const resolverEvents = new ResolverEventManager<ProjectContainerResolverEvents>()
+
 	const supervisor = new DispatchWorkerSupervisor(dispatcherFactory, {
 		projectContainerResolver: {
 			getProjectContainer,
-			on: () => () => {},
+			on: resolverEvents.on.bind(resolverEvents),
+			retain: container => {
+				retained.set(container, (retained.get(container) ?? 0) + 1)
+				let released = false
+				return () => {
+					if (!released) {
+						released = true
+						retained.set(container, (retained.get(container) ?? 0) - 1)
+					}
+				}
+			},
 		},
 		tenantContainer: {
 			databaseContext: tenantDatabaseContext,
@@ -135,7 +159,11 @@ const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { laz
 		logger,
 		loggerHandler,
 		startedDispatchers,
+		endedDispatchers,
 		tenantConnection,
+		retained,
+		resolverEvents,
+		createContainer,
 		breakLogin: () => {
 			brokenLoginFails = true
 		},
@@ -196,6 +224,66 @@ describe('dispatch worker supervisor with a project whose database login fails',
 		expect(brokenSkipped()).toBe(true)
 		expect(startedDispatchers).toEqual(['healthy', 'broken', 'healthy'])
 		expect(errors).toEqual([])
+		await running.end()
+	})
+})
+
+describe('dispatch worker supervisor and idle eviction', () => {
+	const retainedSlugs = (retained: Map<ProjectContainer, number>) =>
+		[...retained].filter(([, count]) => count > 0).map(([container, count]) => `${container.project.slug}:${count}`).sort()
+
+	test('a running worker retains its container until it ends, and a reload moves the retain to the new container', async () => {
+		const { supervisor, logger, tenantConnection, retained, startedDispatchers } = createHarness({
+			lazyInitFailedProjects: false,
+			brokenFromStart: false,
+		})
+		const running = await supervisor.run({ logger, onError: () => {} })
+		expect(retainedSlugs(retained)).toEqual(['broken:1', 'healthy:1'])
+		const firstContainers = [...retained.keys()]
+
+		tenantConnection.notify('project_updated', 'some-project-id')
+		await waitUntil(() => startedDispatchers.length === 4)
+
+		expect(retainedSlugs(retained)).toEqual(['broken:1', 'healthy:1'])
+		expect(firstContainers.map(it => retained.get(it))).toEqual([0, 0])
+
+		await running.end()
+		expect(retainedSlugs(retained)).toEqual([])
+	})
+
+	test('a worker that fails to start releases its container', async () => {
+		const { supervisor, logger, retained } = createHarness({
+			lazyInitFailedProjects: false,
+			brokenFromStart: false,
+			failingDispatcher: 'broken',
+		})
+
+		await expect(supervisor.run({ logger, onError: () => {} })).rejects.toThrow('dispatcher of broken failed to start')
+		expect([...retained.keys()].map(it => it.project.slug).sort()).toEqual(['broken', 'healthy'])
+		expect(retainedSlugs(retained)).toEqual([])
+	})
+
+	test('a destroy ends the worker only when it destroys the container that worker runs on', async () => {
+		const { supervisor, logger, retained, resolverEvents, createContainer, endedDispatchers } = createHarness({
+			lazyInitFailedProjects: false,
+			brokenFromStart: false,
+		})
+		const running = await supervisor.run({ logger, onError: () => {} })
+		const healthy = [...retained.keys()].find(it => it.project.slug === 'healthy')
+		if (!healthy) {
+			throw new Error('the healthy project has no retained container')
+		}
+
+		resolverEvents.fire('destroy', { container: createContainer('healthy') })
+		await Bun.sleep(5)
+		expect(endedDispatchers).toEqual([])
+		expect(retained.get(healthy)).toBe(1)
+
+		resolverEvents.fire('destroy', { container: healthy })
+		await waitUntil(() => endedDispatchers.length > 0)
+		expect(endedDispatchers).toEqual(['healthy'])
+		expect(retained.get(healthy)).toBe(0)
+
 		await running.end()
 	})
 })

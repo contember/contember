@@ -83,7 +83,13 @@ const createDbPoolMetricsCollector = (registry: prom.Registry) => {
 		registry.registerMetric(customMetric as unknown as prom.Counter<LabelNames>)
 	}
 
+	const gauges = [totalCount, idleCount, waitingCount, maxCount, connectingCount, activeCount]
+
 	return (entries: Set<DatabaseMetricsEntry>) => {
+		// Reset so that the series of an unregistered pool (e.g. an evicted project) disappear.
+		for (const gauge of gauges) {
+			gauge.reset()
+		}
 		for (const counter of Object.values(statCounters)) {
 			counter.reset()
 		}

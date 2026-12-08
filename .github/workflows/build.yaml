@@ -265,6 +265,21 @@ jobs:
         run: |
           docker run --rm --entrypoint sh contember-cli:ci -c \
             '! command -v npm && ! command -v npx && ! command -v corepack && test ! -e /usr/local/lib/node_modules/npm && test ! -e /usr/local/lib/node_modules/corepack'
+      - name: No npm/corepack in any image layer
+        # `docker run` sees only the final filesystem; a file deleted in a later layer still ships in a lower one, where image scanners find it.
+        # explicit `shell: bash` adds pipefail, so a failing `docker save` or `tar` fails the step instead of scanning nothing
+        shell: bash
+        run: |
+          mkdir image
+          docker save contember-cli:ci | tar -x -C image
+          layers=$(jq -r '.[0].Layers[]' image/manifest.json)
+          test -n "$layers"
+          for layer in $layers; do tar -tf "image/$layer" >>image/listing.txt; done
+          # the CLI bundle proves the listing covers the image
+          grep -qxE '(\./)?opt/contember/run\.js' image/listing.txt
+          found=$(grep -E '^(\./)?usr/local/lib/node_modules/(npm|corepack)/' image/listing.txt || test $? -eq 1)
+          head -20 <<<"$found"
+          test -z "$found"
       - name: OS packages upgraded
         # `apk update` fails on an unreachable index; `apk version` alone would print nothing and pass.
         run: |

@@ -10,6 +10,7 @@ import {
 } from './Result.js'
 import * as Database from '@contember/database'
 import { UniqueWhereError } from '../inputProcessing/index.js'
+import { InvalidConditionValueError } from './select/ConditionBuilder.js'
 import { Model } from '@contember/schema'
 import { acceptFieldVisitor, tryGetColumnName } from '@contember/schema-utils'
 import { logger } from '@contember/logger'
@@ -143,6 +144,9 @@ export const convertError = (
 	}
 	if (e instanceof UniqueWhereError) {
 		return new MutationInputError([], InputErrorKind.nonUniqueWhere, e.message)
+	}
+	if (e instanceof InvalidConditionValueError) {
+		return new MutationInputError([], InputErrorKind.invalidData, e.message)
 	}
 	if (e instanceof Database.InvalidDataError) {
 		return new MutationInputError([], InputErrorKind.invalidData, e.originalMessage, [MutationResultHint.sqlError])

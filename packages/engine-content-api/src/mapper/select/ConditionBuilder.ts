@@ -3,6 +3,9 @@ import { Compiler, ConditionBuilder as SqlConditionBuilder, formatColumnIdentifi
 import { UserError } from '../../exception.js'
 import { blankTemporalValueMessage, isBlankTemporalValue } from '../../utils/index.js'
 
+// A mutation reports it as InvalidDataInput (see convertError), a query as a 400.
+export class InvalidConditionValueError extends UserError {}
+
 export class ConditionBuilder {
 	public build(
 		builder: SqlConditionBuilder,
@@ -27,7 +30,9 @@ export class ConditionBuilder {
 		}
 		const [operator, operand] = entries[0]
 		if (isBlankTemporalValue(columnType, operand)) {
-			throw new UserError(`Invalid value of field "${columnType.name}" in operator "${operator}": ${blankTemporalValueMessage(columnType)}`)
+			throw new InvalidConditionValueError(
+				`Invalid value of field "${columnType.name}" in operator "${operator}": ${blankTemporalValueMessage(columnType)}`,
+			)
 		}
 		const columnIdentifier: QueryBuilder.ColumnIdentifier = [tableName, columnName]
 

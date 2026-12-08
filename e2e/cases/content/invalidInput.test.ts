@@ -375,3 +375,42 @@ test('empty DateTime in update input is a validation error naming the field', as
 		.expect(200)
 		.expect({ data: { getEvent: { startsAt: '2026-02-28T10:00:00.000Z' } } })
 })
+
+test('empty DateTime in a mutation filter is an InvalidDataInput error naming the field', async () => {
+	const tester = await createTester(createSchema(EventModel))
+
+	await tester(gql`
+        mutation {
+            createEvent(data: { name: "foo", startsAt: "2026-02-28T10:00:00Z" }) {
+                ok
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { createEvent: { ok: true } } })
+
+	await tester(gql`
+        mutation {
+            updateEvent(by: { name: "foo" }, filter: { startsAt: { eq: "" } }, data: { name: "bar" }) {
+                ok
+                errors { type message }
+            }
+        }`)
+		.expect(200)
+		.expect({
+			data: {
+				updateEvent: {
+					ok: false,
+					errors: [{ type: 'InvalidDataInput', message: 'Invalid value of field "startsAt" in operator "eq": DateTime value must not be empty' }],
+				},
+			},
+		})
+
+	await tester(gql`
+        query {
+            listEvent {
+                name
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { listEvent: [{ name: 'foo' }] } })
+})

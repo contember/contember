@@ -64,7 +64,13 @@ const waitUntil = async (condition: () => boolean) => {
 	}
 }
 
-const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { lazyInitFailedProjects: boolean; brokenFromStart?: boolean }) => {
+const createHarness = (
+	{ lazyInitFailedProjects, brokenFromStart = true, failingDispatcher }: {
+		lazyInitFailedProjects: boolean
+		brokenFromStart?: boolean
+		failingDispatcher?: string
+	},
+) => {
 	const loggerHandler = new TestLoggerHandler()
 	const logger = createLogger(loggerHandler)
 	const db = { host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test' }
@@ -99,6 +105,9 @@ const createHarness = ({ lazyInitFailedProjects, brokenFromStart = true }: { laz
 	const dispatcherFactory = createMock<ProjectDispatcherFactory>({
 		create: ({ projectSlug }) => ({
 			run: async (): Promise<Running> => {
+				if (projectSlug === failingDispatcher) {
+					throw new Error(`dispatcher of ${projectSlug} failed to start`)
+				}
 				startedDispatchers.push(projectSlug)
 				return { end: async () => void endedDispatchers.push(projectSlug) }
 			},
@@ -239,6 +248,18 @@ describe('dispatch worker supervisor and idle eviction', () => {
 		expect(firstContainers.map(it => retained.get(it))).toEqual([0, 0])
 
 		await running.end()
+		expect(retainedSlugs(retained)).toEqual([])
+	})
+
+	test('a worker that fails to start releases its container', async () => {
+		const { supervisor, logger, retained } = createHarness({
+			lazyInitFailedProjects: false,
+			brokenFromStart: false,
+			failingDispatcher: 'broken',
+		})
+
+		await expect(supervisor.run({ logger, onError: () => {} })).rejects.toThrow('dispatcher of broken failed to start')
+		expect([...retained.keys()].map(it => it.project.slug).sort()).toEqual(['broken', 'healthy'])
 		expect(retainedSlugs(retained)).toEqual([])
 	})
 

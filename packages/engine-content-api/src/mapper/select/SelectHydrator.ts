@@ -2,6 +2,7 @@ import { Path } from './Path'
 import { Value } from '@contember/schema'
 import { getFulfilledValues, getRejections } from '../../utils'
 import { logger } from '@contember/logger'
+import { QueryAbortedError } from '@contember/database'
 
 type DataPromises = {
 	path: Path
@@ -109,9 +110,10 @@ export class SelectHydrator {
 		})))
 		const failures = getRejections(results)
 		if (failures.length > 0) {
-			if (failures.length > 1) {
-				failures.slice(1).map(e => logger.error(e, { loc: 'SelectHydrator' }))
-			}
+			// A request abort stops every in-flight sibling query; those rejections are expected.
+			failures.slice(1)
+				.filter(e => !(e instanceof QueryAbortedError))
+				.forEach(e => logger.error(e, { loc: 'SelectHydrator' }))
 			throw failures[0]
 		}
 

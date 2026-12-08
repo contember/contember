@@ -1,6 +1,10 @@
 import { Connection } from './Connection'
+import { QueryAbort } from './QueryAbort'
 
 class EventManager {
+	/** Every query bound to an abort is refused once it aborts, and an in-flight one is cancelled on the server. */
+	public readonly queryAbort: QueryAbort | undefined
+
 	private readonly listeners = {
 		[EventManager.Event.queryStart]: [] as EventManager.QueryStartCallback[],
 		[EventManager.Event.queryEnd]: [] as EventManager.QueryEndCallback[],
@@ -9,7 +13,15 @@ class EventManager {
 
 	constructor(
 		public readonly parent: EventManager | null = null,
-	) {}
+		queryAbort: QueryAbort | null | undefined = parent?.queryAbort,
+	) {
+		this.queryAbort = queryAbort ?? undefined
+	}
+
+	/** Refuses a query of an aborted request. */
+	checkAborted(): void {
+		this.queryAbort?.check()
+	}
 
 	on<Event extends keyof EventManager.ListenerTypes>(event: Event, cb: EventManager.ListenerTypes[Event]): void {
 		;(this.listeners[event] as EventManager.ListenerTypes[Event][]).push(cb)

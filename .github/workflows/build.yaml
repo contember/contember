@@ -95,6 +95,11 @@ jobs:
       - name: "Build server"
         run: ./scripts/server-build/run.sh
 
+      # The engine image runs the server on Node 24 (scripts/docker/server-node-alpine.dockerfile); Bun before 1.4
+      # does not report a client disconnect once the request body is read, which the cancel-on-disconnect test needs.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Start server
         run: ./e2e/start-server.sh
         env:
@@ -113,6 +118,10 @@ jobs:
           TENANT_MAILER_HOST: 'localhost'
           TENANT_MAILER_PORT: '1025'
           TENANT_MAILER_FROM: 'contember@localhost'
+      - name: "Run database integration tests"
+        run: bun test --conditions=typescript packages/database/tests/cases/integration
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: "Run E2E tests"
         run: bun run test:e2e --no-file-parallelism
         env:

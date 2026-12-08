@@ -8,6 +8,7 @@ import { ContentQueryHandler, ContentQueryHandlerFactory } from './ContentQueryH
 import { GraphQLSchema } from 'graphql'
 import { GraphQLKoaState } from '../graphql'
 import { GraphQlSchemaFactory } from './GraphQlSchemaFactory'
+import { ServerResponse } from 'node:http'
 
 const debugHeader = 'x-contember-debug'
 
@@ -111,7 +112,7 @@ export class ContentApiControllerFactory {
 						}
 
 						const connection = operation === 'query' ? projectContainer.readConnection : projectContainer.connection
-						const contentDatabase = connection.createClient(stage.schema, { module: 'content' })
+						const contentDatabase = connection.createClient(stage.schema, { module: 'content' }).withAbortSignal(abortOnClientDisconnect(koa.res))
 
 						return this.contentGraphqlContextFactory.create({
 							db: contentDatabase,
@@ -136,4 +137,20 @@ export class ContentApiControllerFactory {
 			notModifiedRes?.setResponseHeader(context.response)
 		}
 	}
+}
+
+/** Aborts once the client closes the connection before the response is complete, so the request stops loading the database. */
+const abortOnClientDisconnect = (response: ServerResponse): AbortSignal => {
+	const controller = new AbortController()
+	const onClose = () => {
+		if (!response.writableFinished) {
+			controller.abort(new Error('The client closed the connection before the response was complete'))
+		}
+	}
+	if (response.closed) {
+		onClose()
+	} else {
+		response.once('close', onClose)
+	}
+	return controller.signal
 }

@@ -40,6 +40,7 @@ class Connection implements Connection.ConnectionLike, Connection.ClientFactory,
 		options: { eventManager?: EventManager } = {},
 	): Promise<Result> {
 		const eventManager = new EventManager(options.eventManager ?? this.eventManager)
+		eventManager.checkAborted()
 		// Each retry disposes the stale connection it got, so the loop ends once the idle connections are used up.
 		while (true) {
 			const attempt = await this.scopeOnce(callback, eventManager)
@@ -54,8 +55,15 @@ class Connection implements Connection.ConnectionLike, Connection.ClientFactory,
 		eventManager: EventManager,
 	): Promise<{ stale: false; result: Result } | { stale: true }> {
 		const acquired = await this.pool.acquire()
+		// A request aborted while waiting for the pool must not cost a healthy connection.
+		try {
+			eventManager.checkAborted()
+		} catch (e) {
+			this.pool.release(acquired)
+			throw e
+		}
 		const reused = acquired.uses > 1
-		// pg emits `error` only for a connection lost unexpectedly, not for its own end().
+		// pg emits `error` only for a connection lost unexpectedly, not for its own end(), e.g. after an abort.
 		let lost = false
 		let answered = false
 		const onError = () => {
@@ -67,9 +75,15 @@ class Connection implements Connection.ConnectionLike, Connection.ClientFactory,
 		acquired.client.on('error', onError)
 		eventManager.on(EventManager.Event.queryEnd, onAnswer)
 		try {
-			const connection = new AcquiredConnection(acquired.client, eventManager)
+			const physicalConnection = { terminated: false }
+			const connection = new AcquiredConnection(acquired.client, eventManager, physicalConnection)
 			const result = await callback(connection)
-			this.pool.release(acquired)
+			// An abort may end the connection while the callback still succeeds, e.g. when it swallows the abort.
+			if (physicalConnection.terminated) {
+				this.pool.dispose(acquired)
+			} else {
+				this.pool.release(acquired)
+			}
 
 			return { stale: false, result }
 		} catch (e) {

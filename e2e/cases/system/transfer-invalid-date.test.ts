@@ -84,7 +84,7 @@ const setup = async () => {
 	return { target, exported, withSecondArticleCell }
 }
 
-describe('import of an impossible date', () => {
+describe('import of an empty or impossible date', () => {
 	let fixture: Awaited<ReturnType<typeof setup>>
 	beforeAll(async () => {
 		fixture = await setup()
@@ -108,6 +108,9 @@ describe('import of an impossible date', () => {
 		['published_on', '0000-02-02'],
 		['published_at', '2026-02-30 10:00:00+00'],
 		['published_at', '0000-02-02 10:00:00+00'],
+		['published_on', ''],
+		['published_at', ''],
+		['published_at', '  '],
 	])('%s = %s is rejected with a user error naming the column and row', async (column, value) => {
 		const result = await importCommands(fixture.withSecondArticleCell(column, value))
 
@@ -124,5 +127,14 @@ describe('import of an impossible date', () => {
 		expect(result.body.ok).toBe(false)
 		expect(result.body.error).toStartWith('Invalid row #2 ')
 		expect(result.body.error).toEndWith('for table article, column holidays, element /1: "2026-02-30" is not a valid date')
+	})
+
+	test('an empty date in a date list is rejected with a user error naming the column, row and element', async () => {
+		const result = await importCommands(fixture.withSecondArticleCell('holidays', ['2024-01-01', '']))
+
+		expect(result.status).toBe(400)
+		expect(result.body.ok).toBe(false)
+		expect(result.body.error).toStartWith('Invalid row #2 ')
+		expect(result.body.error).toEndWith('for table article, column holidays, element /1: "" is not a valid date')
 	})
 })

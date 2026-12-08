@@ -6,6 +6,7 @@ import {
 	convertError,
 	getInsertPrimary,
 	InputErrorKind,
+	InvalidConditionValueError,
 	Mapper,
 	MapperFactory,
 	MutationResultHint,
@@ -26,7 +27,7 @@ import { logger } from '@contember/logger'
 
 type WithoutNode<T extends { node: any }> = Pick<T, Exclude<keyof T, 'node'>>
 
-type MemoryBudgetFailure = {
+type TransactionFailure = {
 	ok: false
 	validation: Result.ValidationResult
 	errors: Result.ExecutionError[]
@@ -456,8 +457,8 @@ export class MutationResolver {
 
 	private async transaction<R extends { ok: boolean }>(
 		cb: (mapper: Mapper) => Promise<R>,
-		onMemoryBudgetExceeded: (failure: MemoryBudgetFailure) => R | MemoryBudgetFailure = failure => failure,
-	): Promise<R | MemoryBudgetFailure> {
+		onFailure: (failure: TransactionFailure) => R | TransactionFailure = failure => failure,
+	): Promise<R | TransactionFailure> {
 		try {
 			return await retryTransaction(
 				async () => {
@@ -496,12 +497,17 @@ export class MutationResolver {
 				},
 			)
 		} catch (e) {
-			if (!(e instanceof RequestMemoryBudgetExceededError)) {
-				throw e
-			}
 			// Already rolled back. Reported in data like any failed mutation, so results of sibling mutations survive.
-			const errors = [{ path: [], paths: [], type: Result.ExecutionErrorType.ResourceExhausted, message: e.message }]
-			return onMemoryBudgetExceeded({ ok: false, validation: { valid: true, errors: [] }, errors, errorMessage: e.message })
+			if (e instanceof RequestMemoryBudgetExceededError) {
+				const errors = [{ path: [], paths: [], type: Result.ExecutionErrorType.ResourceExhausted, message: e.message }]
+				return onFailure({ ok: false, validation: { valid: true, errors: [] }, errors, errorMessage: e.message })
+			}
+			// Thrown outside tryMutation: by a read inside the transaction (a result node, a transaction query, a validation read).
+			if (e instanceof InvalidConditionValueError) {
+				const errors = [{ path: [], paths: [], type: Result.ExecutionErrorType.InvalidDataInput, message: e.message }]
+				return onFailure({ ok: false, validation: { valid: true, errors: [] }, errors, errorMessage: this.stringifyExecutionErrors(errors) ?? e.message })
+			}
+			throw e
 		}
 	}
 

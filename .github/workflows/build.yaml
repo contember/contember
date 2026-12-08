@@ -159,8 +159,8 @@ jobs:
           test -n "$layers"
           for layer in $layers; do tar -tf "image/$layer" >>image/listing.txt; done
           # the engine bundle proves the listing covers the image
-          grep -qx 'src/server.js' image/listing.txt
-          found=$(grep -E '^usr/local/lib/node_modules/(npm|corepack)/' image/listing.txt || test $? -eq 1)
+          grep -qxE '(\./)?src/server\.js' image/listing.txt
+          found=$(grep -E '^(\./)?usr/local/lib/node_modules/(npm|corepack)/' image/listing.txt || test $? -eq 1)
           head -20 <<<"$found"
           test -z "$found"
       - name: OS packages upgraded

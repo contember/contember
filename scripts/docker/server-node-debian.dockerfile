@@ -21,7 +21,7 @@ RUN apt-get update \
 # Flattening the runtime base ships only its final filesystem; the base image config is not copied, so it is restated below.
 FROM scratch
 COPY --from=runtime / /
-LABEL org.opencontainers.image.base.name=node:24
+LABEL org.opencontainers.image.base.name=docker.io/library/node:24
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENTRYPOINT ["docker-entrypoint.sh"]
 

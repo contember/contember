@@ -413,4 +413,36 @@ test('empty DateTime in a mutation filter is an InvalidDataInput error naming th
         }`)
 		.expect(200)
 		.expect({ data: { listEvent: [{ name: 'foo' }] } })
+
+	await tester(gql`
+        mutation {
+            transaction {
+                ok
+                a: createEvent(data: { name: "created" }) {
+                    ok
+                }
+                b: updateEvent(by: { name: "foo" }, filter: { startsAt: { eq: "" } }, data: { name: "bar" }) {
+                    ok
+                    errors { type message }
+                }
+            }
+        }`)
+		.expect(200)
+		.expect(response => {
+			const transaction = response.body.data.transaction
+			expect(transaction.ok).toBe(false)
+			expect(transaction.b).toEqual({
+				ok: false,
+				errors: [{ type: 'InvalidDataInput', message: 'Invalid value of field "startsAt" in operator "eq": DateTime value must not be empty' }],
+			})
+		})
+
+	await tester(gql`
+        query {
+            listEvent {
+                name
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { listEvent: [{ name: 'foo' }] } })
 })

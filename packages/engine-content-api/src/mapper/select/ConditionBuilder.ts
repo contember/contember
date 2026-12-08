@@ -3,7 +3,7 @@ import { Compiler, ConditionBuilder as SqlConditionBuilder, formatColumnIdentifi
 import { UserError } from '../../exception.js'
 import { blankTemporalValueMessage, isBlankTemporalValue } from '../../utils/index.js'
 
-// A mutation reports it as InvalidDataInput (see convertError), a query as a 400.
+// convertError reports it as InvalidDataInput inside a mutation; elsewhere (a query, a delete's result nodes) it is a 400.
 export class InvalidConditionValueError extends UserError {}
 
 export class ConditionBuilder {

@@ -240,3 +240,138 @@ test('invalid Time and Decimal variables are input errors', async () => {
 			expect(errorMessages(response.body)).toEqual(['Variable "$price" got invalid value "abc"; Value is not a valid decimal: abc'])
 		})
 })
+
+const blankDateTimeValidation = (field: string, type: string) => ({
+	ok: false,
+	validation: { valid: false, errors: [{ path: [{ field }], message: { text: `${type} value must not be empty` } }] },
+})
+
+test('empty DateTime and Date in a filter is an input error naming the field', async () => {
+	const tester = await createTester(createSchema(EventModel))
+
+	await tester(gql`
+        mutation {
+            createEvent(data: { name: "foo", startDate: "2026-02-28", startsAt: "2026-02-28T10:00:00Z" }) {
+                ok
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { createEvent: { ok: true } } })
+
+	await tester(gql`
+        query {
+            listEvent(filter: { startsAt: { eq: "" } }) {
+                name
+            }
+        }
+	`)
+		.expect(400)
+		.expect(response => {
+			expect(errorMessages(response.body)).toEqual(['Invalid value of field "startsAt" in operator "eq": DateTime value must not be empty'])
+		})
+
+	await tester(
+		gql`
+        query($at: DateTime!) {
+            listEvent(filter: { startsAt: { gte: $at } }) {
+                name
+            }
+        }
+	`,
+		{ variables: { at: '  ' } },
+	)
+		.expect(400)
+		.expect(response => {
+			expect(errorMessages(response.body)).toEqual(['Invalid value of field "startsAt" in operator "gte": DateTime value must not be empty'])
+		})
+
+	await tester(gql`
+        query {
+            listEvent(filter: { startDate: { in: ["2026-02-28", ""] } }) {
+                name
+            }
+        }
+	`)
+		.expect(400)
+		.expect(response => {
+			expect(errorMessages(response.body)).toEqual(['Invalid value of field "startDate" in operator "in": Date value must not be empty'])
+		})
+
+	await tester(gql`
+        query {
+            listEvent(filter: { startsAt: { gte: "2026-02-28T00:00:00Z" } }) {
+                name
+            }
+        }
+	`)
+		.expect(200)
+		.expect({ data: { listEvent: [{ name: 'foo' }] } })
+})
+
+test('empty DateTime and Date in create input is a validation error naming the field', async () => {
+	const tester = await createTester(createSchema(EventModel))
+
+	await tester(gql`
+        mutation {
+            createEvent(data: { name: "foo", startsAt: "" }) {
+                ok
+                validation { valid errors { path { ... on _FieldPathFragment { field } } message { text } } }
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { createEvent: blankDateTimeValidation('startsAt', 'DateTime') } })
+
+	await tester(
+		gql`
+        mutation($data: EventCreateInput!) {
+            createEvent(data: $data) {
+                ok
+                validation { valid errors { path { ... on _FieldPathFragment { field } } message { text } } }
+            }
+        }`,
+		{ variables: { data: { name: 'foo', startDate: '' } } },
+	)
+		.expect(200)
+		.expect({ data: { createEvent: blankDateTimeValidation('startDate', 'Date') } })
+
+	await tester(gql`
+        query {
+            listEvent {
+                name
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { listEvent: [] } })
+})
+
+test('empty DateTime in update input is a validation error naming the field', async () => {
+	const tester = await createTester(createSchema(EventModel))
+
+	await tester(gql`
+        mutation {
+            createEvent(data: { name: "foo", startsAt: "2026-02-28T10:00:00Z" }) {
+                ok
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { createEvent: { ok: true } } })
+
+	await tester(gql`
+        mutation {
+            updateEvent(by: { name: "foo" }, data: { startsAt: "" }) {
+                ok
+                validation { valid errors { path { ... on _FieldPathFragment { field } } message { text } } }
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { updateEvent: blankDateTimeValidation('startsAt', 'DateTime') } })
+
+	await tester(gql`
+        query {
+            getEvent(by: { name: "foo" }) {
+                startsAt
+            }
+        }`)
+		.expect(200)
+		.expect({ data: { getEvent: { startsAt: '2026-02-28T10:00:00.000Z' } } })
+})

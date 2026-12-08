@@ -1,5 +1,5 @@
 import { acceptEveryFieldVisitor } from '@contember/schema-utils'
-import { isIt, tuple } from '../../utils/index.js'
+import { blankTemporalValueMessage, isBlankTemporalValue, isIt, tuple } from '../../utils/index.js'
 import { Input, Model, Validation, Value } from '@contember/schema'
 import { InputValidation } from '@contember/schema-definition'
 import { CreateInputVisitor, UpdateInputVisitor } from '../../inputProcessing/index.js'
@@ -56,12 +56,13 @@ export class InputPreValidator {
 		const fieldsResult = this.validateFields(rules, context, path)
 
 		const jsonSchemaResult = this.validateJsonSchemaColumns(entity, data, path)
+		const blankTemporalResult = this.validateBlankTemporalColumns(entity, data, path)
 
 		const processor = new CreateInputPreValidationProcessor(this, path, mapper)
 		const visitor = new CreateInputVisitor(processor, this.model, data)
 		const relationResult = await this.validateRelations(entity, visitor)
 
-		return [...fieldsResult, ...jsonSchemaResult, ...relationResult]
+		return [...fieldsResult, ...jsonSchemaResult, ...blankTemporalResult, ...relationResult]
 	}
 
 	async validateUpdate({ entity, data, path, mapper, where }: UpdateValidationArgs): Promise<ValidationResult> {
@@ -73,12 +74,13 @@ export class InputPreValidator {
 		const fieldsResult: ValidationResult = this.validateFields(rules, context, path)
 
 		const jsonSchemaResult = this.validateJsonSchemaColumns(entity, data, path)
+		const blankTemporalResult = this.validateBlankTemporalColumns(entity, data, path)
 
 		const processor = new UpdateInputPreValidationProcessor(this, path, mapper)
 		const visitor = new UpdateInputVisitor(processor, this.model, data)
 		const relationResult = await this.validateRelations(entity, visitor)
 
-		return [...fieldsResult, ...jsonSchemaResult, ...relationResult]
+		return [...fieldsResult, ...jsonSchemaResult, ...blankTemporalResult, ...relationResult]
 	}
 
 	/**
@@ -114,6 +116,23 @@ export class InputPreValidator {
 						text: error.path ? `${error.path}: ${error.message}` : error.message,
 					},
 				})
+			}
+		}
+		return result
+	}
+
+	private validateBlankTemporalColumns(
+		entity: Model.Entity,
+		data: MapperInput.CreateDataInput | MapperInput.UpdateDataInput,
+		path: ValidationPath,
+	): ValidationResult {
+		const result: ValidationResult = []
+		for (const field of Object.values(entity.fields)) {
+			if (!(field.name in data) || !isIt<Model.AnyColumn>(field, 'columnName')) {
+				continue
+			}
+			if (isBlankTemporalValue(field, data[field.name])) {
+				result.push({ path: [...path, { field: field.name }], message: { text: blankTemporalValueMessage(field) } })
 			}
 		}
 		return result

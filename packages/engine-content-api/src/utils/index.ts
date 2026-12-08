@@ -1,5 +1,6 @@
 export * from './accessor.js'
 export * from './assertNever.js'
+export * from './blankTemporalValue.js'
 export * from './Interface.js'
 export * from './isIt.js'
 export * from './Mutex.js'

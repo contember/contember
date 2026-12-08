@@ -67,10 +67,10 @@ const listType = <T extends Typesafe.Json>(arrayType: Typesafe.Type<T>): Typesaf
 	}
 }
 
-// PostgreSQL would fail the whole batch insert on an impossible date with a server error that names neither column nor row.
+// PostgreSQL would fail the whole batch insert on an empty or impossible date with a server error that names neither column nor row.
 const calendarDate: Typesafe.Type<string> = (input: unknown, path: PropertyKey[] = []) => {
 	const value = Typesafe.string(input, path)
-	if (isImpossibleCalendarDate(value)) {
+	if (value.trim() === '' || isImpossibleCalendarDate(value)) {
 		throw new ParseError(path, `${JSON.stringify(value)} is not a valid date`)
 	}
 	return value

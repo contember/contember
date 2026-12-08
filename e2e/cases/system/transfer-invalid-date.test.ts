@@ -84,7 +84,7 @@ const setup = async () => {
 	return { target, exported, withSecondArticleCell }
 }
 
-describe('import of an impossible date', () => {
+describe('import of an empty or impossible date', () => {
 	let fixture: Awaited<ReturnType<typeof setup>>
 	beforeAll(async () => {
 		fixture = await setup()

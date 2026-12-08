@@ -38,3 +38,23 @@ test('a pool without status does not hide metrics of the other pools', async () 
 		'contember_db_pool_max_count{contember_module="content",contember_project="with-status",contember_project_group="group",database_instance="single"} 7',
 	])
 })
+
+test('metrics of an unregistered pool disappear', async () => {
+	const registry = new Registry()
+	const register = createDbMetricsRegistrar(registry)
+	const connection = (maxConnections: number) =>
+		Connection.create(
+			{ host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test', pool: { maxConnections } },
+			() => {},
+		)
+	register({ connection: connection(7), labels: labels('kept') })
+	const unregister = register({ connection: connection(3), labels: labels('evicted') })
+
+	const maxCount = async () => (await registry.metrics()).split('\n').filter(it => it.startsWith('contember_db_pool_max_count{'))
+
+	expect(await maxCount()).toHaveLength(2)
+	unregister()
+	expect(await maxCount()).toEqual([
+		'contember_db_pool_max_count{contember_module="content",contember_project="kept",contember_project_group="group",database_instance="single"} 7',
+	])
+})

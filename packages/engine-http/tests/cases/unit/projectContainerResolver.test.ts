@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { Connection } from '@contember/database'
 import { DatabaseContextFactory, ProjectInitializer } from '@contember/engine-system-api'
 import { DatabaseContext, ProjectWithSecrets } from '@contember/engine-tenant-api'
@@ -16,7 +16,7 @@ const unavailable = (): never => {
 	throw new Error('Unused test dependency')
 }
 
-const createHarness = () => {
+const createHarness = ({ idleTimeoutSeconds }: { idleTimeoutSeconds?: number } = {}) => {
 	const logger = createLogger(new TestLoggerHandler())
 	const providers = createProviders()
 	const db = { host: 'localhost', port: 5432, user: 'test', password: 'test', database: 'test' }
@@ -38,6 +38,7 @@ const createHarness = () => {
 	}
 
 	let initialize = async () => {}
+	let getProjectState = async (): Promise<'valid' | 'not_found' | 'updated'> => 'valid'
 	const factory = createMock<ProjectContainerFactory>({
 		createContainer: (): ProjectContainer => ({
 			project: projectConfig,
@@ -57,11 +58,12 @@ const createHarness = () => {
 		factory,
 		() => projectConfig,
 		{
-			getProjectState: async () => 'valid',
+			getProjectState: () => getProjectState(),
 			getProjectWithSecretsBySlug: async () => project,
 		},
 		new DatabaseContext(connection.createClient('tenant', {}), { ...providers, encrypt: unavailable, decrypt: unavailable }),
 		tenantConfigSchema({ db, mailer: {}, credentials: {}, secrets: {} }),
+		idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds, logger } : undefined,
 	)
 
 	// Mimics a per-container registration such as the pool metrics: registered on 'create', released by its cleanup.
@@ -82,6 +84,9 @@ const createHarness = () => {
 		destroyed,
 		setInitialize: (fn: () => Promise<void>) => {
 			initialize = fn
+		},
+		setProjectState: (fn: () => Promise<'valid' | 'not_found' | 'updated'>) => {
+			getProjectState = fn
 		},
 	}
 }
@@ -146,5 +151,148 @@ describe('project container resolver disposal', () => {
 		await resolver.createProjectContainer(project)
 
 		expect(registered.size).toBe(0)
+	})
+})
+
+const resolveBlog = async (resolver: ProjectContainerResolver): Promise<ProjectContainer> => {
+	const container = await resolver.getProjectContainer('blog')
+	if (!container) {
+		throw new Error('Project blog not resolved')
+	}
+	return container
+}
+
+describe('project container resolver idle eviction', () => {
+	const start = new Date('2026-01-01T00:00:00Z')
+	const at = (seconds: number) => setSystemTime(new Date(start.getTime() + seconds * 1000))
+
+	afterEach(() => {
+		setSystemTime()
+	})
+
+	test('destroys a container unused for the idle timeout; the next request gets a new one', async () => {
+		const { resolver, registered, destroyed } = createHarness({ idleTimeoutSeconds: 3600 })
+		at(0)
+		const container = await resolveBlog(resolver)
+
+		at(3599)
+		await resolver.evictIdle()
+		expect(destroyed).toHaveLength(0)
+
+		at(3601)
+		await resolver.evictIdle()
+		expect(destroyed).toEqual([container])
+		expect(registered.size).toBe(0)
+
+		const next = await resolveBlog(resolver)
+		expect(next).not.toBe(container)
+		expect(registered.size).toBe(1)
+		await resolver.dispose()
+	})
+
+	test('each resolution restarts the idle timeout', async () => {
+		const { resolver, destroyed } = createHarness({ idleTimeoutSeconds: 3600 })
+		at(0)
+		await resolver.getProjectContainer('blog')
+		at(3000)
+		await resolver.getProjectContainer('blog')
+
+		at(4000)
+		await resolver.evictIdle()
+		expect(destroyed).toHaveLength(0)
+
+		at(6601)
+		await resolver.evictIdle()
+		expect(destroyed).toHaveLength(1)
+		await resolver.dispose()
+	})
+
+	test('a retained container is not evicted until released and idle again', async () => {
+		const { resolver, destroyed } = createHarness({ idleTimeoutSeconds: 3600 })
+		at(0)
+		const container = await resolveBlog(resolver)
+		const release = resolver.retain(container)
+
+		at(10_000)
+		await resolver.evictIdle()
+		expect(destroyed).toHaveLength(0)
+
+		release()
+		release()
+		at(13_000)
+		await resolver.evictIdle()
+		expect(destroyed).toHaveLength(0)
+
+		at(13_601)
+		await resolver.evictIdle()
+		expect(destroyed).toEqual([container])
+		await resolver.dispose()
+	})
+
+	test('retaining a container that was already replaced does not protect its successor', async () => {
+		const { resolver, destroyed } = createHarness({ idleTimeoutSeconds: 3600 })
+		at(0)
+		const first = await resolveBlog(resolver)
+		await resolver.destroyContainer('blog')
+		const second = await resolveBlog(resolver)
+		resolver.retain(first)
+
+		at(3601)
+		await resolver.evictIdle()
+		expect(destroyed).toEqual([first, second])
+		await resolver.dispose()
+	})
+
+	test('without an idle timeout nothing is evicted', async () => {
+		const { resolver, destroyed } = createHarness()
+		at(0)
+		await resolver.getProjectContainer('blog')
+
+		at(1_000_000)
+		await resolver.evictIdle()
+		expect(destroyed).toHaveLength(0)
+		await resolver.dispose()
+	})
+
+	test('a container evicted while its state is being checked is not handed out; the new one can be retained', async () => {
+		const { resolver, destroyed, setProjectState } = createHarness({ idleTimeoutSeconds: 3600 })
+		at(0)
+		const evicted = await resolveBlog(resolver)
+
+		at(3601)
+		let finishStateCheck = (_: 'valid') => {}
+		const stateCheckStarted = new Promise<void>(started => {
+			setProjectState(() =>
+				new Promise(resolve => {
+					finishStateCheck = resolve
+					started()
+				})
+			)
+		})
+		const pending = resolveBlog(resolver)
+		await stateCheckStarted
+		await resolver.evictIdle()
+		expect(destroyed).toEqual([evicted])
+		setProjectState(async () => 'valid')
+		finishStateCheck('valid')
+
+		const resolved = await pending
+		expect(resolved).not.toBe(evicted)
+		resolver.retain(resolved)
+		at(100_000)
+		await resolver.evictIdle()
+		expect(destroyed).toEqual([evicted])
+		await resolver.dispose()
+	})
+
+	test('concurrent destroys of one container fire destroy once', async () => {
+		const { resolver, destroyed, registered } = createHarness()
+		const container = await resolveBlog(resolver)
+
+		await Promise.all([resolver.destroyContainer('blog'), resolver.destroyContainer('blog')])
+
+		expect(destroyed).toEqual([container])
+		expect(registered.size).toBe(0)
+		await resolver.dispose()
 	})
 })

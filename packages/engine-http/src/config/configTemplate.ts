@@ -82,12 +82,14 @@ export const configTemplate: any = {
 		workerCount: '%?env.CONTEMBER_WORKER_COUNT::string%',
 		applicationWorker: '%?env.CONTEMBER_APPLICATION_WORKER::string%',
 		shutdownDelayMs: '%?env.CONTEMBER_SHUTDOWN_DELAY_MS::number%',
+		projectIdleTimeoutSeconds: '%?env.CONTEMBER_PROJECT_IDLE_TIMEOUT_SECONDS::number%',
 		http: {
 			requestBodySize: '%?env.CONTEMBER_HTTP_REQUEST_BODY_SIZE::string%',
 			suppressAccessLog: '%?env.CONTEMBER_HTTP_SUPPRESS_ACCESS_LOG::string%',
 		},
 		contentApi: {
 			schemaCacheTtlSeconds: '%?env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_TTL_SECONDS::number%',
+			schemaCacheMaxSizeMb: '%?env.CONTEMBER_CONTENT_API_SCHEMA_CACHE_MAX_SIZE_MB::number%',
 			whereOptimizer: {
 				disable: '%?env.CONTEMBER_CONTENT_API_WHERE_OPTIMIZER_DISABLE::bool%',
 				maxCrossOptimizationInput: '%?env.CONTEMBER_CONTENT_API_MAX_CROSS_OPTIMIZATION_INPUT::number%',

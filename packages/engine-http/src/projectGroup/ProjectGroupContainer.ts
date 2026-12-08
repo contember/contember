@@ -60,6 +60,7 @@ export class ProjectGroupContainerFactory {
 		private readonly tenantGraphQLHandlerFactory: TenantGraphQLHandlerFactory,
 		private readonly systemGraphQLHandlerFactory: SystemGraphQLHandlerFactory,
 		private readonly logger: Logger,
+		private readonly projectIdleTimeoutSeconds: number | undefined,
 	) {}
 
 	public create({ config, slug }: ProjectGroupContainerFactoryArgs): ProjectGroupContainer {
@@ -119,14 +120,18 @@ export class ProjectGroupContainerFactory {
 			.addService('projectContainerFactory', ({ schemaProvider, logger }) => this.projectContainerFactoryFactory.create(schemaProvider, logger))
 			.addService('tenantProjectManager', ({ tenantContainer }) => tenantContainer.projectManager)
 			.addService('tenantProjectMemberManager', ({ tenantContainer }) => tenantContainer.projectMemberManager)
-			.addService('projectContainerResolver', ({ projectContainerFactory, tenantProjectManager, tenantReadDatabase }) =>
-				new ProjectContainerResolver(
-					projectContainerFactory,
-					this.projectConfigResolver,
-					tenantProjectManager,
-					tenantReadDatabase,
-					config,
-				))
+			.addService(
+				'projectContainerResolver',
+				({ projectContainerFactory, tenantProjectManager, tenantReadDatabase, logger }) =>
+					new ProjectContainerResolver(
+						projectContainerFactory,
+						this.projectConfigResolver,
+						tenantProjectManager,
+						tenantReadDatabase,
+						config,
+						this.projectIdleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: this.projectIdleTimeoutSeconds, logger } : undefined,
+					),
+			)
 			.setupService('projectSchemaResolver', (it, { projectContainerResolver }) => {
 				it.setResolver(new ProjectSchemaResolver(projectContainerResolver))
 			})

@@ -1,4 +1,4 @@
-import { SchemaQuery } from '../queries/index.js'
+import { SchemaMetaQuery, SchemaQuery } from '../queries/index.js'
 import { DatabaseContext } from '../database/index.js'
 import { calculateSchemaChecksum, emptySchema, normalizeSchema } from '@contember/schema-utils'
 import { ExecutedMigrationsResolver } from './ExecutedMigrationsResolver.js'
@@ -60,6 +60,11 @@ export class SchemaProvider {
 				checksum: calculateSchemaChecksum(partialResult.schema),
 			},
 		}
+	}
+
+	/** Identity of the stored schema, `null` when no schema is stored yet. */
+	public async fetchMeta({ db }: { db: DatabaseContext }): Promise<SchemaMeta | null> {
+		return await db.queryHandler.fetch(new SchemaMetaQuery())
 	}
 
 	public async fetch({ db, currentSchema }: {

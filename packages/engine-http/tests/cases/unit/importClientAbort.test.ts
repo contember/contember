@@ -4,8 +4,14 @@ import { join } from 'node:path'
 // A subprocess, because the happy-dom globals of the test preload keep an in-process server from seeing the abort.
 const fixture = join(import.meta.dir, 'importClientAbort.fixture.ts')
 
-const readUpload = async (encoding: 'gzip' | 'plain', upload: 'abort' | 'complete'): Promise<string> => {
-	const proc = Bun.spawn(['bun', '--conditions=typescript', fixture, encoding, upload], { stdout: 'pipe', stderr: 'inherit' })
+const readUpload = async (
+	encoding: 'gzip' | 'plain',
+	upload: 'abort' | 'complete' | 'stall' | 'timeout',
+	report: 'read' | 'respond' = 'read',
+	variant: 'valid' | 'badline' | 'failing' = 'valid',
+): Promise<string> => {
+	const args = [fixture, encoding, upload, report, variant]
+	const proc = Bun.spawn(['bun', '--conditions=typescript', ...args], { stdout: 'pipe', stderr: 'inherit' })
 	const output = await new Response(proc.stdout).text()
 	await proc.exited
 	return output.trim()
@@ -21,4 +27,30 @@ test('stops reading a plain import when the client drops the connection mid-uplo
 
 test('reads a complete gzip import to the end', async () => {
 	expect(await readUpload('gzip', 'complete')).toBe('COMPLETED')
+})
+
+// 499 like the content API: the client went away, which is no server error.
+test('answers 499 to a gzip import the client drops mid-upload', async () => {
+	expect(await readUpload('gzip', 'abort', 'respond')).toBe('499')
+})
+
+test('answers 499 to a plain import the client drops mid-upload', async () => {
+	expect(await readUpload('plain', 'abort', 'respond')).toBe('499')
+})
+
+test('answers 200 to a complete plain import', async () => {
+	expect(await readUpload('plain', 'complete', 'respond')).toBe('200')
+})
+
+test('answers 400 to an invalid line while the client is still uploading', async () => {
+	expect(await readUpload('plain', 'stall', 'respond', 'badline')).toBe('400')
+})
+
+test('rethrows a server failure while the client is still uploading', async () => {
+	expect(await readUpload('plain', 'stall', 'respond', 'failing')).toBe('THROWN')
+})
+
+// The server's own limit cuts the upload with the client's error code; it must stay a server error.
+test('rethrows when the request timeout cuts the upload', async () => {
+	expect(await readUpload('plain', 'timeout', 'respond')).toBe('THROWN')
 })

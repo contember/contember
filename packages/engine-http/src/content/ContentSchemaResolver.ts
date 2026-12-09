@@ -65,8 +65,14 @@ export class ContentSchemaResolver {
 		if (isSameVersion(loaded.meta, stored)) {
 			return loaded
 		}
-		// The stored version changed during the load, and this request's database (a lagging replica) may not have it yet.
-		return retried ? await this.load(db, ++this.startedLoads) : await this.getBaseSchema(db, true)
+		if (!retried) {
+			// The stored version changed during the load, and this request's database (a lagging replica) may not have it yet.
+			return await this.getBaseSchema(db, true)
+		}
+		// It changed again: take the cache if this database has that version by now, otherwise load on this request alone.
+		const current = await this.schemaProvider.fetchMeta({ db })
+		const latest = this.baseSchemaCache
+		return current && latest && isSameVersion(latest.meta, current) ? latest : await this.load(db, ++this.startedLoads)
 	}
 
 	private startLoad(key: string, db: DatabaseContext): Promise<SchemaWithMeta> {

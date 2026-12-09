@@ -199,6 +199,29 @@ describe('content schema after a migration', () => {
 		expect((await onPrimary).meta).toEqual(v2.meta)
 	})
 
+	test('requests that meet a second version change while they retry take the cached schema their database has by then', async () => {
+		const { provider, loads, store, answerLoads } = createStore(v1)
+		const resolver = new ContentSchemaResolver(provider)
+		const primary = createDatabaseContext()
+		const replica = createDatabaseContext()
+		const starting = resolver.getSchema({ db: primary })
+		const onReplica = Array.from({ length: 5 }, () => resolver.getSchema({ db: replica }))
+		await settle()
+		store(v2)
+		store(v1, replica)
+		answerLoads()
+		await starting
+		await settle()
+		expect(loads).toHaveLength(1)
+		// the replica catches up while the retry runs
+		store(v2)
+		answerLoads()
+		const results = await Promise.all(onReplica)
+
+		expect(loads).toHaveLength(0)
+		expect(results.every(it => it.meta.version === v2.meta.version)).toBe(true)
+	})
+
 	test('a load that started earlier and finishes later does not replace the newer cached schema', async () => {
 		const { provider, loads, store, answerLoads } = createStore(v1)
 		const resolver = new ContentSchemaResolver(provider)

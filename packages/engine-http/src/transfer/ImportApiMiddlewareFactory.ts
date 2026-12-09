@@ -22,8 +22,9 @@ export type ImportResponse =
 const errorCode = (error: unknown): unknown => (error instanceof Error && 'code' in error ? error.code : undefined)
 
 /**
- * The client closed the connection before it sent the whole body. Node's request timeout cuts a slow upload with the
- * same error, but that is the server's limit and stays a server error, told apart by the error left on the socket.
+ * The client closed the connection before it sent the whole body. The request timeout (lifted for an accepted import)
+ * cuts a slow upload with the same error, but that is the server's limit and stays a server error, told apart by the
+ * error left on the socket.
  */
 const isDroppedByClient = (error: unknown, req: IncomingMessage): boolean =>
 	!req.complete && errorCode(error) === 'ECONNRESET' && errorCode(req.socket.errored) !== 'ERR_HTTP_REQUEST_TIMEOUT'
@@ -75,7 +76,12 @@ export class ImportApiMiddlewareFactory {
 			response.headers['Content-Type'] = 'application/json'
 
 			const isGzip = request.headers['content-encoding'] === 'gzip'
-			const result = await runImport(request.req, isGzip, commands => this.importExecutor.import(projectGroup, authResult, commands))
+			// The import executes while it reads the body, so once it may run, its run time is not bounded by the request timeout.
+			const result = await runImport(
+				request.req,
+				isGzip,
+				commands => this.importExecutor.import(projectGroup, authResult, commands, () => ctx.liftRequestTimeout()),
+			)
 			response.status = result.status
 			if (result.status !== 499) {
 				response.body = result.body

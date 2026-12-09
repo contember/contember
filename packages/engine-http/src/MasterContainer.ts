@@ -361,7 +361,7 @@ export class MasterContainerFactory {
 					// spec contract (the IdP relies on a non-2xx status to detect/retry a failed logout).
 					it.addRoute('oidc', '/oidc/backchannel-logout', oidcBackchannelLogoutMiddlewareFactory.create(), { carriesCredentials: true })
 					it.addRoute('system', '/system/:projectSlug', systemApiMiddlewareFactory.create())
-					it.addRoute('transfer', '/import', importApiMiddlewareFactory.create(), { readsBodyWhileRunning: true })
+					it.addRoute('transfer', '/import', importApiMiddlewareFactory.create())
 					it.addRoute('transfer', '/export', exportApiMiddlewareFactory.create())
 					it.addRoute('misc', '/', homepageController)
 

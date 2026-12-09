@@ -213,6 +213,7 @@ export const createContentControllerHarness = (
 				timer: (_event, callback) => callback(),
 				tracer: noopTracer,
 				requestDebugMode: false,
+				liftRequestTimeout: () => {},
 				authResult: { valid: true, identityId: 'identity', apiKeyId: 'key', roles: [], personId: null, trustForwardedInfo: false },
 				params: { projectSlug: 'test', stageSlug: 'live' },
 			})

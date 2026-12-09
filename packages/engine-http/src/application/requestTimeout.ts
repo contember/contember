@@ -3,15 +3,19 @@ import { IncomingMessage, ServerResponse } from 'node:http'
 /** Node's default `server.requestTimeout`, which the engine used until a route had to read its body for longer. */
 export const defaultRequestTimeoutMs = 300_000
 
+/** Node's default `server.headersTimeout`; Node derives it from `requestTimeout`, so turning that off would turn this off too. */
+export const headersTimeoutMs = 60_000
+
 const timeoutResponse = 'HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n'
 
 /**
  * Node's `requestTimeout`, applied per request: it cuts a request whose body has not fully arrived within the limit,
- * answering 408 as Node does. Node only offers it for the whole server, and a route that reads its body while it works
- * (an import executes as it reads) would have its run time capped, so the server sets it to 0 and a route can lift this one.
+ * answering 408 as Node does. Node only offers it for the whole server, and a controller that reads its body while it
+ * works (an import executes as it reads) would have its run time capped, so the server sets it to 0 and a controller can
+ * lift this one. It counts from complete headers, which `headersTimeout` limits on their own.
  */
 export class RequestTimeout {
-	private readonly timers = new WeakMap<IncomingMessage, NodeJS.Timeout>()
+	private readonly cleanups = new WeakMap<IncomingMessage, () => void>()
 
 	constructor(private readonly timeoutMs: number) {
 	}
@@ -20,39 +24,47 @@ export class RequestTimeout {
 		if (this.timeoutMs <= 0) {
 			return
 		}
+		const socket = request.socket
 		const timer = setTimeout(() => {
-			this.timers.delete(request)
+			cleanup()
 			if (!request.complete) {
-				expire(request)
+				expire(request, response)
 			}
 		}, this.timeoutMs)
 		timer.unref()
-		this.timers.set(request, timer)
-		const done = () => this.lift(request)
-		request.once('end', done)
-		request.once('close', done)
 		// A body nobody reads never ends; once answered, the request only needs the timer while its body still arrives.
-		response.once('finish', () => {
+		const onFinish = () => {
 			if (request.complete) {
-				done()
+				cleanup()
 			}
-		})
+		}
+		const cleanup = () => {
+			clearTimeout(timer)
+			this.cleanups.delete(request)
+			request.off('end', cleanup)
+			request.off('close', cleanup)
+			response.off('finish', onFinish)
+			socket.off('close', cleanup)
+		}
+		this.cleanups.set(request, cleanup)
+		request.once('end', cleanup)
+		request.once('close', cleanup)
+		response.once('finish', onFinish)
+		// a request answered early may emit neither `end` nor `close` when its client goes away
+		socket.once('close', cleanup)
 	}
 
 	/** Lets the request take as long as it needs to send its body. */
 	lift(request: IncomingMessage): void {
-		const timer = this.timers.get(request)
-		if (timer !== undefined) {
-			clearTimeout(timer)
-			this.timers.delete(request)
-		}
+		this.cleanups.get(request)?.()
 	}
 }
 
-const expire = (request: IncomingMessage): void => {
+const expire = (request: IncomingMessage, response: ServerResponse): void => {
 	const socket = request.socket
-	// as Node does: a 408 only when nothing of the response went out yet
-	if (socket.writable && socket.bytesWritten === 0) {
+	// As Node does, a 408 only when the response being sent on the connection has not started; earlier responses on a
+	// kept-alive connection do not count. A response that is finished or still queued behind another gets none.
+	if (socket.writable && response.socket === socket && !response.headersSent) {
 		socket.write(timeoutResponse)
 	}
 	// the code Node uses, so a handler can tell the server's limit from a client that went away

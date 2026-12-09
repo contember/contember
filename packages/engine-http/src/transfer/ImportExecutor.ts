@@ -119,12 +119,13 @@ export class ImportExecutor {
 	) {
 	}
 
-	async import(groupContainer: ProjectGroupContainer, authResult: AuthResult, commands: AsyncIterable<Command>) {
+	/** Calls `onAccessGranted` when the identity passes the access check of a part of the import. */
+	async import(groupContainer: ProjectGroupContainer, authResult: AuthResult, commands: AsyncIterable<Command>, onAccessGranted: () => void) {
 		const it = await CommandIterator.create(commands)
 
 		const final = await this.match(it, {
-			importContentSchemaBegin: it => this.importContentSchemaBegin(groupContainer, authResult, it),
-			importSystemSchemaBegin: it => this.importSystemSchemaBegin(groupContainer, authResult, it),
+			importContentSchemaBegin: it => this.importContentSchemaBegin(groupContainer, authResult, it, onAccessGranted),
+			importSystemSchemaBegin: it => this.importSystemSchemaBegin(groupContainer, authResult, it, onAccessGranted),
 		})
 
 		if (final !== null) {
@@ -152,6 +153,7 @@ export class ImportExecutor {
 		groupContainer: ProjectGroupContainer,
 		authResult: AuthResult,
 		it: CommandIterator<'importContentSchemaBegin'>,
+		onAccessGranted: () => void,
 	) {
 		const [options] = it.commandArgs
 		const projectContainer = await this.createProjectContainer(groupContainer, options.project)
@@ -167,6 +169,7 @@ export class ImportExecutor {
 		}
 
 		await this.requireImportAccess(groupContainer, contentSchema.schema, authResult, options.project, 'content')
+		onAccessGranted()
 		const contentDatabaseClient = projectContainer.connection.createClient(stage.schema, {})
 		const mapping = this.contentSchemaTransferMappingFactory.createContentSchemaMapping(contentSchema.schema)
 		this.requireMappedTables(mapping, options.tables, `content schema of project ${options.project}`)
@@ -197,6 +200,7 @@ export class ImportExecutor {
 		groupContainer: ProjectGroupContainer,
 		authResult: AuthResult,
 		it: CommandIterator<'importSystemSchemaBegin'>,
+		onAccessGranted: () => void,
 	) {
 		const [options] = it.commandArgs
 		const projectContainer = await this.createProjectContainer(groupContainer, options.project)
@@ -207,6 +211,7 @@ export class ImportExecutor {
 		}
 
 		await this.requireImportAccess(groupContainer, schema, authResult, options.project, 'system')
+		onAccessGranted()
 		const systemDatabaseContext = projectContainer.systemDatabaseContext
 		const mapping = this.systemSchemaTransferMappingFactory.build()
 		this.requireMappedTables(mapping, options.tables, `system schema of project ${options.project}`)

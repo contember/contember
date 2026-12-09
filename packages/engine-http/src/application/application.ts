@@ -21,7 +21,7 @@ import { isForceHttpOkRequested, shouldForceHttpOk } from './forceHttpOk.js'
 import { INVALID_TRACE_ID, noopTracer, Span, SpanContext, Tracer, withSpanContext } from '@contember/telemetry'
 import { AcceptIncomingTraceMode, resolveIncomingSpanContext } from '../telemetry/incomingTrace.js'
 import { maskRequestBody, maskRequestUri } from './requestBodyMasking.js'
-import { defaultRequestTimeoutMs, RequestTimeout } from './requestTimeout.js'
+import { defaultRequestTimeoutMs, headersTimeoutMs, RequestTimeout } from './requestTimeout.js'
 
 const websocketCloseTimeoutMs = 5_000
 
@@ -44,13 +44,11 @@ const getClientConnectionErrorCode = (error: unknown, request: IncomingMessage |
 const isClientHttpError = (error: unknown): boolean =>
 	error instanceof Error && (('status' in error && error.status === 404) || ('expose' in error && error.expose === true))
 
-type Route<C> = { match: RequestMatcher; controller: C; module: string; mask: string; carriesCredentials: boolean; readsBodyWhileRunning: boolean }
+type Route<C> = { match: RequestMatcher; controller: C; module: string; mask: string; carriesCredentials: boolean }
 
 export type RouteOptions = {
 	/** The route receives engine credentials (passwords, OTP codes, tokens), so its body and URI are masked in logs. */
 	readonly carriesCredentials?: boolean
-	/** The route reads its body while it works (an import executes as it reads), so an authenticated request is not cut by the request timeout. */
-	readonly readsBodyWhileRunning?: boolean
 }
 export class Application {
 	private middlewares: KoaMiddleware<any>[] = []
@@ -95,7 +93,6 @@ export class Application {
 			mask,
 			match: createRequestMatcher(mask),
 			carriesCredentials: options.carriesCredentials ?? false,
-			readsBodyWhileRunning: options.readsBodyWhileRunning ?? false,
 		})
 	}
 
@@ -106,7 +103,6 @@ export class Application {
 			mask,
 			match: createRequestMatcher(mask),
 			carriesCredentials: false,
-			readsBodyWhileRunning: false,
 		})
 	}
 
@@ -117,7 +113,6 @@ export class Application {
 			mask,
 			match: createRequestMatcher(mask),
 			carriesCredentials: false,
-			readsBodyWhileRunning: false,
 		})
 	}
 
@@ -150,8 +145,8 @@ export class Application {
 
 		const activeHttpRequests = new Set<Promise<void>>()
 		const handleHttpRequest = koa.callback()
-		// Node's limit applies to the whole server; RequestTimeout applies it per request instead.
-		const server = http.createServer({ requestTimeout: 0 }, (request, response) => {
+		// Node's request limit applies to the whole server; RequestTimeout applies it per request, so a controller can lift it.
+		const server = http.createServer({ requestTimeout: 0, headersTimeout: headersTimeoutMs }, (request, response) => {
 			this.requestTimeout.start(request, response)
 			if (closing) {
 				handleHttpRequest(request, response)
@@ -428,9 +423,6 @@ export class Application {
 			})
 			if (authResult) {
 				span?.setAttribute('contember.identity_id', authResult.identityId)
-				if (matchedRequest.readsBodyWhileRunning) {
-					this.requestTimeout.lift(ctx.req)
-				}
 			}
 
 			const effectiveClientIp = authResult?.clientIp ?? clientIp
@@ -450,6 +442,7 @@ export class Application {
 					authResult,
 					params: matchedRequest.params,
 					projectGroup: groupContainer,
+					liftRequestTimeout: () => this.requestTimeout.lift(ctx.req),
 				}
 				return await matchedRequest.controller(httpContext)
 			})
@@ -703,14 +696,7 @@ export class Application {
 		for (const route of routes) {
 			const params = route.match({ url })
 			if (params !== null) {
-				return {
-					params,
-					controller: route.controller,
-					module: route.module,
-					mask: route.mask,
-					carriesCredentials: route.carriesCredentials,
-					readsBodyWhileRunning: route.readsBodyWhileRunning,
-				}
+				return { params, controller: route.controller, module: route.module, mask: route.mask, carriesCredentials: route.carriesCredentials }
 			}
 		}
 		return null
@@ -762,14 +748,7 @@ const createTracedReadable = (body: Readable, tracer: Tracer, span: Span): Reada
 /** @deprecated use `tracer` from the request context instead */
 export type Timer = <T>(event: string, cb: () => T) => T
 
-export type MatchedRequest<C> = {
-	params: Params
-	controller: C
-	module: string
-	mask: string
-	carriesCredentials: boolean
-	readsBodyWhileRunning: boolean
-}
+export type MatchedRequest<C> = { params: Params; controller: C; module: string; mask: string; carriesCredentials: boolean }
 
 export type BaseRequestContext = {
 	logger: Logger
@@ -799,6 +778,8 @@ export type HttpContext =
 	& BaseHttpRequestContext
 	& {
 		requestDebugMode: boolean
+		/** Lets the request take as long as it needs to send its body, for a controller that reads it while it works (an import). */
+		liftRequestTimeout(): void
 	}
 
 export type InternalHttpContext =

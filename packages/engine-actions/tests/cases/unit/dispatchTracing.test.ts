@@ -184,6 +184,7 @@ test('dispatch: a handler failure marks the span while the batch is still persis
 	await flush()
 
 	expect(result.retried).toBe(2)
+	expect(result.failedAttempts).toBe(2)
 	expect(repository.persisted).toHaveLength(1)
 	expect(repository.persisted[0].every(it => !it.result.ok)).toBe(true)
 	const span = dispatchSpanOf(exporter.spans)

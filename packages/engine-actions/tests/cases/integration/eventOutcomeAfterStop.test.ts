@@ -183,6 +183,28 @@ databaseDescribe('an event stopped while its delivery runs', () => {
 		expect((await fetchEvent(held.id)).state).toBe('created')
 	})
 
+	test('an event whose target left the schema fails with the other processing events of that target', async () => {
+		await createEvents(2, 'gone')
+		await createEvents(1)
+		// another worker's claim of the second event of the dead target
+		await connection.query(
+			`UPDATE system.actions_event SET state = 'processing' WHERE target = 'gone' AND created_at = (SELECT max(created_at) FROM system.actions_event WHERE target = 'gone')`,
+		)
+
+		const result = await repository.fetchBatch(actionsSchema, client, logger)
+
+		expect(result.ok).toBe(true)
+		expect(result.unknownTargetFailed).toBe(1)
+		const stored = await connection.query<{ target: string; state: string; num_retries: number }>(
+			`SELECT target, state, num_retries FROM system.actions_event ORDER BY target, created_at`,
+		)
+		expect(stored.rows).toEqual([
+			{ target: 'gone', state: 'failed', num_retries: 1 },
+			{ target: 'gone', state: 'failed', num_retries: 1 },
+			{ target: 'hook', state: 'processing', num_retries: 0 },
+		])
+	})
+
 	test('an event whose target left the schema is not failed over a stop made after its claim', async () => {
 		await createEvents(1, 'gone')
 		// Stands in for a stopEvent committed between the claim and the unknown-target failure, which fetchBatch runs back to back.

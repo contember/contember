@@ -237,6 +237,7 @@ test('migrations sent out of version order are validated in the order they run',
 	const result = migrate({ executed: [base], migrationsToExecute: [base, aclOnGhost, removeGhost] })
 	await expect(result).rejects.toBeInstanceOf(InvalidSchemaError)
 	await expect(result).rejects.toThrow('2026-01-03-100000: Migration generates invalid schema')
+	await expect(result).rejects.toThrow('[ACL_UNDEFINED_ENTITY] Entity Ghost not found')
 })
 
 test('a multi-statement view migration about to be executed is rejected before anything runs', async () => {

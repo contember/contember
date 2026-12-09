@@ -21,6 +21,7 @@ import { isForceHttpOkRequested, shouldForceHttpOk } from './forceHttpOk.js'
 import { INVALID_TRACE_ID, noopTracer, Span, SpanContext, Tracer, withSpanContext } from '@contember/telemetry'
 import { AcceptIncomingTraceMode, resolveIncomingSpanContext } from '../telemetry/incomingTrace.js'
 import { maskRequestBody, maskRequestUri } from './requestBodyMasking.js'
+import { defaultRequestTimeoutMs, RequestTimeout } from './requestTimeout.js'
 
 const websocketCloseTimeoutMs = 5_000
 
@@ -43,11 +44,13 @@ const getClientConnectionErrorCode = (error: unknown, request: IncomingMessage |
 const isClientHttpError = (error: unknown): boolean =>
 	error instanceof Error && (('status' in error && error.status === 404) || ('expose' in error && error.expose === true))
 
-type Route<C> = { match: RequestMatcher; controller: C; module: string; mask: string; carriesCredentials: boolean }
+type Route<C> = { match: RequestMatcher; controller: C; module: string; mask: string; carriesCredentials: boolean; readsBodyWhileRunning: boolean }
 
 export type RouteOptions = {
 	/** The route receives engine credentials (passwords, OTP codes, tokens), so its body and URI are masked in logs. */
 	readonly carriesCredentials?: boolean
+	/** The route reads its body while it works (an import executes as it reads), so an authenticated request is not cut by the request timeout. */
+	readonly readsBodyWhileRunning?: boolean
 }
 export class Application {
 	private middlewares: KoaMiddleware<any>[] = []
@@ -61,6 +64,7 @@ export class Application {
 	private forceHttpOkEnabled: boolean
 	private acceptIncomingTrace: AcceptIncomingTraceMode
 	private traceIdResponseHeader: boolean
+	private requestTimeout: RequestTimeout
 
 	constructor(
 		private readonly projectGroupResolver: ProjectGroupResolver,
@@ -69,6 +73,7 @@ export class Application {
 		private readonly version: string | undefined,
 		private readonly logger: Logger,
 		private readonly tracer: Tracer = noopTracer,
+		requestTimeoutMs: number = defaultRequestTimeoutMs,
 	) {
 		const suppressAccessLogRaw = serverConfig.http?.suppressAccessLog
 		this.suppressAccessLog = suppressAccessLogRaw === true ? true : suppressAccessLogRaw ? new RegExp(suppressAccessLogRaw) : false
@@ -76,6 +81,7 @@ export class Application {
 		this.forceHttpOkEnabled = serverConfig.http?.responseStatusHeader ?? true
 		this.acceptIncomingTrace = serverConfig.telemetry?.traces?.acceptIncoming ?? 'trusted-proxies'
 		this.traceIdResponseHeader = serverConfig.telemetry?.traces?.traceIdResponseHeader ?? false
+		this.requestTimeout = new RequestTimeout(requestTimeoutMs)
 	}
 
 	addMiddleware(middleware: KoaMiddleware<any>) {
@@ -89,6 +95,7 @@ export class Application {
 			mask,
 			match: createRequestMatcher(mask),
 			carriesCredentials: options.carriesCredentials ?? false,
+			readsBodyWhileRunning: options.readsBodyWhileRunning ?? false,
 		})
 	}
 
@@ -99,6 +106,7 @@ export class Application {
 			mask,
 			match: createRequestMatcher(mask),
 			carriesCredentials: false,
+			readsBodyWhileRunning: false,
 		})
 	}
 
@@ -109,6 +117,7 @@ export class Application {
 			mask,
 			match: createRequestMatcher(mask),
 			carriesCredentials: false,
+			readsBodyWhileRunning: false,
 		})
 	}
 
@@ -141,7 +150,9 @@ export class Application {
 
 		const activeHttpRequests = new Set<Promise<void>>()
 		const handleHttpRequest = koa.callback()
-		const server = http.createServer((request, response) => {
+		// Node's limit applies to the whole server; RequestTimeout applies it per request instead.
+		const server = http.createServer({ requestTimeout: 0 }, (request, response) => {
+			this.requestTimeout.start(request, response)
 			if (closing) {
 				handleHttpRequest(request, response)
 				return
@@ -417,6 +428,9 @@ export class Application {
 			})
 			if (authResult) {
 				span?.setAttribute('contember.identity_id', authResult.identityId)
+				if (matchedRequest.readsBodyWhileRunning) {
+					this.requestTimeout.lift(ctx.req)
+				}
 			}
 
 			const effectiveClientIp = authResult?.clientIp ?? clientIp
@@ -689,7 +703,14 @@ export class Application {
 		for (const route of routes) {
 			const params = route.match({ url })
 			if (params !== null) {
-				return { params, controller: route.controller, module: route.module, mask: route.mask, carriesCredentials: route.carriesCredentials }
+				return {
+					params,
+					controller: route.controller,
+					module: route.module,
+					mask: route.mask,
+					carriesCredentials: route.carriesCredentials,
+					readsBodyWhileRunning: route.readsBodyWhileRunning,
+				}
 			}
 		}
 		return null
@@ -741,7 +762,14 @@ const createTracedReadable = (body: Readable, tracer: Tracer, span: Span): Reada
 /** @deprecated use `tracer` from the request context instead */
 export type Timer = <T>(event: string, cb: () => T) => T
 
-export type MatchedRequest<C> = { params: Params; controller: C; module: string; mask: string; carriesCredentials: boolean }
+export type MatchedRequest<C> = {
+	params: Params
+	controller: C
+	module: string
+	mask: string
+	carriesCredentials: boolean
+	readsBodyWhileRunning: boolean
+}
 
 export type BaseRequestContext = {
 	logger: Logger

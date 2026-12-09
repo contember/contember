@@ -23,6 +23,10 @@ Entity mutation → EventManager listeners (TriggerHandler)
 States: `created` → `processing` → `succeed` | `retrying` → `failed` | `stopped`
 
 - 10-minute ACK timeout on processing
+- A delivery's outcome (`succeed`, `retrying`, `failed`) and the undefined-variable hold are written only to rows still in
+  `processing`, so a `stopEvent` (or `retryEvent`) during the delivery wins. `persistProcessed` runs at read committed on
+  purpose: under repeatable read, a stop committing mid-write fails the batch with a serialization error.
+  Covered against PostgreSQL by `tests/cases/integration` (run by the CI `test-db` job).
 - Exponential backoff: 5s initial, 2x multiplier, max 10 attempts
 - Pessimistic locking with `FOR NO KEY UPDATE SKIP LOCKED` for concurrent dispatch
 - An undefined variable (`UndefinedVariableError` from `WebhookTargetHandler`) is no delivery attempt: the dispatcher

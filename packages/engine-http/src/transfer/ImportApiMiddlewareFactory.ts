@@ -19,6 +19,15 @@ export type ImportResponse =
 	| { status: 400; body: { ok: false; error: string } }
 	| { status: 499 }
 
+const errorCode = (error: unknown): unknown => (error instanceof Error && 'code' in error ? error.code : undefined)
+
+/**
+ * The client closed the connection before it sent the whole body. Node's request timeout cuts a slow upload with the
+ * same error, but that is the server's limit and stays a server error, told apart by the error left on the socket.
+ */
+const isDroppedByClient = (error: unknown, req: IncomingMessage): boolean =>
+	!req.complete && errorCode(error) === 'ECONNRESET' && errorCode(req.socket.errored) !== 'ERR_HTTP_REQUEST_TIMEOUT'
+
 /** Runs the import read from the request body and maps how it ended to the response; any other failure is rethrown. */
 export const runImport = async (
 	req: IncomingMessage,
@@ -29,13 +38,12 @@ export const runImport = async (
 		await execute(readImportCommands(req, isGzip))
 		return { status: 200, body: { ok: true } }
 	} catch (e) {
-		if (req.destroyed && !req.complete) {
-			// The client closed the connection mid-upload: no server error, so nginx's 499 as in the content API, and the
-			// request log line is the only record; nobody reads the response.
-			return { status: 499 }
-		}
 		if (e instanceof ImportError) {
 			return { status: 400, body: { ok: false, error: e.message } }
+		}
+		if (isDroppedByClient(e, req)) {
+			// nginx's 499 as in the content API: no server error, so the request log line is the only record
+			return { status: 499 }
 		}
 		throw e
 	}

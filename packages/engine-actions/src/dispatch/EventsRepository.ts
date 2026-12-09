@@ -1,4 +1,4 @@
-import { Client, Connection, Literal, LockModifier, LockType, Operator, SelectBuilder, UpdateBuilder } from '@contember/database'
+import { Client, Literal, LockModifier, LockType, Operator, SelectBuilder, UpdateBuilder } from '@contember/database'
 import { EventRow, HandledEvent } from './types.js'
 import { Actions } from '@contember/schema'
 import { eventsToProcessSpecification, eventsToProcessStateSpecification } from '../model/EventsToProcessSpecification.js'
@@ -26,7 +26,7 @@ export class EventsRepository {
 			}
 			const target = actions.targets[primaryEvent.target]
 			if (!target) {
-				if (await this.markFailedOnUnknownTarget(db, primaryEvent.target, primaryEvent.id)) {
+				if (await this.markFailedOnUnknownTarget(db, primaryEvent.target)) {
 					unknownTargetFailed++
 					// Never retried: the schema has to name the target again before such an event can be delivered.
 					logger.error('Action event failed permanently, its target is not in the schema', {
@@ -80,17 +80,17 @@ export class EventsRepository {
 	}
 
 	public async persistProcessed(db: Client, events: HandledEvent[], logger: Logger): Promise<PersistProcessedResult> {
+		// Read committed on purpose: an outcome write waiting on a concurrent stop re-checks the row and skips it,
+		// where repeatable read would fail the whole batch with a serialization error.
 		return await db.transaction(async trx => {
-			await trx.query(Connection.REPEATABLE_READ)
-			const succeed = events.filter(it => it.result.ok)
-			await this.markSucceed(trx, succeed.map(it => it.row))
+			const succeeded = await this.markSucceed(trx, events.filter(it => it.result.ok).map(it => it.row))
 
 			let retried = 0
 			let failed = 0
 			for (const event of events) {
 				if (!event.result.ok) {
-					const terminal = await this.markFailed(trx, event)
-					if (terminal) {
+					const outcome = await this.markFailed(trx, event)
+					if (outcome === 'failed') {
 						failed++
 						// Nothing else reports a given-up event; the target is named, never described by URL or headers.
 						logger.error('Action event failed permanently, no attempts left', {
@@ -101,12 +101,12 @@ export class EventsRepository {
 							code: event.result.code,
 							errorMessage: event.result.errorMessage,
 						})
-					} else {
+					} else if (outcome === 'retrying') {
 						retried++
 					}
 				}
 			}
-			return { succeeded: succeed.length, retried, failed }
+			return { succeeded, retried, failed }
 		})
 	}
 
@@ -138,7 +138,8 @@ export class EventsRepository {
 				.limit(1)
 				.getResult(trx)
 			const until = current[0]?.visible_at ?? new Date(now.getTime() + UNDEFINED_VARIABLE_RECHECK_MS)
-			await this.requeue(trx, batch, until)
+			// Only events this batch still holds: one stopped meanwhile stays stopped.
+			await this.requeueQuery(batch, until).where({ state: 'processing' }).execute(trx)
 			const held = await UpdateBuilder.create()
 				.table('actions_event')
 				.values<EventRow>({
@@ -175,7 +176,11 @@ export class EventsRepository {
 	}
 
 	public async requeue(db: Client, events: string[], visibleAt: Date = new Date()): Promise<void> {
-		await UpdateBuilder.create()
+		await this.requeueQuery(events, visibleAt).execute(db)
+	}
+
+	private requeueQuery(events: string[], visibleAt: Date): UpdateBuilder<UpdateBuilder.AffectedRows> {
+		return UpdateBuilder.create()
 			.table('actions_event')
 			.values<EventRow>({
 				state: it =>
@@ -194,7 +199,6 @@ export class EventsRepository {
 				visible_at: visibleAt,
 			})
 			.where(it => it.in('id', events))
-			.execute(db)
 	}
 
 	public async markStopped(db: Client, events: string[]): Promise<void> {
@@ -209,9 +213,13 @@ export class EventsRepository {
 			.execute(db)
 	}
 
-	private async markSucceed(db: Client, rows: EventRow[]): Promise<void> {
+	/**
+	 * An outcome is written only over the claim it ends: an event stopped (or retried by hand) while its delivery
+	 * ran keeps that state. Returns how many events were marked.
+	 */
+	private async markSucceed(db: Client, rows: EventRow[]): Promise<number> {
 		const now = new Date()
-		await UpdateBuilder.create()
+		return await UpdateBuilder.create()
 			.table('actions_event')
 			.values<EventRow>({
 				state: 'succeed',
@@ -220,11 +228,12 @@ export class EventsRepository {
 				last_state_change: now,
 			})
 			.where(it => it.in('id', rows.map(it => it.id)))
+			.where({ state: 'processing' })
 			.execute(db)
 	}
 
-	/** Returns `true` when the event reached a terminal `failed` state, `false` when it will be retried. */
-	private async markFailed(db: Client, event: HandledEvent): Promise<boolean> {
+	/** Returns the state written, or `null` when the event left `processing` meanwhile and keeps its state (see {@link markSucceed}). */
+	private async markFailed(db: Client, event: HandledEvent): Promise<'failed' | 'retrying' | null> {
 		const numRetries = event.row.num_retries + 1
 		const now = new Date()
 		const nextAttempt = new Date()
@@ -232,7 +241,7 @@ export class EventsRepository {
 			nextAttempt.getTime() + (event.target?.initialRepeatIntervalMs ?? DEFAULT_REPEAT_INTERVAL_MS) * Math.pow(2, event.row.num_retries),
 		)
 		const terminal = numRetries >= (event.target?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS)
-		await UpdateBuilder.create()
+		const affectedRows = await UpdateBuilder.create()
 			.table('actions_event')
 			.values<EventRow>({
 				last_state_change: now,
@@ -247,28 +256,19 @@ export class EventsRepository {
 						visible_at: nextAttempt,
 					}),
 			})
-			.where({ id: event.row.id })
+			.where({ id: event.row.id, state: 'processing' })
 			.execute(db)
-		return terminal
+		if (affectedRows === 0) {
+			return null
+		}
+		return terminal ? 'failed' : 'retrying'
 	}
 
-	private async markFailedOnUnknownTarget(db: Client, targetName: string, primaryEventId: string): Promise<boolean> {
+	private async markFailedOnUnknownTarget(db: Client, targetName: string): Promise<boolean> {
 		const affectedRows = await UpdateBuilder.create()
 			.table('actions_event')
-			.where(it =>
-				it.or(it =>
-					it
-						.and(it =>
-							it
-								.in('state', ['processing'])
-								.compare('target', Operator.eq, targetName)
-						)
-						.and(it =>
-							it
-								.compare('id', Operator.eq, primaryEventId)
-						)
-				)
-			)
+			// The primary event is one of these, unless it was stopped since its claim.
+			.where(it => it.compare('state', Operator.eq, 'processing').compare('target', Operator.eq, targetName))
 			.values<EventRow>({
 				// intentionally not retrying
 				last_state_change: new Date(),

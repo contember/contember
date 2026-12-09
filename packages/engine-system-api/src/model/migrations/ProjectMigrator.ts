@@ -1,4 +1,11 @@
-import { calculateMigrationChecksum, Migration, MigrationDescriber, MigrationVersionHelper, validateAddedSql } from '@contember/schema-migrations'
+import {
+	calculateMigrationChecksum,
+	Migration,
+	MigrationDescriber,
+	MigrationVersionHelper,
+	SchemaUpdateError,
+	validateAddedSql,
+} from '@contember/schema-migrations'
 import { Client, DatabaseMetadata, QueryError, wrapIdentifier } from '@contember/database'
 import { Schema } from '@contember/schema'
 import { SaveMigrationCommand } from '../commands/index.js'
@@ -169,7 +176,10 @@ export class ProjectMigrator {
 		let snapshotSchema = emptySchema
 		const sqlErrors: ValidationError[] = []
 		for (const modification of snapshot.modifications) {
-			const { schema: next } = this.migrationDescriber.describeModification(snapshotSchema, modification, { formatVersion: snapshot.formatVersion })
+			const { schema: next } = rejectSchemaUpdateError(
+				latestVersion,
+				() => this.migrationDescriber.describeModification(snapshotSchema, modification, { formatVersion: snapshot.formatVersion }),
+			)
 			sqlErrors.push(...validateAddedSql(snapshotSchema, next))
 			snapshotSchema = next
 		}
@@ -291,7 +301,7 @@ export class ProjectMigrator {
 				throw new MustFollowLatestMigrationError(migration.version, `Must follow latest executed migration ${version}`)
 			}
 			if (migration.type === 'schema') {
-				const described = this.migrationDescriber.describeModifications(schema, migration)
+				const described = rejectSchemaUpdateError(migration.version, () => this.migrationDescriber.describeModifications(schema, migration))
 				if (described.length === 0) {
 					continue
 				}
@@ -360,10 +370,11 @@ export class ProjectMigrator {
 		project: { slug: string; systemSchema: string },
 		metadataStore: SchemaDatabaseMetadataResolverStore,
 	): Promise<[Schema]> {
+		// Validation follows the input order and this the version order, so a modification may meet a schema it was not checked against.
 		const {
 			getSql,
 			schema: newSchema,
-		} = this.migrationDescriber.describeModification(schema, modification, { formatVersion })
+		} = rejectSchemaUpdateError(migrationVersion, () => this.migrationDescriber.describeModification(schema, modification, { formatVersion }))
 		for (const stage of stages) {
 			// Read at the modification that uses it, so renames and drops before it in the same call are visible.
 			const sql = await metadataStore.withMetadata(stage.schema, databaseMetadata =>
@@ -392,6 +403,18 @@ export class ProjectMigrator {
 			}
 			throw e
 		}
+	}
+}
+
+/** A modification the schema cannot take (e.g. it removes a constraint the schema does not have) is the migration's fault, not the engine's. */
+const rejectSchemaUpdateError = <T>(version: string, describe: () => T): T => {
+	try {
+		return describe()
+	} catch (e) {
+		if (e instanceof SchemaUpdateError) {
+			throw new InvalidSchemaError(version, 'Migration cannot be applied to the schema: \n' + e.message)
+		}
+		throw e
 	}
 }
 

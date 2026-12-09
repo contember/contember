@@ -24,6 +24,8 @@ type ProcessBatchResult = {
 	failedAfterAttempt: number
 	/** Events terminally failed without a delivery attempt (target missing from schema). */
 	failedUnknownTarget: number
+	/** Delivery attempts that failed, also of events stopped meanwhile, which count in neither `retried` nor `failedAfterAttempt`. */
+	failedAttempts: number
 	backoffMs: number | undefined
 }
 
@@ -50,6 +52,7 @@ export class EventDispatcher {
 				retried: 0,
 				failedAfterAttempt: 0,
 				failedUnknownTarget: batch.unknownTargetFailed,
+				failedAttempts: 0,
 				backoffMs: batch.backoffMs,
 			}
 		}
@@ -74,6 +77,7 @@ export class EventDispatcher {
 					retried,
 					failedAfterAttempt: failed,
 					failedUnknownTarget: batch.unknownTargetFailed,
+					failedAttempts: handledEvents.filter(it => !it.result.ok).length,
 					backoffMs: 0,
 				}
 			} catch (e) {
@@ -102,6 +106,7 @@ export class EventDispatcher {
 						retried: 0,
 						failedAfterAttempt: 0,
 						failedUnknownTarget: batch.unknownTargetFailed,
+						failedAttempts: 0,
 						backoffMs: 0,
 					}
 				}
@@ -124,6 +129,7 @@ export class EventDispatcher {
 					retried,
 					failedAfterAttempt: failed,
 					failedUnknownTarget: batch.unknownTargetFailed,
+					failedAttempts: failedEvents.length,
 					backoffMs: 0,
 				}
 			}

@@ -23,6 +23,13 @@ Entity mutation → EventManager listeners (TriggerHandler)
 States: `created` → `processing` → `succeed` | `retrying` → `failed` | `stopped`
 
 - 10-minute ACK timeout on processing
+- A delivery's outcome (`succeed`, `retrying`, `failed`), the unknown-target failure and the undefined-variable hold are
+  written only to rows still in `processing`, so a `stopEvent` during the delivery wins. `persistProcessed` runs at read
+  committed on purpose: under repeatable read, a stop committing mid-write fails the batch with a serialization error.
+  Covered against PostgreSQL by `tests/cases/integration` (run by the CI `test-db` job).
+- Not guarded: an event claimed again while an earlier attempt still runs (its ACK timeout expired, or a `retryEvent`
+  requeued it and another worker claimed it) is `processing` again, so the earlier attempt's outcome still lands on it.
+  Telling the two claims apart needs a claim token.
 - Exponential backoff: 5s initial, 2x multiplier, max 10 attempts
 - Pessimistic locking with `FOR NO KEY UPDATE SKIP LOCKED` for concurrent dispatch
 - An undefined variable (`UndefinedVariableError` from `WebhookTargetHandler`) is no delivery attempt: the dispatcher
@@ -70,7 +77,7 @@ via `getMasterContainerHook`, labelled by `contember_project`:
 
 - `contember_actions_events_enqueued_total` — inflow (from `TriggerPayloadPersister`, pre-commit)
 - `contember_actions_events_succeeded_total` — terminal success
-- `contember_actions_delivery_attempts_failed_total` — failed webhook attempts (incl. retries)
+- `contember_actions_delivery_attempts_failed_total` — failed webhook attempts (incl. retries, and attempts of events stopped meanwhile)
 - `contember_actions_events_failed_total` — terminal failures (retries exhausted or unknown target)
 - `contember_actions_worker_heartbeat_timestamp_seconds` — gauge set each loop iteration; staleness ⇒ stuck/dead worker
   (series removed by the supervised worker from `ProjectDispatcherFactory.create` when it ends, also mid restart backoff after a crash;

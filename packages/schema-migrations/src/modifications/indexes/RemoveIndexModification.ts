@@ -5,6 +5,7 @@ import { createModificationType, Differ, ModificationHandler, ModificationHandle
 import { deepEqual } from '@contember/utilities'
 import { getIndexColumns } from './utils.js'
 import { wrapIdentifier } from '../../utils/dbHelpers.js'
+import { SchemaUpdateError } from '../exceptions.js'
 
 type IndexIdentity = Pick<Model.Index, 'fields' | 'where' | 'include' | 'columnOptions' | 'method' | 'opClass'>
 const indexIdentityEquals = (a: IndexIdentity, b: IndexIdentity) =>
@@ -82,10 +83,13 @@ export class RemoveIndexModificationHandler implements ModificationHandler<Remov
 	private getIndex(): IndexIdentity {
 		const { entityName } = this.data
 		const entity = this.schema.model.entities[entityName]
+		if (!entity) {
+			throw new SchemaUpdateError(`Entity ${entityName} not found`)
+		}
 		if ('indexName' in this.data && this.data.indexName !== undefined) {
 			const index = entity.indexes.find(it => it.name === this.data.indexName)
 			if (!index) {
-				throw new Error(`Index named "${this.data.indexName}" not found on entity ${entityName}`)
+				throw new SchemaUpdateError(`Index named "${this.data.indexName}" not found on entity ${entityName}`)
 			}
 			return {
 				fields: index.fields,
@@ -97,7 +101,7 @@ export class RemoveIndexModificationHandler implements ModificationHandler<Remov
 			}
 		}
 		if (!this.data.fields) {
-			throw new Error(`removeIndex modification on entity ${entityName} requires either "indexName" or "fields"`)
+			throw new SchemaUpdateError(`removeIndex modification on entity ${entityName} requires either "indexName" or "fields"`)
 		}
 		return {
 			fields: this.data.fields,

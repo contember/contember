@@ -53,12 +53,15 @@ const createFailedEvent = (numRetries: number): HandledEvent => ({
 
 const errorsOf = (handler: TestLoggerHandler) => handler.messages.filter(it => it.level.name === 'error')
 
+/** No succeeded event to mark, then the failed one found still in `processing`. */
+const failedEventMarked: Connection.Result[] = [{ rowCount: 0, rows: [] }, { rowCount: 1, rows: [] }]
+
 describe('persistProcessed', () => {
 	test('logs an error when the last attempt fails', async () => {
 		const testLoggerHandler = new TestLoggerHandler()
 
 		const result = await new EventsRepository().persistProcessed(
-			createStubClient(),
+			createStubClient(failedEventMarked),
 			[createFailedEvent(2)],
 			createLogger(testLoggerHandler),
 		)
@@ -82,12 +85,25 @@ describe('persistProcessed', () => {
 		const testLoggerHandler = new TestLoggerHandler()
 
 		const result = await new EventsRepository().persistProcessed(
-			createStubClient(),
+			createStubClient(failedEventMarked),
 			[createFailedEvent(0)],
 			createLogger(testLoggerHandler),
 		)
 
 		expect(result).toEqual({ succeeded: 0, retried: 1, failed: 0 })
+		expect(errorsOf(testLoggerHandler)).toHaveLength(0)
+	})
+
+	test('neither counts nor logs a last attempt of an event stopped meanwhile', async () => {
+		const testLoggerHandler = new TestLoggerHandler()
+
+		const result = await new EventsRepository().persistProcessed(
+			createStubClient(),
+			[createFailedEvent(2)],
+			createLogger(testLoggerHandler),
+		)
+
+		expect(result).toEqual({ succeeded: 0, retried: 0, failed: 0 })
 		expect(errorsOf(testLoggerHandler)).toHaveLength(0)
 	})
 })

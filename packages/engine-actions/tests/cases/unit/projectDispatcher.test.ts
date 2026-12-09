@@ -13,8 +13,22 @@ import { testUuid } from '../../src/uuid.js'
 
 type ProcessBatchResult = Awaited<ReturnType<EventDispatcher['processBatch']>>
 
-const emptyQueue: ProcessBatchResult = { succeeded: 0, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, backoffMs: undefined }
-const processedBatch: ProcessBatchResult = { succeeded: 2, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, backoffMs: 0 }
+const emptyQueue: ProcessBatchResult = {
+	succeeded: 0,
+	retried: 0,
+	failedAfterAttempt: 0,
+	failedUnknownTarget: 0,
+	failedAttempts: 0,
+	backoffMs: undefined,
+}
+const processedBatch: ProcessBatchResult = {
+	succeeded: 2,
+	retried: 0,
+	failedAfterAttempt: 0,
+	failedUnknownTarget: 0,
+	failedAttempts: 0,
+	backoffMs: 0,
+}
 
 const createDatabaseContext = (): DatabaseContext => {
 	const eventManager = new EventManager()
@@ -163,4 +177,19 @@ test('ending a worker that crashed and waits for a restart removes its heartbeat
 	expect(await measure(() => running.end())).toBeLessThan(500)
 
 	expect(hasHeartbeat(registry)).toBe(false)
+})
+
+test('failed delivery attempts feed the attempt counter, also those of events stopped meanwhile', async () => {
+	const registry = new Registry()
+	// Two failed attempts: one event will be retried, the other was stopped during its delivery and counts in neither state.
+	const batches: ProcessBatchResult[] = [{ ...processedBatch, succeeded: 0, retried: 1, failedAttempts: 2 }]
+	const running = await startSupervisedDispatcher(new ActionsMetrics(registry), async () => batches.shift() ?? emptyQueue)
+	for (let i = 0; i < 100 && batches.length > 0; i++) {
+		await new Promise(resolve => setTimeout(resolve, 5))
+	}
+	await running.end()
+
+	expect(blogSeries(registry, 'contember_actions_delivery_attempts_failed_total')).toEqual([
+		'contember_actions_delivery_attempts_failed_total{contember_project="blog"} 2',
+	])
 })

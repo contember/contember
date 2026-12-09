@@ -59,7 +59,7 @@ resources, within what its role allows:
 |---|---|---|
 | `org:owner` | organization keys of any role, project group keys | delete project groups and projects, reset projects |
 | `org:admin` | organization keys `org:admin`, `org:developer`, `org:guest`, project group keys | delete project groups and projects, reset projects |
-| `org:developer` | `pg:developer` and `pg:guest` keys of any project group | — |
+| `org:developer` | `pg:guest` keys of any project group | — |
 | `pg:developer` | `pg:developer` and `pg:guest` keys of its own project group | delete projects of its own group (also without the flag) |
 | `org:billing`, `org:guest`, `pg:guest` | — | — |
 
@@ -69,7 +69,10 @@ A key never creates a key with more power than its own:
 - a key it creates is never a management key,
 - a key it creates expires no later than the creating key (a key with an expiry cannot create a
   key without one; the API answers `422 api_key_minting_refused`),
-- it may revoke only keys of roles it may grant.
+- it may create a `pg:developer` key only if it may delete projects of that group itself, because
+  a `pg:developer` key may (the API answers `422 api_key_minting_refused`),
+- it may revoke only keys of roles a person with its role may grant (an `org:developer` key may
+  revoke `pg:developer` keys).
 
 Revoking a key does **not** revoke the keys it created. Every key records who created it, a
 person or a key (`createdByEmail` or `createdByApiKey`), and who revoked it.

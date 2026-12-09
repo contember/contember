@@ -150,7 +150,7 @@ export class ProjectDispatcher implements Runnable {
 					try {
 						while (!aborted) {
 							this.metrics.heartbeat()
-							const { succeeded, retried, failedAfterAttempt, failedUnknownTarget, backoffMs } = await this.dispatcher.processBatch({
+							const { succeeded, failedAfterAttempt, failedUnknownTarget, failedAttempts, backoffMs } = await this.dispatcher.processBatch({
 								db,
 								contentSchemaResolver: this.contentSchemaResolver,
 								logger,
@@ -158,7 +158,7 @@ export class ProjectDispatcher implements Runnable {
 							})
 							const terminalFailed = failedAfterAttempt + failedUnknownTarget
 							this.metrics.succeeded(succeeded)
-							this.metrics.deliveryAttemptFailed(retried + failedAfterAttempt)
+							this.metrics.deliveryAttemptFailed(failedAttempts)
 							this.metrics.failed(terminalFailed)
 							succeedTotal += succeeded
 							failedTotal += terminalFailed

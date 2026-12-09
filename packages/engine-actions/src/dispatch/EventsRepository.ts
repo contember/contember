@@ -26,7 +26,7 @@ export class EventsRepository {
 			}
 			const target = actions.targets[primaryEvent.target]
 			if (!target) {
-				if (await this.markFailedOnUnknownTarget(db, primaryEvent.target, primaryEvent.id)) {
+				if (await this.markFailedOnUnknownTarget(db, primaryEvent.target)) {
 					unknownTargetFailed++
 					// Never retried: the schema has to name the target again before such an event can be delivered.
 					logger.error('Action event failed permanently, its target is not in the schema', {
@@ -264,23 +264,11 @@ export class EventsRepository {
 		return terminal ? 'failed' : 'retrying'
 	}
 
-	private async markFailedOnUnknownTarget(db: Client, targetName: string, primaryEventId: string): Promise<boolean> {
+	private async markFailedOnUnknownTarget(db: Client, targetName: string): Promise<boolean> {
 		const affectedRows = await UpdateBuilder.create()
 			.table('actions_event')
-			.where(it =>
-				it.or(it =>
-					it
-						.and(it =>
-							it
-								.in('state', ['processing'])
-								.compare('target', Operator.eq, targetName)
-						)
-						.and(it =>
-							it
-								.compare('id', Operator.eq, primaryEventId)
-						)
-				)
-			)
+			// The primary event is one of these, unless it was stopped since its claim.
+			.where(it => it.compare('state', Operator.eq, 'processing').compare('target', Operator.eq, targetName))
 			.values<EventRow>({
 				// intentionally not retrying
 				last_state_change: new Date(),

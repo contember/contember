@@ -84,12 +84,12 @@ databaseDescribe('an event stopped while its delivery runs', () => {
 		await connection.query(`DELETE FROM system.actions_event`)
 	})
 
-	const createEvents = async (count: number): Promise<void> => {
+	const createEvents = async (count: number, targetName = 'hook'): Promise<void> => {
 		for (let i = 0; i < count; i++) {
 			await connection.query(
 				`INSERT INTO system.actions_event (id, transaction_id, num_retries, stage_id, schema_id, target, trigger, payload, created_at)
-				VALUES (?, ?, 0, ?, 1, 'hook', 'watch', '{}', now() - make_interval(secs => ?))`,
-				[crypto.randomUUID(), crypto.randomUUID(), stageId, count - i],
+				VALUES (?, ?, 0, ?, 1, ?, 'watch', '{}', now() - make_interval(secs => ?))`,
+				[crypto.randomUUID(), crypto.randomUUID(), stageId, targetName, count - i],
 			)
 		}
 	}
@@ -181,6 +181,32 @@ databaseDescribe('an event stopped while its delivery runs', () => {
 
 		expect((await fetchEvent(stopped.id)).state).toBe('stopped')
 		expect((await fetchEvent(held.id)).state).toBe('created')
+	})
+
+	test('an event whose target left the schema is not failed over a stop made after its claim', async () => {
+		await createEvents(1, 'gone')
+		// Stands in for a stopEvent committed between the claim and the unknown-target failure, which fetchBatch runs back to back.
+		await connection.query(`
+			CREATE FUNCTION system.stop_claimed() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF NEW.state = 'processing' THEN
+					NEW.state := 'stopped';
+				END IF;
+				RETURN NEW;
+			END $$`)
+		await connection.query(
+			`CREATE TRIGGER stop_claimed BEFORE UPDATE ON system.actions_event FOR EACH ROW WHEN (NEW.target = 'gone') EXECUTE FUNCTION system.stop_claimed()`,
+		)
+		try {
+			const result = await repository.fetchBatch(actionsSchema, client, logger)
+
+			expect(result).toEqual({ ok: false, backoffMs: undefined, unknownTargetFailed: 0 })
+			const stored = await connection.query<StoredEvent>(`SELECT state, num_retries, log FROM system.actions_event`)
+			expect(stored.rows).toEqual([{ state: 'stopped', num_retries: 0, log: [] }])
+		} finally {
+			await connection.query(`DROP TRIGGER stop_claimed ON system.actions_event`)
+			await connection.query(`DROP FUNCTION system.stop_claimed()`)
+		}
 	})
 
 	/** Resolves once another session waits for a row lock on the event table. */

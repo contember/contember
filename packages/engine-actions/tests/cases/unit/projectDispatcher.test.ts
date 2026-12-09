@@ -13,8 +13,22 @@ import { testUuid } from '../../src/uuid.js'
 
 type ProcessBatchResult = Awaited<ReturnType<EventDispatcher['processBatch']>>
 
-const emptyQueue: ProcessBatchResult = { succeeded: 0, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, backoffMs: undefined }
-const processedBatch: ProcessBatchResult = { succeeded: 2, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, backoffMs: 0 }
+const emptyQueue: ProcessBatchResult = {
+	succeeded: 0,
+	retried: 0,
+	failedAfterAttempt: 0,
+	failedUnknownTarget: 0,
+	failedAttempts: 0,
+	backoffMs: undefined,
+}
+const processedBatch: ProcessBatchResult = {
+	succeeded: 2,
+	retried: 0,
+	failedAfterAttempt: 0,
+	failedUnknownTarget: 0,
+	failedAttempts: 0,
+	backoffMs: 0,
+}
 
 const createDatabaseContext = (): DatabaseContext => {
 	const eventManager = new EventManager()

@@ -193,6 +193,18 @@ test('dispatch: a handler failure marks the span while the batch is still persis
 	expect(span.attributes['contember.actions.retried']).toBe(2)
 })
 
+test('dispatch: a failed attempt of an event stopped meanwhile still counts as a failed attempt', async () => {
+	const { tracer } = createRecordingTracer()
+	// The repository found both events stopped, so it marked neither as retrying nor failed.
+	const repository = new StubEventsRepository(okBatch, { succeeded: 0, retried: 0, failed: 0 })
+	const resolver = new StubTargetHandlerResolver(async ({ events }) => events.map(row => ({ row, result: { ok: false, code: 500 } })))
+	const dispatcher = new EventDispatcher(repository, new StubVariablesManager(), resolver, tracer)
+
+	const result = await processBatch(dispatcher)
+
+	expect(result).toStrictEqual({ succeeded: 0, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, failedAttempts: 2, backoffMs: 0 })
+})
+
 test('dispatch: the webhook span nests under the dispatch span', async () => {
 	const { exporter, tracer, flush } = createRecordingTracer()
 	const okResponse: FetcherResponse = { ok: true, headers: new Headers(), responseText: '', status: 200, statusText: 'OK' }
@@ -229,7 +241,7 @@ test('dispatch: an undefined variable holds the whole target back with one warni
 	const result = await processBatch(dispatcher, loggerHandler)
 	await flush()
 
-	expect(result).toStrictEqual({ succeeded: 0, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, backoffMs: 0 })
+	expect(result).toStrictEqual({ succeeded: 0, retried: 0, failedAfterAttempt: 0, failedUnknownTarget: 0, failedAttempts: 0, backoffMs: 0 })
 	expect(repository.persisted).toStrictEqual([])
 	expect(repository.held).toStrictEqual([{ target: 'test_target', batch: events.map(it => it.id), variables: ['TOKEN'] }])
 	const reported = loggerHandler.messages.filter(it => it.level.name !== 'debug')

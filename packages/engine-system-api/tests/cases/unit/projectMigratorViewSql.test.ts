@@ -12,6 +12,7 @@ import {
 	removeUniqueConstraintModification,
 	SchemaDiffer,
 	SchemaMigrator,
+	updateAclSchemaModification,
 	VERSION_CORRECT_PRIMARY_COLUMN_NAME,
 } from '@contember/schema-migrations'
 import { emptySchema } from '@contember/schema-utils'
@@ -193,6 +194,50 @@ test('an executed multi-statement view migration does not block a later deploy',
 		migrationsToExecute: [multiStatementViewMigration, indexMigration],
 	})
 	expect(savedMigrations).toHaveLength(1)
+})
+
+namespace WithGhost {
+	export class Article {
+		title = c.stringColumn()
+	}
+
+	export class Ghost {
+		name = c.stringColumn()
+	}
+}
+
+test('migrations sent out of version order are validated in the order they run', async () => {
+	const base: SchemaMigrationInput = {
+		type: 'schema',
+		version: '2026-01-01-100000',
+		name: '2026-01-01-100000-base',
+		formatVersion,
+		modifications: differ.diffSchemas(emptySchema, createSchema(WithGhost)),
+	}
+	const removeGhost: SchemaMigrationInput = {
+		type: 'schema',
+		version: '2026-01-02-100000',
+		name: '2026-01-02-100000-remove-ghost',
+		formatVersion,
+		modifications: differ.diffSchemas(createSchema(WithGhost), createSchema(Base)),
+	}
+	const aclOnGhost: SchemaMigrationInput = {
+		type: 'schema',
+		version: '2026-01-03-100000',
+		name: '2026-01-03-100000-acl',
+		formatVersion,
+		modifications: [
+			updateAclSchemaModification.createModification({
+				schema: { roles: { admin: { variables: {}, stages: '*', entities: { Ghost: { predicates: {}, operations: { read: { id: true } } } } } } },
+			}),
+		],
+	}
+	// Sent newest first, each step is valid: the ACL names Ghost while it exists, and removing Ghost drops its ACL.
+	// Run by version, Ghost is removed first and the ACL then names an entity that does not exist.
+	const result = migrate({ executed: [base], migrationsToExecute: [base, aclOnGhost, removeGhost] })
+	await expect(result).rejects.toBeInstanceOf(InvalidSchemaError)
+	await expect(result).rejects.toThrow('2026-01-03-100000: Migration generates invalid schema')
+	await expect(result).rejects.toThrow('[ACL_UNDEFINED_ENTITY] Entity Ghost not found')
 })
 
 test('a multi-statement view migration about to be executed is rejected before anything runs', async () => {

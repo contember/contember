@@ -54,13 +54,18 @@ export class ProjectMigrator {
 		let schema = schemaWithMeta.schema
 		let id = schemaWithMeta.meta.id
 
-		const validated = await this.validateMigrations(db, schema, schemaWithMeta.meta.version ?? null, migrationsToExecute, { ignoreOrder, skipExecuted })
+		// Validated in the order they run: in any other order the checked schema is not the one saved.
+		const sorted = await this.validateMigrations(
+			db,
+			schema,
+			schemaWithMeta.meta.version ?? null,
+			[...migrationsToExecute].sort((a, b) => a.version.localeCompare(b.version)),
+			{ ignoreOrder, skipExecuted },
+		)
 
-		if (validated.length === 0 && !schemaState) {
+		if (sorted.length === 0 && !schemaState) {
 			return
 		}
-
-		const sorted = [...validated].sort((a, b) => a.version.localeCompare(b.version))
 
 		const metadataStore = this.migrationsDatabaseMetadataResolverStoreFactory.create(db)
 

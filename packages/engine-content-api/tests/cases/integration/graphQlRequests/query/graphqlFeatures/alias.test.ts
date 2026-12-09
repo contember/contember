@@ -158,6 +158,7 @@ test('aliases named like Object.prototype members', async () => {
 			errors: [{ message: 'GraphQlQueryAstFactory: cannot merge Function and FieldNode' }],
 			data: { getPost: null },
 		},
+		graphqlJsExecutes: [],
 	})
 	expect(Object.hasOwn(Object.prototype, 'title')).toBe(false)
 })

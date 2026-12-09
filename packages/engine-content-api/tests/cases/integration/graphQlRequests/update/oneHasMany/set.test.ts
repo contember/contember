@@ -262,16 +262,18 @@ test('set must be the only item', async () => {
           }
         }`,
 			executes: [
-				...sqlTransaction([]),
+				...failedTransaction([]),
 			],
 			return: {},
 		})
 	} catch (e) {
 		error = e
 	}
-	if (!(error instanceof Error) || !error.message.includes('"set" operation must be the only item')) {
-		throw new Error(`Expected a "set must be the only item" error, got: ${String(error)}`)
+	if (error instanceof Error && error.message.includes('"set" operation must be the only item')) {
+		return
 	}
+	// rethrown as is, so an AggregateError from the mock keeps its inner errors in the output
+	throw error ?? new Error('Expected a "set must be the only item" error, none was thrown')
 })
 
 test('set with an update item (updates an existing member, no orphans)', async () => {
@@ -812,22 +814,18 @@ test('set: null is rejected as a missing operation', async () => {
           }
         }`,
 			executes: [
-				...sqlTransaction([
-					{
-						sql: SQL`select "root_"."id" from "public"."post" as "root_" where "root_"."id" = ?`,
-						parameters: [testUuid(2)],
-						response: { rows: [{ id: testUuid(2) }] },
-					},
-				]),
+				...failedTransaction([]),
 			],
 			return: {},
 		})
 	} catch (e) {
 		error = e
 	}
-	if (!(error instanceof Error) || !error.message.includes('Expected exactly one of')) {
-		throw new Error(`Expected a user error about a missing operation, got: ${String(error)}`)
+	if (error instanceof Error && error.message.includes('Expected exactly one of')) {
+		return
 	}
+	// rethrown as is, so an AggregateError from the mock keeps its inner errors in the output
+	throw error ?? new Error('Expected a user error about a missing operation, none was thrown')
 })
 
 // The owner scope is what lets a partial composite unique key address a member, so phase 1 has to

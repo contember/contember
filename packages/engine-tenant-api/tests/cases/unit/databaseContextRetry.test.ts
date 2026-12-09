@@ -37,6 +37,7 @@ const begin: ExpectedQuery[] = [
 	{ sql: 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', response: { rowCount: 1 } },
 ]
 const commit: ExpectedQuery = { sql: 'COMMIT;', response: { rowCount: 1 } }
+const rollback: ExpectedQuery = { sql: 'ROLLBACK;', response: { rowCount: 1 } }
 
 const createDbContext = (queries: ExpectedQuery[]) => {
 	const connection = createConnectionMock(queries)
@@ -44,7 +45,7 @@ const createDbContext = (queries: ExpectedQuery[]) => {
 }
 
 test('transaction with retry repeats the whole transaction after a serialization failure', async () => {
-	const queries = [...begin, ...begin, commit]
+	const queries = [...begin, rollback, ...begin, commit]
 	const dbContext = createDbContext(queries)
 	const handler = new TestLoggerHandler()
 	let attempts = 0
@@ -68,7 +69,8 @@ test('transaction with retry repeats the whole transaction after a serialization
 })
 
 test('transaction without retry lets the serialization failure through', async () => {
-	const dbContext = createDbContext([...begin])
+	const queries = [...begin, rollback]
+	const dbContext = createDbContext(queries)
 	let attempts = 0
 
 	const run = dbContext.transaction(async () => {
@@ -78,4 +80,5 @@ test('transaction without retry lets the serialization failure through', async (
 
 	await expect(run).rejects.toBeInstanceOf(SerializationFailureError)
 	expect(attempts).toBe(1)
+	expect(queries).toHaveLength(0)
 })

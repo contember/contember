@@ -21,6 +21,7 @@ import { isForceHttpOkRequested, shouldForceHttpOk } from './forceHttpOk.js'
 import { INVALID_TRACE_ID, noopTracer, Span, SpanContext, Tracer, withSpanContext } from '@contember/telemetry'
 import { AcceptIncomingTraceMode, resolveIncomingSpanContext } from '../telemetry/incomingTrace.js'
 import { maskRequestBody, maskRequestUri } from './requestBodyMasking.js'
+import { defaultRequestTimeoutMs, headersTimeoutMs, RequestTimeout } from './requestTimeout.js'
 
 const websocketCloseTimeoutMs = 5_000
 
@@ -61,6 +62,7 @@ export class Application {
 	private forceHttpOkEnabled: boolean
 	private acceptIncomingTrace: AcceptIncomingTraceMode
 	private traceIdResponseHeader: boolean
+	private requestTimeout: RequestTimeout
 
 	constructor(
 		private readonly projectGroupResolver: ProjectGroupResolver,
@@ -69,6 +71,7 @@ export class Application {
 		private readonly version: string | undefined,
 		private readonly logger: Logger,
 		private readonly tracer: Tracer = noopTracer,
+		requestTimeoutMs: number = defaultRequestTimeoutMs,
 	) {
 		const suppressAccessLogRaw = serverConfig.http?.suppressAccessLog
 		this.suppressAccessLog = suppressAccessLogRaw === true ? true : suppressAccessLogRaw ? new RegExp(suppressAccessLogRaw) : false
@@ -76,6 +79,7 @@ export class Application {
 		this.forceHttpOkEnabled = serverConfig.http?.responseStatusHeader ?? true
 		this.acceptIncomingTrace = serverConfig.telemetry?.traces?.acceptIncoming ?? 'trusted-proxies'
 		this.traceIdResponseHeader = serverConfig.telemetry?.traces?.traceIdResponseHeader ?? false
+		this.requestTimeout = new RequestTimeout(requestTimeoutMs)
 	}
 
 	addMiddleware(middleware: KoaMiddleware<any>) {
@@ -141,7 +145,9 @@ export class Application {
 
 		const activeHttpRequests = new Set<Promise<void>>()
 		const handleHttpRequest = koa.callback()
-		const server = http.createServer((request, response) => {
+		// Node's request limit applies to the whole server; RequestTimeout applies it per request, so a controller can lift it.
+		const server = http.createServer({ requestTimeout: 0, headersTimeout: headersTimeoutMs }, (request, response) => {
+			this.requestTimeout.start(request, response)
 			if (closing) {
 				handleHttpRequest(request, response)
 				return
@@ -436,6 +442,7 @@ export class Application {
 					authResult,
 					params: matchedRequest.params,
 					projectGroup: groupContainer,
+					liftRequestTimeout: () => this.requestTimeout.lift(ctx.req),
 				}
 				return await matchedRequest.controller(httpContext)
 			})
@@ -771,6 +778,8 @@ export type HttpContext =
 	& BaseHttpRequestContext
 	& {
 		requestDebugMode: boolean
+		/** Lets the request take as long as it needs to send its body, for a controller that reads it while it works (an import). */
+		liftRequestTimeout(): void
 	}
 
 export type InternalHttpContext =

@@ -36,6 +36,9 @@ export class RequestTimeout {
 		const onFinish = () => {
 			if (request.complete) {
 				cleanup()
+			} else {
+				// answered early, it may then emit neither `end` nor `close` when its client goes away
+				socket.once('close', cleanup)
 			}
 		}
 		const cleanup = () => {
@@ -50,8 +53,6 @@ export class RequestTimeout {
 		request.once('end', cleanup)
 		request.once('close', cleanup)
 		response.once('finish', onFinish)
-		// a request answered early may emit neither `end` nor `close` when its client goes away
-		socket.once('close', cleanup)
 	}
 
 	/** Lets the request take as long as it needs to send its body. */
@@ -63,7 +64,8 @@ export class RequestTimeout {
 const expire = (request: IncomingMessage, response: ServerResponse): void => {
 	const socket = request.socket
 	// As Node does, a 408 only when the response being sent on the connection has not started; earlier responses on a
-	// kept-alive connection do not count. A response that is finished or still queued behind another gets none.
+	// kept-alive connection do not count. A response that is finished, queued behind another, or has headers set but not
+	// flushed gets none, so no 408 ever lands inside another response.
 	if (socket.writable && response.socket === socket && !response.headersSent) {
 		socket.write(timeoutResponse)
 	}

@@ -60,6 +60,11 @@ describe('removing a constraint or index the schema does not have', () => {
 			'Entity Book not found',
 		],
 		[
+			'unique constraint by fields on an unknown entity',
+			removeUniqueConstraintModification.createModification({ entityName: 'Book', fields: ['email'] }),
+			'Entity Book not found',
+		],
+		[
 			'index by name',
 			removeIndexModification.createModification({ entityName: 'Author', indexName: 'author_title' }),
 			'Index named "author_title" not found on entity Author',
@@ -68,6 +73,12 @@ describe('removing a constraint or index the schema does not have', () => {
 			'index on an unknown entity',
 			removeIndexModification.createModification({ entityName: 'Book', indexName: 'author_name' }),
 			'Entity Book not found',
+		],
+		[
+			'index with neither a name nor fields',
+			// stored migration JSON, which the typed factory would not produce
+			{ modification: removeIndexModification.id, entityName: 'Author' },
+			'removeIndex modification on entity Author requires either "indexName" or "fields"',
 		],
 	]
 

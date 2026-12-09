@@ -370,10 +370,11 @@ export class ProjectMigrator {
 		project: { slug: string; systemSchema: string },
 		metadataStore: SchemaDatabaseMetadataResolverStore,
 	): Promise<[Schema]> {
+		// Validation follows the input order and this the version order, so a modification may meet a schema it was not checked against.
 		const {
 			getSql,
 			schema: newSchema,
-		} = this.migrationDescriber.describeModification(schema, modification, { formatVersion })
+		} = rejectSchemaUpdateError(migrationVersion, () => this.migrationDescriber.describeModification(schema, modification, { formatVersion }))
 		for (const stage of stages) {
 			// Read at the modification that uses it, so renames and drops before it in the same call are visible.
 			const sql = await metadataStore.withMetadata(stage.schema, databaseMetadata =>

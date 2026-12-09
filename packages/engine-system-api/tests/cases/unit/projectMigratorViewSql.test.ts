@@ -4,6 +4,7 @@ import {
 	calculateMigrationChecksum,
 	createCheckConstraintModification,
 	createColumnModification,
+	createUniqueConstraintModification,
 	createViewModification,
 	MigrationDescriber,
 	ModificationHandlerFactory,
@@ -269,6 +270,31 @@ test('removing a unique constraint the schema does not have is rejected, naming 
 		modifications: differ.diffSchemas(emptySchema, createSchema(Base)),
 	}
 	const result = migrate({ executed: [baseMigration], migrationsToExecute: [baseMigration, removeUnknownUniqueMigration] })
+	await expect(result).rejects.toBeInstanceOf(InvalidSchemaError)
+	await expect(result).rejects.toThrow(
+		'2026-01-02-100000: Migration cannot be applied to the schema: \nUnique constraint named "unique_Article_title_0ab1" not found on entity Article',
+	)
+})
+
+test('a removal sent before the migration creating the constraint, but older, is rejected as INVALID_SCHEMA when it runs', async () => {
+	const baseMigration: SchemaMigrationInput = {
+		type: 'schema',
+		version: '2026-01-01-100000',
+		name: '2026-01-01-100000-base',
+		formatVersion,
+		modifications: differ.diffSchemas(emptySchema, createSchema(Base)),
+	}
+	const createUnique: SchemaMigrationInput = {
+		type: 'schema',
+		version: '2026-01-03-100000',
+		name: '2026-01-03-100000-create-unique',
+		formatVersion,
+		modifications: [
+			createUniqueConstraintModification.createModification({ entityName: 'Article', unique: { fields: ['title'], name: 'unique_Article_title_0ab1' } }),
+		],
+	}
+	// Validated in this order, the removal finds the constraint; executed by version, it runs first.
+	const result = migrate({ executed: [baseMigration], migrationsToExecute: [createUnique, removeUnknownUniqueMigration] })
 	await expect(result).rejects.toBeInstanceOf(InvalidSchemaError)
 	await expect(result).rejects.toThrow(
 		'2026-01-02-100000: Migration cannot be applied to the schema: \nUnique constraint named "unique_Article_title_0ab1" not found on entity Article',

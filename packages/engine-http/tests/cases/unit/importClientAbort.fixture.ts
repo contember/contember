@@ -1,11 +1,13 @@
 import { createServer, request } from 'node:http'
 import { gzipSync } from 'node:zlib'
-import { readImportCommands } from '../../../src/transfer/ImportApiMiddlewareFactory'
+import { readImportCommands, runImport } from '../../../src/transfer/ImportApiMiddlewareFactory'
 
 // Driven by importClientAbort.test.ts: uploads an import, whole or half of it and then drops the connection,
 // and prints how reading the commands ended — COMPLETED, REJECTED, or HANGING when it neither ends nor fails.
+// With `respond`, it prints the status the import endpoint answers instead, or THROWN for a server error.
 const isGzip = process.argv[2] === 'gzip'
 const dropsConnection = process.argv[3] === 'abort'
+const printsResponse = process.argv[4] === 'respond'
 const ndjson = Buffer.from(
 	Array.from({ length: 2000 }, (_, i) => JSON.stringify(['insertRow', [i, 'x'.repeat(100)]]) + '\n').join(''),
 )
@@ -16,7 +18,20 @@ const finish = (outcome: string) => {
 	process.exit(0)
 }
 
+const drain = async (commands: AsyncIterable<unknown>) => {
+	for await (const _ of commands) {
+	}
+}
+
 const server = createServer(async req => {
+	if (printsResponse) {
+		try {
+			finish(String((await runImport(req, isGzip, drain)).status))
+		} catch {
+			finish('THROWN')
+		}
+		return
+	}
 	try {
 		for await (const _ of readImportCommands(req, isGzip)) {
 		}

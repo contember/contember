@@ -70,9 +70,10 @@ A key never creates a key with more power than its own:
 - a key it creates expires no later than the creating key (a key with an expiry cannot create a
   key without one; the API answers `422 api_key_minting_refused`),
 - it may create a `pg:developer` key only if it may delete projects of that group itself, because
-  a `pg:developer` key may (the API answers `422 api_key_minting_refused`),
-- it may revoke only keys of roles a person with its role may grant (an `org:developer` key may
-  revoke `pg:developer` keys).
+  a `pg:developer` key may (the API answers `403`). The same rule applies to people creating keys
+  in the console,
+- it may revoke only project group keys its role manages (an `org:developer` key may revoke
+  `pg:developer` and `pg:guest` keys) and organization keys of roles it may grant.
 
 Revoking a key does **not** revoke the keys it created. Every key records who created it, a
 person or a key (`createdByEmail` or `createdByApiKey`), and who revoked it.

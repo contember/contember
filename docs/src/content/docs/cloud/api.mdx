@@ -3,8 +3,8 @@ title: Cloud API
 ---
 
 Contember Cloud exposes a public REST API for managing your organizations, project groups,
-projects and credentials programmatically — everything you can do in the Cloud console, you can
-script.
+projects and credentials programmatically. Typical uses are CI pipelines that create preview
+environments and tear them down again, and scripts that rotate API keys.
 
 The API lives under `/api/v2` on the Cloud host (`https://selfcare.eu.contember.cloud`).
 
@@ -19,47 +19,75 @@ Use the OpenAPI document to generate a typed client in your language of choice.
 
 ## Authentication
 
-Every request is authenticated with a bearer token:
+Every request is authenticated with an API key (`ctk_…`) as a bearer token:
 
 ```
-Authorization: Bearer <token>
+Authorization: Bearer ctk_…
 ```
 
-Two kinds of token are accepted:
+No other credential is accepted. A missing, unknown, revoked or expired key gets `401`.
 
-- **Organization API key** (`ctk_…`) — a long-lived, organization-scoped credential carrying a
-  single [organization role](/cloud/permissions). This is what you use for automation.
-- **OAuth2 access token** — a user access token from the Cloud's OAuth/OIDC provider.
+An API key is scoped in one of two ways:
+
+- **Organization key:** carries one [organization role](/cloud/permissions) (`org:owner`,
+  `org:admin`, `org:billing`, `org:developer`, `org:guest`) over the whole organization.
+- **Project group key:** carries one project group role (`pg:developer`, `pg:guest`) over a
+  single project group. It cannot see or change anything else in the organization.
+
+A key can do what its role allows, with one more limit: managing API keys, deleting project
+groups and projects, and resetting projects need a [management key](#management-keys). The one
+exception is that a `pg:developer` project group key may delete projects of its own group.
 
 ### Creating an API key
 
-API keys are created from the Cloud console under **Organization → API keys**, or via the API.
+Create your first key in the Cloud console, under **Organization → API keys**, or on a project
+group's **API keys** page for a project group key. You choose the name, the role, an optional
+expiry, and whether it is a management key.
 
-:::note
-Creating, listing and revoking API keys requires **user** authentication (an OAuth access token or
-the console) — an API key cannot mint or manage other API keys. Bootstrap your first key in the
-console, then use it for everything else.
+The `secret` is shown **only once**, at creation time. Store it securely. Only its `prefix` is
+kept afterwards.
 
-A key may only be granted a role you are allowed to grant: owners can grant any role, admins
-cannot grant a role higher than their own.
-:::
+## Management keys
+
+A management key is an API key that a person marked as **Management key** in the console. Only
+the console sets this flag; no API call can create a management key.
+
+A management key may additionally call the endpoints that manage API keys and delete or reset
+resources, within what its role allows:
+
+| Role | API keys | Delete and reset |
+|---|---|---|
+| `org:owner` | organization keys of any role, project group keys | delete project groups and projects, reset projects |
+| `org:admin` | organization keys `org:admin`, `org:developer`, `org:guest`, project group keys | delete project groups and projects, reset projects |
+| `org:developer` | `pg:developer` and `pg:guest` keys of any project group | — |
+| `pg:developer` | `pg:developer` and `pg:guest` keys of its own project group | delete projects of its own group (also without the flag) |
+| `org:billing`, `org:guest`, `pg:guest` | — | — |
+
+A key never creates a key with more power than its own:
+
+- it may grant only the roles listed above for its role,
+- a key it creates is never a management key,
+- a key it creates expires no later than the creating key (a key with an expiry cannot create a
+  key without one; the API answers `422 api_key_minting_refused`),
+- it may revoke only keys of roles it may grant.
+
+Revoking a key does **not** revoke the keys it created. Every key records who created it, a
+person or a key (`createdByEmail` or `createdByApiKey`), and who revoked it.
 
 ```bash
-curl -X POST https://selfcare.eu.contember.cloud/api/v2/organizations/my-org/api-keys \
-  -H "Authorization: Bearer <oauth-access-token>" \
+# A management key creates a short-lived key for one CI job in its project group
+curl -X POST https://selfcare.eu.contember.cloud/api/v2/organizations/my-org/project-groups/my-pg/api-keys \
+  -H "Authorization: Bearer $MANAGEMENT_KEY" \
   -H "Content-Type: application/json" \
-  -d '{ "name": "ci", "role": "org:developer" }'
+  -d '{ "name": "ci-job-123", "projectGroupRole": "pg:developer", "expiresAt": "2026-12-31T00:00:00Z" }'
 ```
 
 ```json
 {
-  "apiKey": { "id": "…", "name": "ci", "role": "org:developer", "prefix": "ctk_xxxxxx", "…": "…" },
+  "apiKey": { "id": "…", "name": "ci-job-123", "role": "pg:developer", "management": false, "prefix": "ctk_xxxxxx", "createdByApiKey": "…", "…": "…" },
   "secret": "ctk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 }
 ```
-
-The `secret` is returned **only once**, at creation time — store it securely. Only its `prefix`
-is retained afterwards.
 
 ## Resource hierarchy
 
@@ -68,38 +96,74 @@ or its **slug** (slugs are unique within their parent):
 
 ```
 /api/v2/organizations/{org}
+                      /api-keys
                       /project-groups/{projectGroup}
+                                     /api-keys
                                      /projects/{project}
                                               /engine-api-keys
 ```
+
+A resource the key cannot see answers `404`, the same as one that does not exist, so a key cannot
+probe what else exists in the Cloud. A resource the key can see but not change answers `403`.
 
 Errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`
 with a truthful HTTP status and a stable, machine-readable `code`.
 
 ## Endpoints
 
-| Method & path | Body | Result |
-|---|---|---|
-| `POST /organizations/{org}/api-keys` | `{ name, role, expiresAt? }` | `201` — key + one-time `secret` |
-| `GET /organizations/{org}/api-keys` | — | `200` — active keys |
-| `DELETE /organizations/{org}/api-keys/{apiKey}` | — | `204` |
-| `POST /organizations/{org}/project-groups` | `{ projectGroupSlug, region?, tariff?, engineVersion?, adminVersion?, adminEmail?, databaseCluster? }` | `201` — project group |
-| `POST /organizations/{org}/project-groups/{projectGroup}/projects` | `{ projectSlug, projectName?, projectStudioId? }` | `201` — project |
-| `POST /…/projects/{project}/engine-api-keys` | `{ type }` | `201` — engine API key |
+Paths below are relative to `/api/v2/organizations`.
 
-`role` is one of `org:owner`, `org:billing`, `org:admin`, `org:developer`, `org:guest`.
+| Method & path | Body | Result | Needs |
+|---|---|---|---|
+| `GET /` | — | `200`: organizations the key can access | — |
+| `GET /{org}` | — | `200`: organization | — |
+| `GET /{org}/api-keys` | — | `200`: active organization keys | management key |
+| `POST /{org}/api-keys` | `{ name, role, expiresAt? }` | `201`: key + one-time `secret` | management key |
+| `DELETE /{org}/api-keys/{apiKey}` | — | `204` | management key |
+| `GET /{org}/project-groups` | — | `200`: project groups | — |
+| `POST /{org}/project-groups` | `{ projectGroupSlug, region?, tariff?, engineVersion?, adminVersion?, adminEmail?, databaseCluster? }` | `201`: project group | — |
+| `GET /{org}/project-groups/{projectGroup}` | — | `200`: project group | — |
+| `PATCH /{org}/project-groups/{projectGroup}` | `{ tariff?, engineVersion?, actionsEnabled? }` | `200`: project group | — |
+| `POST /{org}/project-groups/{projectGroup}/start` | — | `200` | — |
+| `POST /{org}/project-groups/{projectGroup}/stop` | — | `200` | — |
+| `GET /{org}/project-groups/{projectGroup}/logs` | — | `200`: logs | — |
+| `DELETE /{org}/project-groups/{projectGroup}` | — | `200`: stopped now, deleted after 48 hours | management key |
+| `POST /{org}/project-groups/{projectGroup}/cancel-deletion` | — | `200` | — |
+| `GET /{org}/project-groups/{projectGroup}/api-keys` | — | `200`: active project group keys | management key |
+| `POST /{org}/project-groups/{projectGroup}/api-keys` | `{ name, projectGroupRole, expiresAt? }` | `201`: key + one-time `secret` | management key |
+| `DELETE /{org}/project-groups/{projectGroup}/api-keys/{apiKey}` | — | `204` | management key |
+| `POST /{org}/project-groups/{projectGroup}/projects` | `{ projectSlug, projectName?, projectStudioId? }` | `201`: project | — |
+| `GET /{org}/project-groups/{projectGroup}/projects/{project}` | — | `200`: project | — |
+| `DELETE /{org}/project-groups/{projectGroup}/projects/{project}` | — | `200`: deleted after 48 hours | management key, or a `pg:developer` key of the group |
+| `POST /{org}/project-groups/{projectGroup}/projects/{project}/cancel-deletion` | — | `200` | — |
+| `POST /{org}/project-groups/{projectGroup}/projects/{project}/reset` | — | `200` | management key; development project groups only |
+| `POST /{org}/project-groups/{projectGroup}/projects/{project}/engine-api-keys` | `{ type }` | `201`: engine API key | — |
 
-`type` (engine API key) is one of `deployer`, `project_admin`, `login` — these map to
+Every endpoint also needs a role that allows the action (see [Cloud memberships](/cloud/permissions)
+and the table under [Management keys](#management-keys)).
+
+`type` (engine API key) is one of `deployer`, `project_admin`, `login`. These map to
 [Contember Engine roles](/reference/engine/tenant/api-keys), not Cloud roles.
 
 :::note
-When creating a project group with an API key (no acting user), `adminEmail` is **required** —
-there is no user email to fall back to.
+When creating a project group with an API key, `adminEmail` is **required**: there is no user
+email to fall back to.
 :::
+
+### Deleting and resetting
+
+- **Deleting a project** schedules it: the project keeps running for **48 hours**, and until then
+  the `cancel-deletion` endpoint restores it.
+- **Deleting a project group** stops it at once and deletes it after **48 hours**. Until then
+  `cancel-deletion` restores it as a stopped group.
+- In both cases the key that requested the deletion is recorded.
+- **Resetting a project** replaces its system and content schemas with empty ones; the next deploy
+  runs all migrations again. It is allowed only in project groups marked as development groups.
+  The old schemas are kept for 48 hours.
 
 ## End-to-end example
 
-Provision a project group, a project, and a deploy token for the Engine — all with one API key:
+Provision a project group, a project, and a deploy token for the Engine, all with one API key:
 
 ```bash
 ORG=my-org
@@ -119,4 +183,12 @@ curl -X POST https://selfcare.eu.contember.cloud/api/v2/organizations/$ORG/proje
 curl -X POST https://selfcare.eu.contember.cloud/api/v2/organizations/$ORG/project-groups/my-pg/projects/blog/engine-api-keys \
   -H "Authorization: $KEY" -H "Content-Type: application/json" \
   -d '{ "type": "deployer" }'
+```
+
+A preview environment created by CI with a `pg:developer` key of the group can be removed with
+the same key:
+
+```bash
+curl -X DELETE https://selfcare.eu.contember.cloud/api/v2/organizations/$ORG/project-groups/my-pg/projects/preview-42 \
+  -H "Authorization: $KEY"
 ```

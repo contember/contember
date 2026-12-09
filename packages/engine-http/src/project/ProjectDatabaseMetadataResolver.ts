@@ -18,14 +18,15 @@ export class ProjectDatabaseMetadataResolver {
 			this.cache.set(schema, schemaCache)
 		}
 		const cached = schemaCache.get(stageSchema)
-		if (cached) {
-			try {
-				return await cached
-			} catch {
-				// The read ran on the request that started it; that request failing (e.g. its client went away) is not this one's failure.
-			}
+		if (!cached) {
+			return await this.read(db, schemaCache, stageSchema)
 		}
-		return await this.read(db, schemaCache, stageSchema)
+		try {
+			return await cached
+		} catch {
+			// The read ran on the request that started it, whose failure need not be this one's: the waiting requests share one more read.
+			return await (schemaCache.get(stageSchema) ?? this.read(db, schemaCache, stageSchema))
+		}
 	}
 
 	private read(db: DatabaseContext, schemaCache: Map<string, Promise<DatabaseMetadata>>, stageSchema: string): Promise<DatabaseMetadata> {

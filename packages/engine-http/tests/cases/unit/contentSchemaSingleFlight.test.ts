@@ -42,15 +42,20 @@ const defer = <T>(): Deferred<T> => {
 	return { promise, resolve, reject }
 }
 
-/** A stored schema the test changes, and full loads the test answers one by one. */
+/** A stored schema the test changes, per database when a replica lags, and full loads the test answers one by one. */
 const createStore = (initial: SchemaWithMeta) => {
 	let stored = initial
-	const loads: Deferred<SchemaWithMeta>[] = []
+	const storedOn = new Map<DatabaseContext, SchemaWithMeta>()
+	const storedFor = (db: DatabaseContext) => storedOn.get(db) ?? stored
+	const loads: (Deferred<SchemaWithMeta> & { db: DatabaseContext })[] = []
 	const provider = createMock<SchemaProvider>({
 		buildSchemaFromMigrations: () => Promise.reject(new Error('not used')),
-		fetchMeta: async () => (stored.meta.version === undefined ? null : stored.meta),
-		fetch: () => {
-			const load = defer<SchemaWithMeta>()
+		fetchMeta: async ({ db }) => {
+			const schema = storedFor(db)
+			return schema.meta.version === undefined ? null : schema.meta
+		},
+		fetch: ({ db }) => {
+			const load = { ...defer<SchemaWithMeta>(), db }
 			loads.push(load)
 			return load.promise
 		},
@@ -58,13 +63,19 @@ const createStore = (initial: SchemaWithMeta) => {
 	return {
 		provider,
 		loads,
-		store: (schema: SchemaWithMeta) => {
-			stored = schema
+		/** Stores a schema; with `db`, only that database sees it. */
+		store: (schema: SchemaWithMeta, db?: DatabaseContext) => {
+			if (db) {
+				storedOn.set(db, schema)
+			} else {
+				stored = schema
+				storedOn.clear()
+			}
 		},
-		/** Answers every pending load with what is stored now. */
+		/** Answers every pending load with what its database holds now. */
 		answerLoads: () => {
 			for (const load of loads.splice(0)) {
-				load.resolve(stored)
+				load.resolve(storedFor(load.db))
 			}
 		},
 	}
@@ -133,6 +144,80 @@ describe('content schema after a migration', () => {
 		expect((await waiting).meta).toEqual(v1.meta)
 	})
 
+	test('the requests waiting for a load that failed share a single new load', async () => {
+		const { provider, loads, answerLoads } = createStore(v1)
+		const resolver = new ContentSchemaResolver(provider)
+		const db = createDatabaseContext()
+		const starting = resolver.getSchema({ db })
+		const waiting = Array.from({ length: 10 }, () => resolver.getSchema({ db }))
+		await settle()
+		loads.splice(0)[0].reject(new Error('canceling statement due to statement timeout'))
+		await expect(starting).rejects.toThrow('statement timeout')
+		await settle()
+
+		expect(loads).toHaveLength(1)
+		answerLoads()
+		expect((await Promise.all(waiting)).every(it => it.meta.version === v1.meta.version)).toBe(true)
+	})
+
+	test('requests that find different versions (a lagging replica) share one load per version', async () => {
+		const { provider, loads, store, answerLoads } = createStore(v2)
+		const resolver = new ContentSchemaResolver(provider)
+		const primary = createDatabaseContext()
+		const replica = createDatabaseContext()
+		store(v1, replica)
+
+		const requests = Array.from({ length: 20 }, (_, i) => resolver.getSchema({ db: i % 2 === 0 ? primary : replica }))
+		await settle()
+		expect(loads).toHaveLength(2)
+		answerLoads()
+
+		const versions = (await Promise.all(requests)).map(it => it.meta.version)
+		expect(versions).toEqual(Array.from({ length: 20 }, (_, i) => i % 2 === 0 ? v2.meta.version : v1.meta.version))
+	})
+
+	test('a request does not get a version its database does not have yet', async () => {
+		const { provider, loads, store, answerLoads } = createStore(v1)
+		const resolver = new ContentSchemaResolver(provider)
+		const primary = createDatabaseContext()
+		const replica = createDatabaseContext()
+		const starting = resolver.getSchema({ db: primary })
+		const onReplica = resolver.getSchema({ db: replica })
+		const onPrimary = resolver.getSchema({ db: primary })
+		await settle()
+		// a migration commits on the primary while the load runs; the replica has not replayed it yet
+		store(v2)
+		store(v1, replica)
+		answerLoads()
+		expect((await starting).meta).toEqual(v2.meta)
+		await settle()
+
+		expect(loads).toHaveLength(1)
+		expect(loads[0].db).toBe(replica)
+		answerLoads()
+		expect((await onReplica).meta).toEqual(v1.meta)
+		expect((await onPrimary).meta).toEqual(v2.meta)
+	})
+
+	test('a load that started earlier and finishes later does not replace the newer cached schema', async () => {
+		const { provider, loads, store, answerLoads } = createStore(v1)
+		const resolver = new ContentSchemaResolver(provider)
+		const db = createDatabaseContext()
+		const older = resolver.getSchema({ db })
+		await settle()
+		const [olderLoad] = loads.splice(0)
+		store(v2)
+		const newer = resolver.getSchema({ db })
+		await settle()
+		answerLoads()
+		await newer
+		olderLoad.resolve(v1)
+		await older
+
+		expect((await resolver.getSchema({ db })).meta).toEqual(v2.meta)
+		expect(loads).toHaveLength(0)
+	})
+
 	test('an unchanged schema is not loaded again', async () => {
 		const { provider, loads, answerLoads } = createStore(v1)
 		const resolver = new ContentSchemaResolver(provider)
@@ -184,5 +269,19 @@ describe('database metadata of a new schema', () => {
 		expect(reads).toHaveLength(1)
 		reads[0].resolve(metadata)
 		expect(await waiting).toBe(metadata)
+	})
+
+	test('the requests waiting for a read that failed share a single new read', async () => {
+		const { resolver, reads } = createMetadataResolver()
+		const db = createDatabaseContext()
+		const starting = resolver.resolveDatabaseMetadata(db, v2.schema, 'stage_live')
+		const waiting = Array.from({ length: 10 }, () => resolver.resolveDatabaseMetadata(db, v2.schema, 'stage_live'))
+		reads.splice(0)[0].reject(new Error('canceling statement due to statement timeout'))
+
+		await expect(starting).rejects.toThrow('statement timeout')
+		await settle()
+		expect(reads).toHaveLength(1)
+		reads[0].resolve(metadata)
+		expect((await Promise.all(waiting)).every(it => it === metadata)).toBe(true)
 	})
 })

@@ -6,19 +6,21 @@ import { createMemoizer } from '../utils/memoizeObject.js'
 
 const memoizedSchema = createMemoizer(calculateSchemaChecksum)
 
-type SchemaLoad = { key: string; promise: Promise<SchemaWithMeta> }
-
 export class ContentSchemaResolver {
 	private baseSchemaCache: SchemaWithMeta | null = null
-	/** The schema being loaded, shared by every request that finds the same stored version, so a change is loaded once. */
-	private loading: SchemaLoad | null = null
+	/** Loads in progress by the stored version they started for, shared by every request that finds that version, so a change is loaded once. */
+	private loads = new Map<string, Promise<SchemaWithMeta>>()
+	/** Loads are numbered as they start; one started before the cached schema was loaded (or the cache cleared) does not replace it. */
+	private startedLoads = 0
+	private cachedLoad = 0
 
 	constructor(private readonly schemaProvider: SchemaProvider) {
 	}
 
 	public clearCache() {
 		this.baseSchemaCache = null
-		this.loading = null
+		this.loads.clear()
+		this.cachedLoad = this.startedLoads
 	}
 
 	public async getSchema({ db, stage, normalize }: {
@@ -26,14 +28,15 @@ export class ContentSchemaResolver {
 		normalize?: boolean
 		stage?: string
 	}): Promise<SchemaWithMeta> {
-		const base = await this.getBaseSchema(db)
+		const base = await this.getBaseSchema(db, false)
 		return {
 			schema: getSchema(base.schema, { stage, normalize }),
 			meta: base.meta,
 		}
 	}
 
-	private async getBaseSchema(db: DatabaseContext): Promise<SchemaWithMeta> {
+	/** `retried`: this request already waited for a shared load that failed or returned another version; it does not retry again. */
+	private async getBaseSchema(db: DatabaseContext, retried: boolean): Promise<SchemaWithMeta> {
 		// Read per request, so a request never gets a schema older than the one stored when it arrived.
 		const stored = await this.schemaProvider.fetchMeta({ db })
 		const cached = this.baseSchemaCache
@@ -44,34 +47,47 @@ export class ContentSchemaResolver {
 			return cached
 		}
 		const key = `${stored.checksum}\xff${stored.version}`
-		const loading = this.loading
-		if (loading && loading.key === key) {
-			try {
-				return await loading.promise
-			} catch {
-				// The load ran on the request that started it; that request failing (e.g. its client went away) is not this one's failure.
-			}
+		const pending = this.loads.get(key)
+		if (!pending) {
+			// The request that starts the load takes what its own database holds, even if it changed since the read above.
+			return await this.startLoad(key, db)
 		}
-		return await this.startLoading(key, db)
+		let loaded: SchemaWithMeta
+		try {
+			loaded = await pending
+		} catch (error) {
+			if (retried) {
+				throw error
+			}
+			// The load ran on the request that started it, whose failure need not be this one's: the waiting requests share one more load.
+			return await this.getBaseSchema(db, true)
+		}
+		if (isSameVersion(loaded.meta, stored)) {
+			return loaded
+		}
+		// The stored version changed during the load, and this request's database (a lagging replica) may not have it yet.
+		return retried ? await this.load(db, ++this.startedLoads) : await this.getBaseSchema(db, true)
 	}
 
-	private startLoading(key: string, db: DatabaseContext): Promise<SchemaWithMeta> {
-		const promise = this.load(db)
-		const load = { key, promise }
-		this.loading = load
+	private startLoad(key: string, db: DatabaseContext): Promise<SchemaWithMeta> {
+		const promise = this.load(db, ++this.startedLoads)
+		this.loads.set(key, promise)
 		const clear = () => {
-			if (this.loading === load) {
-				this.loading = null
+			if (this.loads.get(key) === promise) {
+				this.loads.delete(key)
 			}
 		}
 		promise.then(clear, clear)
 		return promise
 	}
 
-	private async load(db: DatabaseContext): Promise<SchemaWithMeta> {
+	private async load(db: DatabaseContext, loadNumber: number): Promise<SchemaWithMeta> {
 		const { schema, meta } = await this.schemaProvider.fetch({ db, currentSchema: this.baseSchemaCache })
 		const loaded = { schema: memoizedSchema(schema), meta }
-		this.baseSchemaCache = loaded
+		if (loadNumber > this.cachedLoad) {
+			this.baseSchemaCache = loaded
+			this.cachedLoad = loadNumber
+		}
 		return loaded
 	}
 }

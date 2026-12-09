@@ -5,6 +5,7 @@ import { createModificationType, Differ, ModificationHandler, ModificationHandle
 import { deepEqual } from '@contember/utilities'
 import { getUniqueConstraintColumns } from './utils.js'
 import { wrapIdentifier } from '../../utils/dbHelpers.js'
+import { SchemaUpdateError } from '../exceptions.js'
 
 export class RemoveUniqueConstraintModificationHandler implements ModificationHandler<RemoveUniqueConstraintModificationData> {
 	constructor(private readonly data: RemoveUniqueConstraintModificationData, private readonly schema: Schema) {
@@ -73,13 +74,23 @@ export class RemoveUniqueConstraintModificationHandler implements ModificationHa
 		if ('unique' in this.data) {
 			return this.data.unique
 		}
-		const entity = this.schema.model.entities[this.data.entityName]
-		const unique = 'constraintName' in this.data
-			? entity.unique.find(it => 'name' in it && it.name === this.data.constraintName)
-			: entity.unique.find(it => deepEqual(it.fields, this.data.fields))
-
+		const { entityName } = this.data
+		const entity = this.schema.model.entities[entityName]
+		if (!entity) {
+			throw new SchemaUpdateError(`Entity ${entityName} not found`)
+		}
+		if ('constraintName' in this.data && this.data.constraintName !== undefined) {
+			const { constraintName } = this.data
+			const unique = entity.unique.find(it => 'name' in it && it.name === constraintName)
+			if (!unique) {
+				throw new SchemaUpdateError(`Unique constraint named "${constraintName}" not found on entity ${entityName}`)
+			}
+			return unique
+		}
+		const { fields } = this.data
+		const unique = entity.unique.find(it => deepEqual(it.fields, fields))
 		if (!unique) {
-			throw new Error()
+			throw new SchemaUpdateError(`Unique constraint on fields (${fields.join(', ')}) not found on entity ${entityName}`)
 		}
 		return unique
 	}

@@ -1,4 +1,4 @@
-import { Client, Literal, LockModifier, LockType, Operator, SelectBuilder, UpdateBuilder } from '@contember/database'
+import { Client, ConditionBuilder, Literal, LockModifier, LockType, Operator, SelectBuilder, UpdateBuilder } from '@contember/database'
 import { EventRow, HandledEvent } from './types.js'
 import { Actions } from '@contember/schema'
 import { eventsToProcessSpecification, eventsToProcessStateSpecification } from '../model/EventsToProcessSpecification.js'
@@ -59,7 +59,7 @@ export class EventsRepository {
 	private async fetchInternal(db: Client, limit: number, targetName?: string): Promise<EventRow[]> {
 		const visibleAt = new Date()
 		visibleAt.setTime(visibleAt.getTime() + ACK_TIMEOUT_MS)
-		return await UpdateBuilder.create()
+		const claimed = await UpdateBuilder.create()
 			.table('actions_event')
 			.with('events', qb =>
 				qb
@@ -75,8 +75,10 @@ export class EventsRepository {
 				visible_at: visibleAt,
 			})
 			.from(it => it.from('events').where(it => it.columnsEq(['events', 'id'], ['actions_event', 'id'])))
-			.returning<EventRow>(new Literal('*'))
+			// The row before the claim (the payload's lastStateChange), with the claim's visible_at as its token, see markSucceed.
+			.returning<EventRow>(new Literal('"events".*'))
 			.execute(db)
+		return claimed.map(row => ({ ...row, visible_at: visibleAt }))
 	}
 
 	public async persistProcessed(db: Client, events: HandledEvent[], logger: Logger): Promise<PersistProcessedResult> {
@@ -215,7 +217,8 @@ export class EventsRepository {
 
 	/**
 	 * An outcome is written only over the claim it ends: an event stopped (or retried by hand) while its delivery
-	 * ran keeps that state. Returns how many events were marked.
+	 * ran keeps that state, and one claimed again meanwhile carries a new `visible_at`, which is the claim token.
+	 * Returns how many events were marked.
 	 */
 	private async markSucceed(db: Client, rows: EventRow[]): Promise<number> {
 		const now = new Date()
@@ -228,6 +231,7 @@ export class EventsRepository {
 				last_state_change: now,
 			})
 			.where(it => it.in('id', rows.map(it => it.id)))
+			.where(it => it.or(claims => rows.reduce((acc, row) => acc.and(claim => claimedBy(claim, row)), claims)))
 			.where({ state: 'processing' })
 			.execute(db)
 	}
@@ -256,7 +260,8 @@ export class EventsRepository {
 						visible_at: nextAttempt,
 					}),
 			})
-			.where({ id: event.row.id, state: 'processing' })
+			.where(it => claimedBy(it, event.row))
+			.where({ state: 'processing' })
 			.execute(db)
 		if (affectedRows === 0) {
 			return null
@@ -281,6 +286,10 @@ export class EventsRepository {
 		return affectedRows > 0
 	}
 }
+
+/** The row as the claim that returned it left it; a later claim moves `visible_at` (set per claim by fetchInternal, ms precision). */
+const claimedBy = (condition: ConditionBuilder, row: EventRow): ConditionBuilder =>
+	condition.compare('id', Operator.eq, row.id).compare('visible_at', Operator.eq, row.visible_at)
 
 export type FetchBatchResult =
 	| { ok: true; events: EventRow[]; target: Actions.AnyTarget; unknownTargetFailed: number }

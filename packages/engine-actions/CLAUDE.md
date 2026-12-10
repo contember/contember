@@ -27,9 +27,10 @@ States: `created` → `processing` → `succeed` | `retrying` → `failed` | `st
   written only to rows still in `processing`, so a `stopEvent` during the delivery wins. `persistProcessed` runs at read
   committed on purpose: under repeatable read, a stop committing mid-write fails the batch with a serialization error.
   Covered against PostgreSQL by `tests/cases/integration` (run by the CI `test-db` job).
-- Not guarded: an event claimed again while an earlier attempt still runs (its ACK timeout expired, or a `retryEvent`
-  requeued it and another worker claimed it) is `processing` again, so the earlier attempt's outcome still lands on it.
-  Telling the two claims apart needs a claim token.
+- An event claimed again while an earlier attempt still runs (its ACK timeout expired, or a `retryEvent` requeued it and
+  another worker claimed it) is `processing` again; each claim sets a new `visible_at`, and `markSucceed`/`markFailed`
+  match the claimed row's `visible_at`, so the earlier attempt's outcome is dropped. The undefined-variable hold still
+  requeues by id only.
 - Exponential backoff: 5s initial, 2x multiplier, max 10 attempts
 - Pessimistic locking with `FOR NO KEY UPDATE SKIP LOCKED` for concurrent dispatch
 - An undefined variable (`UndefinedVariableError` from `WebhookTargetHandler`) is no delivery attempt: the dispatcher

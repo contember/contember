@@ -53,7 +53,8 @@ test('an exhausted memory budget fails every field of a mutation transaction', a
 			data: {
 				transaction: {
 					...exhausted,
-					errorMessage: 'Request memory budget exceeded',
+					// The second result node exceeds the budget.
+					errorMessage: 'Execution has failed:\nsecond: ResourceExhausted (Request memory budget exceeded)',
 					first: { ...exhausted, node: null },
 					second: { ...exhausted, node: null },
 				},

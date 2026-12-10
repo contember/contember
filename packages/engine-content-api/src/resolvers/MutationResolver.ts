@@ -74,7 +74,10 @@ export class MutationResolver {
 					: undefined,
 			}))
 
+		// The mutation field whose validation or execution runs; a failure thrown out of the transaction names it.
+		let currentField: string | undefined
 		return this.transaction(async mapper => {
+			currentField = undefined
 			if (options?.deferForeignKeyConstraints) {
 				logger.debug('MutationResolver: deferring foreign constraints')
 				await mapper.constraintHelper.setConstraintsDeferred('foreignKey')
@@ -93,6 +96,7 @@ export class MutationResolver {
 					throw new ImplementationException()
 				}
 				const meta = readOperationMeta(field.extensions)
+				currentField = field.alias
 
 				const result: Result.ValidationResult | null = await (() => {
 					switch (meta.operation) {
@@ -124,6 +128,7 @@ export class MutationResolver {
 					validationResult[field.alias] = { ok: false, errors: [], validation: { valid: true, errors: [] }, node: null }
 				}
 			}
+			currentField = undefined
 			if (validationErrors.length) {
 				return {
 					__typename: 'MutationTransaction',
@@ -152,6 +157,7 @@ export class MutationResolver {
 				}
 
 				const meta = readOperationMeta(field.extensions)
+				currentField = field.alias
 				logger.debug('MutationResolver: Resolving a field', { field: field.alias })
 				const result: {
 					ok: boolean
@@ -199,6 +205,7 @@ export class MutationResolver {
 					}
 				}
 				trxResult[field.alias] = result
+				currentField = undefined
 			}
 
 			return {
@@ -208,12 +215,17 @@ export class MutationResolver {
 				validation: { valid: true, errors: [] },
 				...trxResult,
 			}
-		}, failure => ({
-			__typename: 'MutationTransaction',
-			...failure,
-			// Every mutation field of the transaction is non-null; each one reports the failure of the whole.
-			...Object.fromEntries(mutationFields.map(field => [field.alias, { ...failure, node: null }])),
-		}))
+		}, failure => {
+			const errors = currentField === undefined ? failure.errors : prefixErrors(failure.errors, currentField)
+			return {
+				__typename: 'MutationTransaction',
+				...failure,
+				errors,
+				errorMessage: currentField === undefined ? failure.errorMessage : this.stringifyExecutionErrors(errors) ?? failure.errorMessage,
+				// Every mutation field of the transaction is non-null; each one reports the failure of the whole.
+				...Object.fromEntries(mutationFields.map(field => [field.alias, { ...failure, node: null }])),
+			}
+		})
 	}
 
 	public async resolveUpdate(

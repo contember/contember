@@ -110,6 +110,8 @@ describe('persistProcessed', () => {
 
 describe('fetchBatch', () => {
 	const eventRow = createTestEvent(0, { state: 'processing' })
+	/** The claim replaces `visible_at` with the value it wrote, the token of its outcome. */
+	const claimedRow = { ...eventRow, visible_at: expect.any(Date) }
 
 	test('logs an error when the event names a target the schema does not have', async () => {
 		const testLoggerHandler = new TestLoggerHandler()
@@ -147,7 +149,7 @@ describe('fetchBatch', () => {
 			createLogger(testLoggerHandler),
 		)
 
-		expect(result).toEqual({ ok: true, events: [eventRow], target, unknownTargetFailed: 0 })
+		expect(result).toEqual({ ok: true, events: [claimedRow], target, unknownTargetFailed: 0 })
 		expect(testLoggerHandler.messages).toStrictEqual([])
 	})
 
@@ -165,7 +167,7 @@ describe('fetchBatch', () => {
 			createLogger(new TestLoggerHandler()),
 		)
 
-		expect(result).toEqual({ ok: true, events: [eventRow], target: batchTarget, unknownTargetFailed: 0 })
+		expect(result).toEqual({ ok: true, events: [claimedRow], target: batchTarget, unknownTargetFailed: 0 })
 		expect(queries).toHaveLength(2)
 		// the rest of the batch goes to the same webhook — it must not pick up events of other targets
 		expect(queries[1].sql).toContain('"target" = ?')

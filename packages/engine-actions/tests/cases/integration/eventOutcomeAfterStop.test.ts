@@ -172,6 +172,42 @@ databaseDescribe('an event stopped while its delivery runs', () => {
 		expect((await fetchEvent(delivered.id)).state).toBe('succeed')
 	})
 
+	test('a late success of an expired claim does not land on the event claimed again', async () => {
+		await createEvents(1)
+		const [expired] = await claim()
+		await connection.query(`UPDATE system.actions_event SET visible_at = now() - interval '1 second' WHERE id = ?`, [expired.id])
+		const [reclaimed] = await claim()
+		expect(reclaimed.id).toBe(expired.id)
+
+		const late = await repository.persistProcessed(client, [outcome(expired, true)], logger)
+
+		expect(late).toEqual({ succeeded: 0, retried: 0, failed: 0 })
+		expect(await fetchEvent(expired.id)).toEqual({ state: 'processing', num_retries: 0, log: [] })
+
+		const current = await repository.persistProcessed(client, [outcome(reclaimed, true)], logger)
+
+		expect(current).toEqual({ succeeded: 1, retried: 0, failed: 0 })
+		expect((await fetchEvent(expired.id)).state).toBe('succeed')
+	})
+
+	test('a late failure of an expired claim does not land on the event claimed again', async () => {
+		await createEvents(1)
+		const [expired] = await claim()
+		await connection.query(`UPDATE system.actions_event SET visible_at = now() - interval '1 second' WHERE id = ?`, [expired.id])
+		const [reclaimed] = await claim()
+		expect(reclaimed.id).toBe(expired.id)
+
+		const late = await repository.persistProcessed(client, [outcome(expired, false)], logger)
+
+		expect(late).toEqual({ succeeded: 0, retried: 0, failed: 0 })
+		expect(await fetchEvent(expired.id)).toEqual({ state: 'processing', num_retries: 0, log: [] })
+
+		const current = await repository.persistProcessed(client, [outcome(reclaimed, false)], logger)
+
+		expect(current).toEqual({ succeeded: 0, retried: 1, failed: 0 })
+		expect(await fetchEvent(reclaimed.id)).toMatchObject({ state: 'retrying', num_retries: 1 })
+	})
+
 	test('holding the batch for an undefined variable does not requeue a stopped event', async () => {
 		await createEvents(2)
 		const [stopped, held] = await claim()

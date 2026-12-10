@@ -69,6 +69,6 @@ A **mutation** that exceeds `maxBytes` is rolled back and reports the failure in
 }
 ```
 
-Once a request exceeds its budget, its remaining mutations are not started and report the same error. Inside a `transaction`, the transaction and every mutation field in it report the failure; the path of the transaction's error names the mutation field that exceeded the budget. Retrying the same request does not help; select less data (add `limit`, narrow the selection) or wrap dependent mutations in a `transaction` so that they succeed or fail together.
+Once a request exceeds its budget, its remaining mutations are not started and report the same error. Inside a `transaction`, the transaction and every mutation field in it report the failure; the path of the transaction's error names the mutation field that was running when the budget ran out, if any (a transaction started after an earlier mutation already exhausted it names none). Retrying the same request does not help; select less data (add `limit`, narrow the selection) or wrap dependent mutations in a `transaction` so that they succeed or fail together.
 
 Exceeding the budget is not counted as an SQL error in the Engine metrics.

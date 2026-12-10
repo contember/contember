@@ -1,4 +1,4 @@
-import { Gauge, Metric, Registry } from 'prom-client'
+import { Gauge, Metric, Registry } from '@prometheus-io/client'
 
 export const createContemberEngineInfoMetric = ({ version = 'unknown' }: { version?: string }): Metric<string> => {
 	const contemberEngineInfo = new Gauge({

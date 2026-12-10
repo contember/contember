@@ -1,4 +1,4 @@
-import prom from 'prom-client'
+import prom from '@prometheus-io/client'
 import { ProjectInfoMiddlewareState } from '../project-common/index.js'
 import { KoaMiddleware } from '../application/index.js'
 import { ModuleInfoMiddlewareState } from '../common/index.js'

@@ -1,4 +1,4 @@
-import { Registry } from 'prom-client'
+import { Registry } from '@prometheus-io/client'
 import { ProjectGroupContainerResolver } from '../projectGroup/ProjectGroupContainerResolver.js'
 import { createDbMetricsRegistrar } from './dbMetrics.js'
 

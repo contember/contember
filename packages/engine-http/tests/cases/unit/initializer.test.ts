@@ -4,7 +4,7 @@ import { DatabaseContextFactory, ProjectInitializer } from '@contember/engine-sy
 import { DatabaseContext, ProjectWithSecrets } from '@contember/engine-tenant-api'
 import { createLogger, LogLevels, TestLoggerHandler } from '@contember/logger'
 import { SentryClient } from '@contember/sentry-client'
-import { Registry } from 'prom-client'
+import { Registry } from '@prometheus-io/client'
 import { createMock } from '../../utils.js'
 import { Initializer } from '../../../src/bootstrap/Initializer.js'
 import { ContentSchemaResolver } from '../../../src/content/ContentSchemaResolver.js'

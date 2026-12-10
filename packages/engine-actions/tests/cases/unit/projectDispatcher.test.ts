@@ -4,7 +4,7 @@ import { ContentSchemaResolver } from '@contember/engine-http'
 import { DatabaseContext, DatabaseContextFactory } from '@contember/engine-system-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { emptySchema } from '@contember/schema-utils'
-import { Registry } from 'prom-client'
+import { Registry } from '@prometheus-io/client'
 import { ActionsMetrics } from '../../../src/ActionsMetrics.js'
 import { EventDispatcher } from '../../../src/dispatch/EventDispatcher.js'
 import { ProjectDispatcher, ProjectDispatcherFactory } from '../../../src/dispatch/ProjectDispatcher.js'
@@ -127,12 +127,12 @@ test('end() gives up on a hanging batch after the timeout', async () => {
 	expect(warnings()).toEqual(['Worker did not finish its batch in time, events still in processing will be delivered again'])
 })
 
-const blogSeries = (registry: Registry, metric: string) =>
-	registry.getSingleMetricAsString(metric).split('\n').filter(line => line.startsWith(`${metric}{contember_project="blog"}`))
+const blogSeries = async (registry: Registry, metric: string) =>
+	(await registry.getSingleMetricAsString(metric)).split('\n').filter(line => line.startsWith(`${metric}{contember_project="blog"}`))
 
-const hasHeartbeat = (registry: Registry) => blogSeries(registry, 'contember_actions_worker_heartbeat_timestamp_seconds').length > 0
+const hasHeartbeat = async (registry: Registry) => (await blogSeries(registry, 'contember_actions_worker_heartbeat_timestamp_seconds')).length > 0
 
-const hasCrashed = (registry: Registry) => blogSeries(registry, 'contember_actions_worker_crashed_total').length > 0
+const hasCrashed = async (registry: Registry) => (await blogSeries(registry, 'contember_actions_worker_crashed_total')).length > 0
 
 const startSupervisedDispatcher = async (metrics: ActionsMetrics, processBatch: () => Promise<ProcessBatchResult>) => {
 	const factory = new ProjectDispatcherFactory(createMock<EventDispatcher>({ processBatch }), metrics)
@@ -153,11 +153,11 @@ test('ending a running supervised worker removes its heartbeat series', async ()
 	const registry = new Registry()
 	const running = await startSupervisedDispatcher(new ActionsMetrics(registry), async () => emptyQueue)
 	await new Promise(resolve => setTimeout(resolve, 10))
-	expect(hasHeartbeat(registry)).toBe(true)
+	expect(await hasHeartbeat(registry)).toBe(true)
 
 	await running.end()
 
-	expect(hasHeartbeat(registry)).toBe(false)
+	expect(await hasHeartbeat(registry)).toBe(false)
 })
 
 test('ending a worker that crashed and waits for a restart removes its heartbeat series', async () => {
@@ -166,17 +166,17 @@ test('ending a worker that crashed and waits for a restart removes its heartbeat
 	const running = await startSupervisedDispatcher(new ActionsMetrics(registry), async () => {
 		throw new Error('relation "p_blog_system.schema" does not exist')
 	})
-	for (let i = 0; i < 100 && !hasCrashed(registry); i++) {
+	for (let i = 0; i < 100 && !(await hasCrashed(registry)); i++) {
 		await new Promise(resolve => setTimeout(resolve, 5))
 	}
-	expect(blogSeries(registry, 'contember_actions_worker_crashed_total')).toEqual([
+	expect(await blogSeries(registry, 'contember_actions_worker_crashed_total')).toEqual([
 		'contember_actions_worker_crashed_total{contember_project="blog"} 1',
 	])
-	expect(hasHeartbeat(registry)).toBe(true)
+	expect(await hasHeartbeat(registry)).toBe(true)
 
 	expect(await measure(() => running.end())).toBeLessThan(500)
 
-	expect(hasHeartbeat(registry)).toBe(false)
+	expect(await hasHeartbeat(registry)).toBe(false)
 })
 
 test('failed delivery attempts feed the attempt counter, also those of events stopped meanwhile', async () => {
@@ -189,7 +189,7 @@ test('failed delivery attempts feed the attempt counter, also those of events st
 	}
 	await running.end()
 
-	expect(blogSeries(registry, 'contember_actions_delivery_attempts_failed_total')).toEqual([
+	expect(await blogSeries(registry, 'contember_actions_delivery_attempts_failed_total')).toEqual([
 		'contember_actions_delivery_attempts_failed_total{contember_project="blog"} 2',
 	])
 })

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { Registry } from 'prom-client'
+import { Registry } from '@prometheus-io/client'
 import { ActionsMetrics } from '../../../src/ActionsMetrics.js'
 
 // Parse the Prometheus text exposition (the actual /metrics output) rather than getMetricsAsJSON,

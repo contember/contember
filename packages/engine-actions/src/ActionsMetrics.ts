@@ -1,4 +1,4 @@
-import prom, { Registry } from 'prom-client'
+import prom, { Registry } from '@prometheus-io/client'
 
 const LABEL_PROJECT = 'contember_project'
 type Label = typeof LABEL_PROJECT

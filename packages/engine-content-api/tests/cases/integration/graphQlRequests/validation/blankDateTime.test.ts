@@ -75,6 +75,22 @@ describe('blank DateTime and Date values', () => {
 			data: { deleteEvent: { ...invalidDataInput, node: null } },
 		}))
 
+	test('a transaction names the mutation whose read failed', () =>
+		run(
+			GQL`mutation { transaction { ok errorMessage errors { type message paths { ... on _FieldPathFragment { field } } } removed: deleteEvent(by: { startsAt: "" }) { ok errorMessage errors { type message } node { id } } } }`,
+			failedTransaction([]),
+			{
+				data: {
+					transaction: {
+						ok: false,
+						errorMessage: `Execution has failed:\nremoved: InvalidDataInput (${blankFilterMessage})`,
+						errors: [{ type: 'InvalidDataInput', message: blankFilterMessage, paths: [[{ field: 'removed' }]] }],
+						removed: { ...invalidDataInput, node: null },
+					},
+				},
+			},
+		))
+
 	test('a transaction query reports InvalidDataInput', () =>
 		run(
 			GQL`mutation { transaction { ok errorMessage errors { type message } query { listEvent(filter: { startsAt: { eq: "" } }) { id } } } }`,

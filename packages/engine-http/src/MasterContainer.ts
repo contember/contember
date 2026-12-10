@@ -214,10 +214,11 @@ export class MasterContainerFactory {
 					),
 			)
 			.addService('promRegistryFactory', ({ processType, version }) => new PrometheusRegistryFactory(processType, { version }))
-			.addService('promRegistry', ({ promRegistryFactory, projectInitializationMetrics, processType }) => {
+			.addService('promRegistry', ({ promRegistryFactory, projectInitializationMetrics, processType, serverConfig }) => {
 				const registry = promRegistryFactory.create()
-				// Only workers retry a project that failed at boot, so a failure recorded by the cluster master would stay 1 under the `max` aggregation.
-				if (processType !== 'clusterMaster') {
+				// A cluster master retries a project that failed at boot only when it runs an application worker itself; otherwise its 1 would stay under the `max` aggregation.
+				const masterRunsWorker = serverConfig.applicationWorker !== undefined && serverConfig.applicationWorker !== 'all'
+				if (processType !== 'clusterMaster' || masterRunsWorker) {
 					registry.registerMetric(projectInitializationMetrics.gauge)
 				}
 				return registry

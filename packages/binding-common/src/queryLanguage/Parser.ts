@@ -26,7 +26,6 @@ import { BindingError } from '../BindingError.js'
 class QuerySyntaxError extends QueryLanguageError {}
 
 const identifierStart: readonly TokenKind[] = ['Identifier', 'EntityIdentifier']
-const primaryValueStart: readonly TokenKind[] = ['StringLiteral', 'NumberLiteral', 'Identifier', 'EntityIdentifier', 'DollarSign']
 const filterAtomStart: readonly TokenKind[] = ['DollarSign', 'Identifier', 'EntityIdentifier']
 const negationStart: readonly TokenKind[] = ['Not', 'LeftParenthesis', ...filterAtomStart]
 

@@ -39,6 +39,7 @@ const registerDbPoolMetrics = (registry: prom.Registry, entries: Set<DatabaseMet
 	}
 
 	// Each metric reads the pools on its own scrape and starts from a reset, so the series of an unregistered pool (e.g. an evicted project) disappear.
+	// Pools with the same labels (the boot-time and the request-serving container of a project group) add up, as they do across cluster processes.
 	const poolGauge = (name: string, help: string, value: (status: PoolStatus) => number) =>
 		new prom.Gauge({
 			registers: [registry],
@@ -48,7 +49,7 @@ const registerDbPoolMetrics = (registry: prom.Registry, entries: Set<DatabaseMet
 			collect() {
 				this.reset()
 				for (const { labels, status } of poolStatuses()) {
-					this.set(labels, value(status))
+					this.inc(labels, value(status))
 				}
 			},
 		})

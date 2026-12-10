@@ -1,70 +1,69 @@
 import { Registry } from '@prometheus-io/client'
-import { ProjectGroupContainerResolver } from '../projectGroup/ProjectGroupContainerResolver.js'
+import { ProjectGroupContainer } from '../projectGroup/ProjectGroupContainer.js'
 import { createDbMetricsRegistrar } from './dbMetrics.js'
 
 export class ProjectGroupContainerMetricsHook {
-	constructor(
-		private containerResolver: ProjectGroupContainerResolver,
-	) {
+	private readonly registrar: ReturnType<typeof createDbMetricsRegistrar>
+
+	constructor(promRegistry: Registry) {
+		this.registrar = createDbMetricsRegistrar(promRegistry)
 	}
 
-	public register(promRegistry: Registry) {
-		const registrar = createDbMetricsRegistrar(promRegistry)
-		this.containerResolver.on('create', ({ container: groupContainer, slug }) => {
-			groupContainer.projectContainerResolver.on('create', ({ container: projectContainer }) => {
-				const primaryConnection = projectContainer.connection
-				const readConnection = projectContainer.readConnection
-				const hasDifferentReadConnection = primaryConnection !== readConnection
-				const unregister: (() => void)[] = []
-				unregister.push(registrar({
-					connection: primaryConnection,
-					labels: {
-						contember_module: 'content',
-						contember_project: projectContainer.project.slug,
-						contember_project_group: slug ?? 'unknown',
-						database_instance: hasDifferentReadConnection ? 'primary' : 'single',
-					},
-				}))
-				if (hasDifferentReadConnection) {
-					unregister.push(registrar({
-						connection: readConnection,
-						labels: {
-							contember_module: 'content',
-							contember_project: projectContainer.project.slug,
-							contember_project_group: slug ?? 'unknown',
-							database_instance: 'replica',
-						},
-					}))
-				}
-				return () => unregister.forEach(it => it())
-			})
-
-			const primaryConnection = groupContainer.tenantContainer.connection
-			const readConnection = groupContainer.tenantContainer.readConnection
+	public registerContainer(groupContainer: ProjectGroupContainer, slug: string | undefined = groupContainer.slug): () => void {
+		const projectGroup = slug ?? 'unknown'
+		const unlisten = groupContainer.projectContainerResolver.on('create', ({ container: projectContainer }) => {
+			const primaryConnection = projectContainer.connection
+			const readConnection = projectContainer.readConnection
 			const hasDifferentReadConnection = primaryConnection !== readConnection
 			const unregister: (() => void)[] = []
-			unregister.push(registrar({
+			unregister.push(this.registrar({
 				connection: primaryConnection,
 				labels: {
-					contember_module: 'tenant',
-					contember_project_group: slug ?? 'unknown',
-					contember_project: 'unknown',
+					contember_module: 'content',
+					contember_project: projectContainer.project.slug,
+					contember_project_group: projectGroup,
 					database_instance: hasDifferentReadConnection ? 'primary' : 'single',
 				},
 			}))
 			if (hasDifferentReadConnection) {
-				unregister.push(registrar({
+				unregister.push(this.registrar({
 					connection: readConnection,
 					labels: {
-						contember_module: 'tenant',
-						contember_project_group: slug ?? 'unknown',
-						contember_project: 'unknown',
+						contember_module: 'content',
+						contember_project: projectContainer.project.slug,
+						contember_project_group: projectGroup,
 						database_instance: 'replica',
 					},
 				}))
 			}
-
 			return () => unregister.forEach(it => it())
 		})
+
+		const primaryConnection = groupContainer.tenantContainer.connection
+		const readConnection = groupContainer.tenantContainer.readConnection
+		const hasDifferentReadConnection = primaryConnection !== readConnection
+		const unregister: (() => void)[] = [unlisten]
+		unregister.push(this.registrar({
+			connection: primaryConnection,
+			labels: {
+				contember_module: 'tenant',
+				contember_project_group: projectGroup,
+				contember_project: 'unknown',
+				database_instance: hasDifferentReadConnection ? 'primary' : 'single',
+			},
+		}))
+		if (hasDifferentReadConnection) {
+			unregister.push(this.registrar({
+				connection: readConnection,
+				labels: {
+					contember_module: 'tenant',
+					contember_project_group: projectGroup,
+					contember_project: 'unknown',
+					database_instance: 'replica',
+				},
+			}))
+		}
+
+		return () => unregister.forEach(it => it())
 	}
 }

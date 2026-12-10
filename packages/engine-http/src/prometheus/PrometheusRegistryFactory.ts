@@ -13,6 +13,8 @@ export class PrometheusRegistryFactory {
 		if (this.processType === 'clusterMaster') {
 			const register = new prom.ClusterRegistry()
 			prom.collectDefaultMetrics({ register })
+			// The master's own metrics (its DB pools, default metrics) join the workers' in the aggregate.
+			prom.ClusterRegistry.setRegistries([prom.register, register])
 			return register
 		}
 		if (this.processType === 'clusterWorker') {

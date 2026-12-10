@@ -213,32 +213,36 @@ export class MasterContainerFactory {
 						serverConfig.projectIdleTimeoutSeconds,
 					),
 			)
+			.addService('promRegistryFactory', ({ processType, version }) => new PrometheusRegistryFactory(processType, { version }))
+			.addService('promRegistry', ({ promRegistryFactory, projectInitializationMetrics, processType }) => {
+				const registry = promRegistryFactory.create()
+				// Only workers retry a project that failed at boot, so a failure recorded by the cluster master would stay 1 under the `max` aggregation.
+				if (processType !== 'clusterMaster') {
+					registry.registerMetric(projectInitializationMetrics.gauge)
+				}
+				return registry
+			})
+			.addService('projectGroupContainerMetricsHook', ({ promRegistry }) => new ProjectGroupContainerMetricsHook(promRegistry))
 			.addService(
 				'projectGroupContainerResolver',
-				({ tenantConfigResolver, projectGroupContainerFactory }) => new ProjectGroupContainerResolver(tenantConfigResolver, projectGroupContainerFactory),
-			)
-			.addService('promRegistryFactory', ({ processType, version }) => new PrometheusRegistryFactory(processType, { version }))
-			.addService(
-				'projectGroupContainerMetricsHook',
-				({ projectGroupContainerResolver }) => new ProjectGroupContainerMetricsHook(projectGroupContainerResolver),
+				({ tenantConfigResolver, projectGroupContainerFactory, projectGroupContainerMetricsHook }) => {
+					const resolver = new ProjectGroupContainerResolver(tenantConfigResolver, projectGroupContainerFactory)
+					resolver.on('create', ({ container, slug }) => projectGroupContainerMetricsHook.registerContainer(container, slug))
+					return resolver
+				},
 			)
 			.addService(
 				'projectGroupContainerTelemetryHook',
 				({ projectGroupContainerResolver, tracer, serverConfig }) =>
 					new ProjectGroupContainerTelemetryHook(projectGroupContainerResolver, tracer, serverConfig.telemetry?.traces?.sql),
 			)
-			.addService('promRegistry', ({ promRegistryFactory, projectGroupContainerMetricsHook, projectInitializationMetrics }) => {
-				const registry = promRegistryFactory.create()
-				projectGroupContainerMetricsHook.register(registry)
-				registry.registerMetric(projectInitializationMetrics.gauge)
-				return registry
-			})
 			.addService(
 				'projectGroupContainer',
-				({ tenantConfigResolver, projectGroupContainerFactory, projectGroupContainerTelemetryHook }) => {
+				({ tenantConfigResolver, projectGroupContainerFactory, projectGroupContainerTelemetryHook, projectGroupContainerMetricsHook }) => {
 					projectGroupContainerTelemetryHook.register()
 					const container = projectGroupContainerFactory.create({ slug: undefined, config: tenantConfigResolver(undefined, {}) })
 					projectGroupContainerTelemetryHook.registerContainer(container)
+					projectGroupContainerMetricsHook.registerContainer(container)
 					return container
 				},
 			)

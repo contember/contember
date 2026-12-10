@@ -1,4 +1,4 @@
-import prom, { Registry } from 'prom-client'
+import prom, { Registry } from '@prometheus-io/client'
 import { createContemberEngineInfoMetric } from './contemberEngineInfoMetric.js'
 import { ProcessType } from '../MasterContainer.js'
 
@@ -11,9 +11,13 @@ export class PrometheusRegistryFactory {
 
 	public create(): Registry {
 		if (this.processType === 'clusterMaster') {
-			const register = new prom.AggregatorRegistry()
+			const register = new prom.ClusterRegistry()
 			prom.collectDefaultMetrics({ register })
 			return register
+		}
+		if (this.processType === 'clusterWorker') {
+			// Constructing it subscribes this worker to the master's metric requests; the worker's metrics stay in the global registry.
+			new prom.ClusterRegistry()
 		}
 		const register = prom.register
 		register.registerMetric(createContemberEngineInfoMetric(this.contemberEngineInfo))

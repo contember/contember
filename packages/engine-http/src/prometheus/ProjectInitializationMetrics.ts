@@ -1,4 +1,4 @@
-import prom from 'prom-client'
+import prom from '@prometheus-io/client'
 
 export interface ProjectInitializationRecorder {
 	succeeded(project: string): void

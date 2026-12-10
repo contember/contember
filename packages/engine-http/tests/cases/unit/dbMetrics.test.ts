@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { Connection, EventManager } from '@contember/database'
-import { Registry } from 'prom-client'
+import { Registry } from '@prometheus-io/client'
 import { createMock } from '../../utils.js'
 import { createDbMetricsRegistrar } from '../../../src/prometheus/dbMetrics.js'
 

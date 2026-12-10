@@ -46,11 +46,11 @@
     "@contember/utilities": "workspace:*",
     "@graphql-tools/merge": "catalog:",
     "@graphql-tools/schema": "catalog:",
+    "@prometheus-io/client": "catalog:",
     "bcryptjs": "catalog:",
     "ipaddr.js": "catalog:",
     "koa": "catalog:",
     "path-to-regexp": "catalog:",
-    "prom-client": "catalog:",
     "ws": "catalog:"
   },
   "devDependencies": {

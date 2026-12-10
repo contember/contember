@@ -38,7 +38,7 @@
     "@contember/telemetry": "workspace:*",
     "@contember/typesafe": "workspace:*",
     "@graphql-tools/schema": "catalog:",
-    "prom-client": "catalog:"
+    "@prometheus-io/client": "catalog:"
   },
   "devDependencies": {
     "@contember/database-tester": "workspace:*",

@@ -31,8 +31,7 @@
   "dependencies": {
     "@contember/client": "workspace:*",
     "@contember/client-content": "workspace:*",
-    "@contember/utilities": "workspace:*",
-    "chevrotain": "catalog:"
+    "@contember/utilities": "workspace:*"
   },
   "repository": {
     "type": "git",

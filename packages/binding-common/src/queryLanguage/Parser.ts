@@ -1,5 +1,4 @@
 import { Input, Writable } from '@contember/client'
-import { EmbeddedActionsParser, Lexer } from 'chevrotain'
 import { Environment } from '../environment/index.js'
 import type { EntityName, FieldName, Filter, OrderBy, UniqueWhere } from '../treeParameters/index.js'
 import type {
@@ -20,773 +19,48 @@ import type {
 } from './ParserResults.js'
 import { CacheStore } from './CacheStore.js'
 import { QueryLanguageError } from './QueryLanguageError.js'
-import { tokenList, TokenRegExps, tokens } from './tokenList.js'
+import { Token, tokenize, TokenKind } from './Lexer.js'
+import { TokenRegExps } from './tokenList.js'
 import { BindingError } from '../BindingError.js'
 
+class QuerySyntaxError extends QueryLanguageError {}
+
+const identifierStart: readonly TokenKind[] = ['Identifier', 'EntityIdentifier']
+const filterAtomStart: readonly TokenKind[] = ['DollarSign', 'Identifier', 'EntityIdentifier']
+const negationStart: readonly TokenKind[] = ['Not', 'LeftParenthesis', ...filterAtomStart]
+
+// Where has no runtime schema, so an object variable in a filter position is trusted to be a filter.
+// null passes through unchanged, as it always has.
+const isFilterVariable = (value: unknown): value is Filter => typeof value === 'object'
+
+const conditionOperators: { [K in TokenKind]?: Parser.AST.ConditionOperator } = {
+	Equals: 'eq',
+	NotEquals: 'notEq',
+	LowerThan: 'lt',
+	LowerEqual: 'lte',
+	GreaterThan: 'gt',
+	GreaterEqual: 'gte',
+}
+
 /**
+ * A recursive-descent parser with a single token of lookahead. Every rule decides on the next token only,
+ * and semantic checks run as soon as their rule has the data, so errors surface in input order.
+ *
  * TODO:
- * 	- double quoted strings
  * 	- collections (objects & lists)
  * 	- collection operators (e.g. 'in', 'notIn', etc.)
  * 	- filtering toOne
  */
-class Parser extends EmbeddedActionsParser {
-	private static rawInput: string = ''
-	private static lexer = new Lexer(tokenList)
-	private static parser = new Parser()
-	private static environment: Environment = Environment.create()
+class Parser {
 	private static cacheStore: CacheStore = new CacheStore()
 
-	private qualifiedEntityList = this.RULE<ParsedQualifiedEntityList>('qualifiedEntityList', () => {
-		const entityName = this.SUBRULE(this.entityIdentifier)
-		const filter = this.OPTION(() => this.SUBRULE(this.nonUniqueWhere))
-
-		const relativeSingleEntity = this.OPTION1(() => {
-			this.CONSUME(tokens.Dot)
-			return this.SUBRULE(this.relativeSingleEntity)
-		})
-		const hasOneRelationPath = this.ACTION(() => relativeSingleEntity === undefined ? [] : relativeSingleEntity.hasOneRelationPath)
-
-		return {
-			entityName,
-			filter,
-			hasOneRelationPath,
-		}
-	})
-
-	private qualifiedFieldList = this.RULE<ParsedQualifiedFieldList>('qualifiedFieldList', () => {
-		const entityName = this.SUBRULE(this.entityIdentifier)
-		const filter = this.OPTION(() => this.SUBRULE(this.nonUniqueWhere))
-
-		this.CONSUME(tokens.Dot)
-
-		const { hasOneRelationPath, field } = this.SUBRULE(this.relativeSingleField)
-
-		return {
-			entityName,
-			field,
-			filter,
-			hasOneRelationPath,
-		}
-	})
-
-	private qualifiedSingleEntity = this.RULE<ParsedQualifiedSingleEntity>('qualifiedSingleEntity', () => {
-		const entityName = this.SUBRULE(this.entityIdentifier)
-
-		// TODO this will probably go away once we support singleton entities
-		const where = this.SUBRULE(this.uniqueWhere)
-		const filter = this.OPTION(() => this.SUBRULE(this.nonUniqueWhere))
-		const relativeSingleEntity = this.OPTION1(() => {
-			this.CONSUME(tokens.Dot)
-			return this.SUBRULE(this.relativeSingleEntity)
-		})
-
-		const hasOneRelationPath = this.ACTION(() => relativeSingleEntity === undefined ? [] : relativeSingleEntity.hasOneRelationPath)
-
-		return {
-			entityName,
-			where,
-			hasOneRelationPath,
-			filter,
-		}
-	})
-
-	private unconstrainedQualifiedEntityList = this.RULE<ParsedUnconstrainedQualifiedEntityList>(
-		'unconstrainedQualifiedEntityList',
-		() => {
-			const entityName = this.SUBRULE(this.entityIdentifier)
-			const relativeSingleEntity = this.OPTION(() => {
-				this.CONSUME(tokens.Dot)
-				return this.SUBRULE(this.relativeSingleEntity)
-			})
-
-			const hasOneRelationPath = this.ACTION(() => relativeSingleEntity === undefined ? [] : relativeSingleEntity.hasOneRelationPath)
-
-			return {
-				entityName,
-				hasOneRelationPath,
-			}
-		},
-	)
-
-	private unconstrainedQualifiedSingleEntity = this.RULE<ParsedUnconstrainedQualifiedSingleEntity>(
-		'unconstrainedQualifiedSingleEntity',
-		() => {
-			const entityName = this.SUBRULE(this.entityIdentifier)
-			const relativeSingleEntity = this.OPTION1(() => {
-				this.CONSUME(tokens.Dot)
-				return this.SUBRULE(this.relativeSingleEntity)
-			})
-
-			const hasOneRelationPath = this.ACTION(() => relativeSingleEntity === undefined ? [] : relativeSingleEntity.hasOneRelationPath)
-
-			return {
-				entityName,
-				hasOneRelationPath,
-			}
-		},
-	)
-
-	private relativeSingleField = this.RULE<ParsedRelativeSingleField>('relativeSingleField', () => {
-		let { hasOneRelationPath } = this.SUBRULE(this.relativeSingleEntity)
-
-		const last = this.ACTION(() => hasOneRelationPath.pop()!)
-
-		this.ACTION(() => {
-			if (last.reducedBy !== undefined || last.filter !== undefined) {
-				throw new QueryLanguageError(
-					`Cannot parse '${Parser.rawInput}': the last field '${last.field}' is being reduced or filtered, which, grammatically, makes it a relation but a single field is expected.`,
-				)
-			}
-		})
-
-		const field = this.ACTION(() => last.field)
-
-		return {
-			hasOneRelationPath,
-			field,
-		}
-	})
-
-	private relativeSingleEntity = this.RULE<ParsedRelativeSingleEntity>('relativeSingleEntity', () => {
-		const hasOneRelationPath: ParsedHasOneRelation[] = []
-
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Dot,
-			DEF: () => {
-				hasOneRelationPath.push(this.SUBRULE(this.hasOneRelation))
-			},
-		})
-
-		return {
-			hasOneRelationPath,
-		}
-	})
-
-	private relativeEntityList = this.RULE<ParsedRelativeEntityList>('relativeEntityList', () => {
-		let { hasOneRelationPath } = this.SUBRULE(this.relativeSingleEntity)
-
-		const last = this.ACTION(() => hasOneRelationPath.pop()!)
-
-		this.ACTION(() => {
-			if (last.reducedBy !== undefined) {
-				throw new QueryLanguageError(
-					`Cannot parse '${Parser.rawInput}': the last field '${last.field}' is being reduced, which, grammatically, makes it a has-one relation but a has-many relation is expected.`,
-				)
-			}
-		})
-
-		const hasManyRelation = this.ACTION(
-			(): ParsedHasManyRelation => ({
-				field: last.field,
-				filter: last.filter,
-			}),
-		)
-
-		return {
-			hasOneRelationPath,
-			hasManyRelation,
-		}
-	})
-
-	private hasOneRelation = this.RULE<ParsedHasOneRelation>('hasOneRelation', () => {
-		const fieldName = this.SUBRULE(this.fieldName)
-		const reducedBy = this.OPTION(() => this.SUBRULE(this.uniqueWhere))
-		const filter = this.OPTION1(() => this.SUBRULE(this.nonUniqueWhere))
-		const hasOneRelation: ParsedHasOneRelation = {
-			field: fieldName,
-			filter,
-			reducedBy,
-		}
-
-		return hasOneRelation
-	})
-
-	private nonUniqueWhere: () => Filter = this.RULE('nonUniqueWhere', () => {
-		const cnfWhere: Filter[] = []
-
-		this.AT_LEAST_ONE(() => {
-			this.CONSUME(tokens.LeftBracket)
-
-			cnfWhere.push(this.SUBRULE(this.disjunction))
-
-			this.CONSUME(tokens.RightBracket)
-		})
-		if (cnfWhere.length === 1) {
-			return cnfWhere[0]
-		}
-		return {
-			and: cnfWhere,
-		}
-	})
-
-	private disjunction: () => Filter = this.RULE('disjunction', () => {
-		const conjunctions: Filter[] = []
-
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Or,
-			DEF: () => {
-				conjunctions.push(this.SUBRULE(this.conjunction))
-			},
-		})
-		if (conjunctions.length === 1) {
-			return conjunctions[0]
-		}
-		return {
-			or: conjunctions,
-		}
-	})
-
-	private conjunction: () => Filter = this.RULE('conjunction', () => {
-		const negations: Filter[] = []
-
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.And,
-			DEF: () => {
-				negations.push(this.SUBRULE(this.negation))
-			},
-		})
-		if (negations.length === 1) {
-			return negations[0]
-		}
-		return {
-			and: negations,
-		}
-	})
-
-	// TODO this is to naïve and needs rewriting
-	private negation: () => Filter = this.RULE('negation', () => {
-		return this.OR([
-			{
-				ALT: () => {
-					this.CONSUME(tokens.Not)
-					return {
-						not: this.SUBRULE(this.filterGroup),
-					}
-				},
-			},
-			{
-				ALT: () => {
-					return this.SUBRULE1(this.filterGroup)
-				},
-			},
-		])
-	})
-
-	private filterGroup: () => Filter = this.RULE('filterGroup', () => {
-		return this.OR([
-			{
-				ALT: () => {
-					this.CONSUME(tokens.LeftParenthesis)
-					const subFilter = this.SUBRULE(this.disjunction)
-					this.CONSUME1(tokens.RightParenthesis)
-					return subFilter
-				},
-			},
-			{
-				ALT: () => this.SUBRULE1(this.filterAtom),
-			},
-		])
-	})
-
-	private filterAtom: () => Filter = this.RULE('filterAtom', () => {
-		return this.OR([
-			{
-				ALT: () => {
-					const variable = this.SUBRULE(this.variable)
-					return this.ACTION(() => {
-						if (typeof variable !== 'object') {
-							throw new QueryLanguageError(`Invalid filter value '${JSON.stringify(variable)}'`)
-						}
-						return variable
-					})
-				},
-			},
-			{
-				ALT: () => this.SUBRULE1(this.fieldWhere),
-			},
-		])
-	})
-
-	private fieldWhere: () => Parser.AST.FieldWhere = this.RULE('fieldWhere', () => {
-		const fields: { name: FieldName; modifier?: string }[] = []
-
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Dot,
-			DEF: () => {
-				fields.push(this.SUBRULE(this.fieldIdentifierWithOptionalModifier))
-			},
-		})
-
-		const createFieldWhere = (value: Parser.AST.Condition | Parser.AST.FieldWhere): Parser.AST.FieldWhere => {
-			return this.ACTION(() => {
-				let val = value
-				for (let i = fields.length - 1; i >= 0; i--) {
-					const field = fields[i]
-					if (field.modifier === 'none') {
-						val = {
-							not: {
-								[field.name]: val,
-							},
-						}
-					} else if (field.modifier === 'all') {
-						val = {
-							not: {
-								[field.name]: { not: val },
-							},
-						}
-					} else if (!field.modifier || field.modifier === 'some') {
-						val = {
-							[field.name]: val,
-						}
-					} else {
-						throw new QueryLanguageError(`Unknown modifier '${field.modifier}', expected 'none', 'some' or 'all'`)
-					}
-				}
-				return val as Parser.AST.FieldWhere
-			})
-		}
-
-		return this.OR([
-			{
-				ALT: () => {
-					const condition = this.SUBRULE(this.condition)
-					return createFieldWhere(condition)
-				},
-			},
-			{
-				ALT: () => {
-					const subWhere = this.SUBRULE(this.nonUniqueWhere)
-					return createFieldWhere(subWhere)
-				},
-			},
-		])
-	})
-
-	private condition: () => Parser.AST.Condition = this.RULE('condition', () => {
-		const operator = this.SUBRULE(this.conditionOperator)
-		const columnValue = this.SUBRULE(this.columnValue)
-		const condition: Writable<Parser.AST.Condition> = {}
-
-		return this.ACTION(() => {
-			if (columnValue === null) {
-				if (operator === 'eq') {
-					condition.null = true
-				} else if (operator === 'notEq') {
-					condition.null = false
-				} else {
-					throw new QueryLanguageError(`The null keyword as a right hand operand can only be tested for (in)equality.`)
-				}
-				return condition
-			}
-			condition[operator] = columnValue
-
-			return condition
-		})
-	})
-
-	private conditionOperator: () => Parser.AST.ConditionOperator = this.RULE<Parser.AST.ConditionOperator>(
-		'conditionOperator',
-		() => {
-			return this.OR([
-				{
-					ALT: () => {
-						this.CONSUME(tokens.Equals)
-						return 'eq'
-					},
-				},
-				{
-					ALT: () => {
-						this.CONSUME(tokens.NotEquals)
-						return 'notEq'
-					},
-				},
-				{
-					ALT: () => {
-						this.CONSUME(tokens.LowerThan)
-						return 'lt'
-					},
-				},
-				{
-					ALT: () => {
-						this.CONSUME(tokens.LowerEqual)
-						return 'lte'
-					},
-				},
-				{
-					ALT: () => {
-						this.CONSUME(tokens.GreaterThan)
-						return 'gt'
-					},
-				},
-				{
-					ALT: () => {
-						this.CONSUME(tokens.GreaterEqual)
-						return 'gte'
-					},
-				},
-			])
-		},
-	)
-
-	private columnValue: () => Parser.AST.ColumnValue = this.RULE<Parser.AST.ColumnValue>('columnValue', () => {
-		return this.OR([
-			{
-				ALT: () => {
-					this.CONSUME(tokens.Null)
-					return null
-				},
-			},
-			{
-				ALT: () => {
-					this.CONSUME(tokens.True)
-					return true
-				},
-			},
-			{
-				ALT: () => {
-					this.CONSUME(tokens.False)
-					return false
-				},
-			},
-			{
-				ALT: () => this.SUBRULE(this.primaryValue),
-			},
-		])
-	})
-
-	private uniqueWhere = this.RULE('uniqueWhere', () => {
-		const where: Writable<UniqueWhere> = {}
-
-		this.CONSUME(tokens.LeftParenthesis)
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Comma,
-			DEF: () => {
-				const nestedFields: string[] = []
-				this.AT_LEAST_ONE_SEP1({
-					SEP: tokens.Dot,
-					DEF: () => {
-						nestedFields.push(this.SUBRULE(this.fieldIdentifier))
-					},
-				})
-				this.CONSUME(tokens.Equals)
-				const primaryValue = this.SUBRULE<Input.PrimaryValue>(this.primaryValue)
-
-				this.ACTION(() => {
-					let nestedWhere = where
-					for (let i = 0, len = nestedFields.length; i < len; i++) {
-						const nestedField = nestedFields[i]
-
-						const isLast = len - 1 === i
-
-						if (isLast) {
-							if (nestedField in nestedWhere) {
-								throw new QueryLanguageError(`Duplicate '${nestedFields.slice(0, i + 1).join('.')}' field`)
-							}
-
-							nestedWhere[nestedField] = primaryValue
-						} else {
-							if (nestedField in nestedWhere) {
-								const existingWhere = nestedWhere[nestedField]
-
-								if (typeof existingWhere === 'object') {
-									nestedWhere = existingWhere
-								} else {
-									throw new QueryLanguageError(
-										`Malformed expression: cannot simultaneously treat the '${
-											nestedFields
-												.slice(0, i + 1)
-												.join('.')
-										}' ` + `field as a scalar as well as a relation.`,
-									)
-								}
-							} else {
-								const newWhere = {}
-								nestedWhere[nestedField] = newWhere
-								nestedWhere = newWhere
-							}
-						}
-					}
-				})
-			},
-		})
-		this.CONSUME(tokens.RightParenthesis)
-
-		return where
-	})
-
-	private orderBy: () => Input.OrderBy<`${Input.OrderDirection}`>[] = this.RULE<
-		Input.OrderBy<`${Input.OrderDirection}`>[]
-	>('orderBy', () => {
-		const order: Input.OrderBy<`${Input.OrderDirection}`>[] = []
-
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Comma,
-			DEF: () => {
-				const fieldNames: FieldName[] = []
-				this.AT_LEAST_ONE_SEP1({
-					SEP: tokens.Dot,
-					DEF: () => {
-						fieldNames.push(this.SUBRULE(this.fieldIdentifier))
-					},
-				})
-				const literal = this.OPTION(() => this.SUBRULE1(this.identifier))
-
-				this.ACTION(() => {
-					let orderDirection: `${Input.OrderDirection}`
-					if (literal) {
-						if (literal !== 'asc' && literal !== 'desc' && literal !== 'ascNullsFirst' && literal !== 'descNullsLast') {
-							throw new QueryLanguageError(`The only valid order directions are 'asc', 'desc', 'ascNullsFirst' and 'descNullsLast'.`)
-						}
-						orderDirection = literal
-					} else {
-						orderDirection = 'asc'
-					}
-					let orderBy: Input.FieldOrderBy<`${Input.OrderDirection}`> = orderDirection
-
-					for (let i = fieldNames.length - 1; i >= 0; i--) {
-						orderBy = { [fieldNames[i]]: orderBy }
-					}
-					order.push(orderBy as Input.OrderBy<`${Input.OrderDirection}`>)
-				})
-			},
-		})
-
-		return order
-	})
-
-	private taggedMap: () => ParsedTaggedMap = this.RULE<ParsedTaggedMap>('taggedMap', () => {
-		const name = this.SUBRULE(this.pageName)
-		return {
-			name,
-			entries: this.OPTION(() => this.SUBRULE(this.taggedMapEntries)) ?? [],
-		}
-	})
-
-	private taggedMapEntries: () => ParsedTaggedMapEntry[] = this.RULE<ParsedTaggedMapEntry[]>('taggedMapEntries', () => {
-		this.CONSUME(tokens.LeftParenthesis)
-		const entries: ParsedTaggedMapEntry[] = []
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Comma,
-			DEF: () => entries.push(this.SUBRULE(this.taggedMapEntry)),
-		})
-		this.CONSUME(tokens.RightParenthesis)
-
-		return entries
-	})
-
-	private taggedMapEntry: () => ParsedTaggedMapEntry = this.RULE<ParsedTaggedMapEntry>('taggedMapEntry', () => {
-		const variableName = this.CONSUME(tokens.Identifier).image
-		this.CONSUME1(tokens.Colon)
-		const value = this.OR([
-			{
-				ALT: () => this.SUBRULE(this.taggedMapLiteralValue),
-			},
-			{
-				ALT: () => this.SUBRULE(this.taggedMapVariableValue),
-			},
-		])
-
-		return {
-			key: variableName,
-			value,
-		}
-	})
-
-	private taggedMapLiteralValue: () => ParsedTaggedMapLiteralValue = this.RULE<ParsedTaggedMapLiteralValue>('taggedMapLiteralValue', () => {
-		const value = this.OR([
-			{
-				ALT: () => this.SUBRULE(this.string),
-			},
-			{
-				ALT: () => this.SUBRULE(this.number),
-			},
-		])
-
-		return {
-			type: 'literal',
-			value,
-		}
-	})
-
-	private taggedMapVariableValue: () => ParsedTaggedMapVariableValue = this.RULE<ParsedTaggedMapVariableValue>('taggedMapVariableValue', () => {
-		const start = this.CONSUME(tokens.DollarSign)
-		this.SUBRULE(this.relativeSingleField)
-		const end = this.LA(0)
-		const field = this.input.slice(this.input.indexOf(start) + 1, this.input.indexOf(end) + 1).map(it => it.image).join('')
-
-		return {
-			type: 'variable',
-			value: field,
-		}
-	})
-
-	private fieldName: () => FieldName = this.RULE<FieldName>('fieldName', () => {
-		return this.OR([
-			{
-				ALT: () => this.SUBRULE(this.fieldIdentifier),
-			},
-		])
-	})
-
-	private primaryValue = this.RULE<Input.PrimaryValue>('primaryValue', () => {
-		return this.OR([
-			{
-				ALT: () => this.SUBRULE(this.string),
-			},
-			{
-				ALT: () => this.SUBRULE(this.number),
-			},
-			{
-				ALT: () => this.SUBRULE(this.identifier),
-			},
-			{
-				ALT: () => {
-					const variableValue = this.SUBRULE(this.variable)
-					return this.ACTION(() => {
-						if (
-							typeof variableValue === 'string'
-							|| typeof variableValue === 'number'
-						) {
-							return variableValue
-						}
-						throw new QueryLanguageError(
-							`A variable can resolve to a literal, string or a number, not ${typeof variableValue}`,
-						)
-					})
-				},
-			},
-		])
-	})
-
-	private fieldIdentifierWithOptionalModifier: () => { name: FieldName; modifier?: string } = this.RULE('fieldIdentifierWithOptionalModifier', () => {
-		const fieldIdentifier = this.SUBRULE1(this.fieldIdentifier)
-		const modifier = this.OPTION(() => {
-			this.CONSUME(tokens.Colon)
-			return this.SUBRULE(this.identifier)
-		})
-		return { name: fieldIdentifier, modifier }
-	})
-
-	private fieldIdentifier: () => FieldName = this.RULE('fieldIdentifier', () => {
-		return this.SUBRULE(this.identifier)
-		// return this.OR([
-		// 	{
-		// 		ALT: () => this.SUBRULE(this.identifier),
-		// 	},
-		// 	{
-		// 		ALT: () => {
-		// 			const variable = this.SUBRULE(this.variable)
-		// 			return this.ACTION(() => {
-		// 				if (!(typeof variable === 'string') || !TokenRegExps.identifier.test(variable)) {
-		// 					throw new QueryLanguageError(`The value \$${variable} is not a valid field identifier.`)
-		// 				}
-		// 				return variable
-		// 			})
-		// 		},
-		// 	},
-		// ])
-	})
-
-	private identifier: () => string = this.RULE('identifier', () => {
-		return this.OR([
-			{
-				ALT: () => this.CONSUME(tokens.Identifier).image,
-			},
-			{
-				// TODO this is a temporary hack to allow for literals that start with an uppercase letter… 🙈
-				ALT: () => this.CONSUME(tokens.EntityIdentifier).image,
-			},
-		])
-	})
-
-	private pageName: () => string = this.RULE('pageName', () => {
-		const parts: string[] = []
-
-		this.AT_LEAST_ONE_SEP({
-			SEP: tokens.Slash,
-			DEF: () => parts.push(this.CONSUME(tokens.Identifier).image),
-		})
-
-		return parts.join('/')
-	})
-
-	private entityIdentifier: () => EntityName = this.RULE('entityIdentifier', () => {
-		return this.OR([
-			{
-				ALT: () => this.CONSUME(tokens.EntityIdentifier).image,
-			},
-			{
-				ALT: () => {
-					const variable = this.SUBRULE(this.variable)
-					return this.ACTION(() => {
-						if (!(typeof variable === 'string') || !TokenRegExps.entityIdentifier.test(variable)) {
-							throw new QueryLanguageError(`The value of the variable $${variable} is not a valid entity identifier.`)
-						}
-						return variable
-					})
-				},
-			},
-		])
-	})
-
-	private string = this.RULE('string', () => {
-		const image = this.CONSUME(tokens.StringLiteral).image
-		return image
-			.substring(1, image.length - 1)
-			.replace("\\'", "'")
-			.replace(`\\"`, `"`)
-			.replace('\\b', '\b')
-			.replace('\\f', '\f')
-			.replace('\\n', '\n')
-			.replace('\\r', '\r')
-			.replace('\\t', '\t')
-			.replace('\\v', '\v')
-	})
-
-	private number = this.RULE('number', () => {
-		return parseFloat(this.CONSUME(tokens.NumberLiteral).image)
-	})
-
-	private variable = this.RULE<Environment.ResolvedValue>('variable', () => {
-		this.CONSUME(tokens.DollarSign)
-		const variableName = this.CONSUME(tokens.Identifier).image
-
-		return this.ACTION(() => {
-			if (import.meta.env.DEV && variableName === 'rootWhereAsFilter') {
-				console.warn('$rootWhereAsFilter is deprecated, use $rootFilter')
-			}
-			switch (variableName) {
-				case 'rootWhereAsFilter':
-				case 'rootFilter':
-					return Parser.environment.getSubTree().filter
-			}
-
-			if (Parser.environment.hasVariable(variableName)) {
-				return Parser.environment.getVariable(variableName)
-			}
-			if (Parser.environment.hasParameter(variableName)) {
-				return Parser.environment.getParameter(variableName)
-			}
-			if (Parser.environment.hasDimension(variableName)) {
-				const dimensionValue = Parser.environment.getDimension(variableName)
-				if (dimensionValue.length > 1) {
-					throw new BindingError(
-						`The variable $${variableName} resolved to a dimension which exists but contains ${dimensionValue.length} values. It has to contain exactly one. `
-							+ `Perhaps you forgot to set the 'maxItems' prop of your DimensionsSwitcher?`,
-					)
-				}
-				return dimensionValue[0]
-			}
-
-			throw new QueryLanguageError(`Undefined variable $${variableName}.`)
-		})
-	})
-
-	private constructor() {
-		super(tokenList, { outputCst: false, maxLookahead: 1 })
-		this.performSelfAnalysis()
-	}
+	private position = 0
+
+	private constructor(
+		private readonly rawInput: string,
+		private readonly tokens: Token[],
+		private readonly environment: Environment,
+	) {}
 
 	public static parseQueryLanguageExpression<E extends Parser.EntryPoint>(
 		input: string,
@@ -799,72 +73,641 @@ class Parser extends EmbeddedActionsParser {
 			return cached
 		}
 
-		const lexingResult = Parser.lexer.tokenize(Parser.rawInput = input)
-
-		if (lexingResult.errors.length !== 0) {
-			throw new QueryLanguageError(
-				`Failed to tokenize '${input}'.\n\n${lexingResult.errors.map(i => i.message).join('\n')}`,
-			)
-		}
-
-		Parser.environment = environment
-		Parser.parser.input = lexingResult.tokens
-
+		const parser = new Parser(input, tokenize(input), environment)
 		let expression: Parser.ParserResult[keyof Parser.ParserResult]
 
-		switch (entry) {
-			case 'relativeSingleField':
-				expression = Parser.parser.relativeSingleField()
-				break
-			case 'relativeSingleEntity':
-				expression = Parser.parser.relativeSingleEntity()
-				break
-			case 'relativeEntityList':
-				expression = Parser.parser.relativeEntityList()
-				break
-			case 'qualifiedEntityList':
-				expression = Parser.parser.qualifiedEntityList()
-				break
-			case 'qualifiedFieldList':
-				expression = Parser.parser.qualifiedFieldList()
-				break
-			case 'qualifiedSingleEntity':
-				expression = Parser.parser.qualifiedSingleEntity()
-				break
-			case 'unconstrainedQualifiedEntityList':
-				expression = Parser.parser.unconstrainedQualifiedEntityList()
-				break
-			case 'unconstrainedQualifiedSingleEntity':
-				expression = Parser.parser.unconstrainedQualifiedSingleEntity()
-				break
-			case 'uniqueWhere':
-				expression = Parser.parser.uniqueWhere()
-				break
-			case 'filter':
-				expression = Parser.parser.nonUniqueWhere()
-				break
-			case 'orderBy':
-				expression = Parser.parser.orderBy()
-				break
-			case 'taggedMap':
-				expression = Parser.parser.taggedMap()
-				break
-			case 'columnValue':
-				expression = Parser.parser.columnValue()
-				break
-			default:
-				throw new QueryLanguageError(`Not implemented entry point '${entry}'`)
-		}
-
-		if (Parser.parser.errors.length !== 0) {
-			throw new QueryLanguageError(
-				`Failed to parse '${input}'.\n\n${Parser.parser.errors.map(i => i.message).join('\n')}`,
-			)
+		try {
+			expression = parser.parseEntry(entry)
+			const redundant = parser.peek()
+			if (redundant !== undefined) {
+				throw new QuerySyntaxError(`Redundant input, expecting EOF but found: ${redundant.image}`)
+			}
+		} catch (e) {
+			if (e instanceof QuerySyntaxError) {
+				throw new QueryLanguageError(`Failed to parse '${input}'.\n\n${e.message}`)
+			}
+			throw e
 		}
 
 		this.cacheStore.set(environment, entry, input, expression as Parser.ParserResult[E])
 
 		return expression as Parser.ParserResult[E]
+	}
+
+	private parseEntry(entry: Parser.EntryPoint): Parser.ParserResult[keyof Parser.ParserResult] {
+		switch (entry) {
+			case 'relativeSingleField':
+				return this.relativeSingleField()
+			case 'relativeSingleEntity':
+				return this.relativeSingleEntity()
+			case 'relativeEntityList':
+				return this.relativeEntityList()
+			case 'qualifiedEntityList':
+				return this.qualifiedEntityList()
+			case 'qualifiedFieldList':
+				return this.qualifiedFieldList()
+			case 'qualifiedSingleEntity':
+				return this.qualifiedSingleEntity()
+			case 'unconstrainedQualifiedEntityList':
+				return this.unconstrainedQualifiedEntityList()
+			case 'unconstrainedQualifiedSingleEntity':
+				return this.unconstrainedQualifiedSingleEntity()
+			case 'uniqueWhere':
+				return this.uniqueWhere()
+			case 'filter':
+				return this.nonUniqueWhere()
+			case 'orderBy':
+				return this.orderBy()
+			case 'taggedMap':
+				return this.taggedMap()
+			case 'columnValue':
+				return this.columnValue()
+			default:
+				throw new QueryLanguageError(`Not implemented entry point '${entry}'`)
+		}
+	}
+
+	private peek(): Token | undefined {
+		return this.tokens[this.position]
+	}
+
+	private isNext(...kinds: readonly TokenKind[]): boolean {
+		const next = this.tokens[this.position]
+		return next !== undefined && kinds.includes(next.kind)
+	}
+
+	private consumeIf(kind: TokenKind): boolean {
+		if (!this.isNext(kind)) {
+			return false
+		}
+		this.position++
+		return true
+	}
+
+	private consume(kind: TokenKind): Token {
+		const next = this.tokens[this.position]
+		if (next === undefined || next.kind !== kind) {
+			throw this.unexpected(kind)
+		}
+		this.position++
+		return next
+	}
+
+	private unexpected(expected: string): QuerySyntaxError {
+		const next = this.tokens[this.position]
+		const found = next === undefined ? 'end of input' : `'${next.image}' at offset ${next.offset}`
+		return new QuerySyntaxError(`Expecting ${expected} but found ${found}.`)
+	}
+
+	private qualifiedEntityList(): ParsedQualifiedEntityList {
+		const entityName = this.entityIdentifier()
+		const filter = this.isNext('LeftBracket') ? this.nonUniqueWhere() : undefined
+		const hasOneRelationPath = this.optionalDotRelativeSingleEntity()
+
+		return {
+			entityName,
+			filter,
+			hasOneRelationPath,
+		}
+	}
+
+	private qualifiedFieldList(): ParsedQualifiedFieldList {
+		const entityName = this.entityIdentifier()
+		const filter = this.isNext('LeftBracket') ? this.nonUniqueWhere() : undefined
+
+		this.consume('Dot')
+
+		const { hasOneRelationPath, field } = this.relativeSingleField()
+
+		return {
+			entityName,
+			field,
+			filter,
+			hasOneRelationPath,
+		}
+	}
+
+	private qualifiedSingleEntity(): ParsedQualifiedSingleEntity {
+		const entityName = this.entityIdentifier()
+
+		// TODO this will probably go away once we support singleton entities
+		const where = this.uniqueWhere()
+		const filter = this.isNext('LeftBracket') ? this.nonUniqueWhere() : undefined
+		const hasOneRelationPath = this.optionalDotRelativeSingleEntity()
+
+		return {
+			entityName,
+			where,
+			hasOneRelationPath,
+			filter,
+		}
+	}
+
+	private unconstrainedQualifiedEntityList(): ParsedUnconstrainedQualifiedEntityList {
+		const entityName = this.entityIdentifier()
+		const hasOneRelationPath = this.optionalDotRelativeSingleEntity()
+
+		return {
+			entityName,
+			hasOneRelationPath,
+		}
+	}
+
+	private unconstrainedQualifiedSingleEntity(): ParsedUnconstrainedQualifiedSingleEntity {
+		const entityName = this.entityIdentifier()
+		const hasOneRelationPath = this.optionalDotRelativeSingleEntity()
+
+		return {
+			entityName,
+			hasOneRelationPath,
+		}
+	}
+
+	private optionalDotRelativeSingleEntity(): ParsedHasOneRelation[] {
+		if (!this.consumeIf('Dot')) {
+			return []
+		}
+		return this.relativeSingleEntity().hasOneRelationPath
+	}
+
+	private relativeSingleField(): ParsedRelativeSingleField {
+		const { hasOneRelationPath } = this.relativeSingleEntity()
+		const last = hasOneRelationPath.pop()!
+
+		if (last.reducedBy !== undefined || last.filter !== undefined) {
+			throw new QueryLanguageError(
+				`Cannot parse '${this.rawInput}': the last field '${last.field}' is being reduced or filtered, which, grammatically, makes it a relation but a single field is expected.`,
+			)
+		}
+
+		return {
+			hasOneRelationPath,
+			field: last.field,
+		}
+	}
+
+	private relativeSingleEntity(): ParsedRelativeSingleEntity {
+		const hasOneRelationPath: ParsedHasOneRelation[] = [this.hasOneRelation()]
+
+		while (this.consumeIf('Dot')) {
+			hasOneRelationPath.push(this.hasOneRelation())
+		}
+
+		return {
+			hasOneRelationPath,
+		}
+	}
+
+	private relativeEntityList(): ParsedRelativeEntityList {
+		const { hasOneRelationPath } = this.relativeSingleEntity()
+		const last = hasOneRelationPath.pop()!
+
+		if (last.reducedBy !== undefined) {
+			throw new QueryLanguageError(
+				`Cannot parse '${this.rawInput}': the last field '${last.field}' is being reduced, which, grammatically, makes it a has-one relation but a has-many relation is expected.`,
+			)
+		}
+
+		const hasManyRelation: ParsedHasManyRelation = {
+			field: last.field,
+			filter: last.filter,
+		}
+
+		return {
+			hasOneRelationPath,
+			hasManyRelation,
+		}
+	}
+
+	private hasOneRelation(): ParsedHasOneRelation {
+		const fieldName = this.fieldIdentifier()
+		const reducedBy = this.isNext('LeftParenthesis') ? this.uniqueWhere() : undefined
+		const filter = this.isNext('LeftBracket') ? this.nonUniqueWhere() : undefined
+
+		return {
+			field: fieldName,
+			filter,
+			reducedBy,
+		}
+	}
+
+	private nonUniqueWhere(): Filter {
+		const cnfWhere: Filter[] = []
+
+		do {
+			this.consume('LeftBracket')
+			cnfWhere.push(this.disjunction())
+			this.consume('RightBracket')
+		} while (this.isNext('LeftBracket'))
+
+		if (cnfWhere.length === 1) {
+			return cnfWhere[0]
+		}
+		return {
+			and: cnfWhere,
+		}
+	}
+
+	private disjunction(): Filter {
+		const conjunctions: Filter[] = [this.conjunction()]
+
+		while (this.consumeIf('Or')) {
+			conjunctions.push(this.conjunction())
+		}
+		if (conjunctions.length === 1) {
+			return conjunctions[0]
+		}
+		return {
+			or: conjunctions,
+		}
+	}
+
+	private conjunction(): Filter {
+		const negations: Filter[] = [this.negation()]
+
+		while (this.consumeIf('And')) {
+			negations.push(this.negation())
+		}
+		if (negations.length === 1) {
+			return negations[0]
+		}
+		return {
+			and: negations,
+		}
+	}
+
+	private negation(): Filter {
+		if (!this.isNext(...negationStart)) {
+			throw this.unexpected('a filter')
+		}
+		if (this.consumeIf('Not')) {
+			return {
+				not: this.filterGroup(),
+			}
+		}
+		return this.filterGroup()
+	}
+
+	private filterGroup(): Filter {
+		if (this.consumeIf('LeftParenthesis')) {
+			const subFilter = this.disjunction()
+			this.consume('RightParenthesis')
+			return subFilter
+		}
+		return this.filterAtom()
+	}
+
+	private filterAtom(): Filter {
+		if (this.isNext('DollarSign')) {
+			const variable = this.variable()
+			if (!isFilterVariable(variable)) {
+				throw new QueryLanguageError(`Invalid filter value '${JSON.stringify(variable)}'`)
+			}
+			return variable
+		}
+		if (this.isNext(...identifierStart)) {
+			return this.fieldWhere()
+		}
+		throw this.unexpected('a filter')
+	}
+
+	private fieldWhere(): Parser.AST.FieldWhere {
+		const fields: { name: FieldName; modifier?: string }[] = [this.fieldIdentifierWithOptionalModifier()]
+
+		while (this.consumeIf('Dot')) {
+			fields.push(this.fieldIdentifierWithOptionalModifier())
+		}
+
+		let value: Parser.AST.Condition | Filter
+		if (this.isNext('LeftBracket')) {
+			value = this.nonUniqueWhere()
+		} else {
+			value = this.condition()
+		}
+
+		for (let i = fields.length - 1; i >= 0; i--) {
+			const field = fields[i]
+			if (field.modifier === 'none') {
+				value = {
+					not: {
+						[field.name]: value,
+					},
+				}
+			} else if (field.modifier === 'all') {
+				value = {
+					not: {
+						[field.name]: { not: value },
+					},
+				}
+			} else if (!field.modifier || field.modifier === 'some') {
+				value = {
+					[field.name]: value,
+				}
+			} else {
+				throw new QueryLanguageError(`Unknown modifier '${field.modifier}', expected 'none', 'some' or 'all'`)
+			}
+		}
+		return value as Parser.AST.FieldWhere
+	}
+
+	private condition(): Parser.AST.Condition {
+		const operator = this.conditionOperator()
+		const columnValue = this.columnValue()
+		const condition: Writable<Parser.AST.Condition> = {}
+
+		if (columnValue === null) {
+			if (operator === 'eq') {
+				condition.null = true
+			} else if (operator === 'notEq') {
+				condition.null = false
+			} else {
+				throw new QueryLanguageError(`The null keyword as a right hand operand can only be tested for (in)equality.`)
+			}
+			return condition
+		}
+		condition[operator] = columnValue
+
+		return condition
+	}
+
+	private conditionOperator(): Parser.AST.ConditionOperator {
+		const next = this.peek()
+		const operator = next === undefined ? undefined : conditionOperators[next.kind]
+		if (operator === undefined) {
+			throw this.unexpected('a comparison operator')
+		}
+		this.position++
+		return operator
+	}
+
+	private columnValue(): Parser.AST.ColumnValue {
+		if (this.consumeIf('Null')) {
+			return null
+		}
+		if (this.consumeIf('True')) {
+			return true
+		}
+		if (this.consumeIf('False')) {
+			return false
+		}
+		return this.primaryValue()
+	}
+
+	private uniqueWhere(): UniqueWhere {
+		const where: Writable<UniqueWhere> = {}
+
+		this.consume('LeftParenthesis')
+		do {
+			const nestedFields: string[] = [this.fieldIdentifier()]
+			while (this.consumeIf('Dot')) {
+				nestedFields.push(this.fieldIdentifier())
+			}
+			this.consume('Equals')
+			const primaryValue = this.primaryValue()
+
+			let nestedWhere = where
+			for (let i = 0, len = nestedFields.length; i < len; i++) {
+				const nestedField = nestedFields[i]
+
+				const isLast = len - 1 === i
+
+				if (isLast) {
+					if (nestedField in nestedWhere) {
+						throw new QueryLanguageError(`Duplicate '${nestedFields.slice(0, i + 1).join('.')}' field`)
+					}
+
+					nestedWhere[nestedField] = primaryValue
+				} else {
+					if (nestedField in nestedWhere) {
+						const existingWhere = nestedWhere[nestedField]
+
+						if (typeof existingWhere === 'object') {
+							nestedWhere = existingWhere
+						} else {
+							throw new QueryLanguageError(
+								`Malformed expression: cannot simultaneously treat the '${
+									nestedFields
+										.slice(0, i + 1)
+										.join('.')
+								}' ` + `field as a scalar as well as a relation.`,
+							)
+						}
+					} else {
+						const newWhere = {}
+						nestedWhere[nestedField] = newWhere
+						nestedWhere = newWhere
+					}
+				}
+			}
+		} while (this.consumeIf('Comma'))
+		this.consume('RightParenthesis')
+
+		return where
+	}
+
+	private orderBy(): Input.OrderBy<`${Input.OrderDirection}`>[] {
+		const order: Input.OrderBy<`${Input.OrderDirection}`>[] = []
+
+		do {
+			const fieldNames: FieldName[] = [this.fieldIdentifier()]
+			while (this.consumeIf('Dot')) {
+				fieldNames.push(this.fieldIdentifier())
+			}
+			const literal = this.isNext(...identifierStart) ? this.identifier() : undefined
+
+			let orderDirection: `${Input.OrderDirection}`
+			if (literal) {
+				if (literal !== 'asc' && literal !== 'desc' && literal !== 'ascNullsFirst' && literal !== 'descNullsLast') {
+					throw new QueryLanguageError(`The only valid order directions are 'asc', 'desc', 'ascNullsFirst' and 'descNullsLast'.`)
+				}
+				orderDirection = literal
+			} else {
+				orderDirection = 'asc'
+			}
+			let orderBy: Input.FieldOrderBy<`${Input.OrderDirection}`> = orderDirection
+
+			for (let i = fieldNames.length - 1; i >= 0; i--) {
+				orderBy = { [fieldNames[i]]: orderBy }
+			}
+			order.push(orderBy as Input.OrderBy<`${Input.OrderDirection}`>)
+		} while (this.consumeIf('Comma'))
+
+		return order
+	}
+
+	private taggedMap(): ParsedTaggedMap {
+		const name = this.pageName()
+		return {
+			name,
+			entries: this.isNext('LeftParenthesis') ? this.taggedMapEntries() : [],
+		}
+	}
+
+	private taggedMapEntries(): ParsedTaggedMapEntry[] {
+		this.consume('LeftParenthesis')
+		const entries: ParsedTaggedMapEntry[] = []
+		do {
+			entries.push(this.taggedMapEntry())
+		} while (this.consumeIf('Comma'))
+		this.consume('RightParenthesis')
+
+		return entries
+	}
+
+	private taggedMapEntry(): ParsedTaggedMapEntry {
+		const variableName = this.consume('Identifier').image
+		this.consume('Colon')
+		let value: ParsedTaggedMapLiteralValue | ParsedTaggedMapVariableValue
+		if (this.isNext('StringLiteral', 'NumberLiteral')) {
+			value = this.taggedMapLiteralValue()
+		} else if (this.isNext('DollarSign')) {
+			value = this.taggedMapVariableValue()
+		} else {
+			throw this.unexpected('a string, a number or a variable')
+		}
+
+		return {
+			key: variableName,
+			value,
+		}
+	}
+
+	private taggedMapLiteralValue(): ParsedTaggedMapLiteralValue {
+		return {
+			type: 'literal',
+			value: this.isNext('StringLiteral') ? this.string() : this.number(),
+		}
+	}
+
+	private taggedMapVariableValue(): ParsedTaggedMapVariableValue {
+		this.consume('DollarSign')
+		const start = this.position
+		this.relativeSingleField()
+		const field = this.tokens.slice(start, this.position).map(it => it.image).join('')
+
+		return {
+			type: 'variable',
+			value: field,
+		}
+	}
+
+	private primaryValue(): Input.PrimaryValue {
+		if (this.isNext('StringLiteral')) {
+			return this.string()
+		}
+		if (this.isNext('NumberLiteral')) {
+			return this.number()
+		}
+		if (this.isNext(...identifierStart)) {
+			return this.identifier()
+		}
+		if (this.isNext('DollarSign')) {
+			const variableValue = this.variable()
+			if (typeof variableValue === 'string' || typeof variableValue === 'number') {
+				return variableValue
+			}
+			throw new QueryLanguageError(
+				`A variable can resolve to a literal, string or a number, not ${typeof variableValue}`,
+			)
+		}
+		throw this.unexpected(`a value`)
+	}
+
+	private fieldIdentifierWithOptionalModifier(): { name: FieldName; modifier?: string } {
+		const fieldIdentifier = this.fieldIdentifier()
+		let modifier: string | undefined
+		if (this.consumeIf('Colon')) {
+			modifier = this.identifier()
+		}
+		return { name: fieldIdentifier, modifier }
+	}
+
+	private fieldIdentifier(): FieldName {
+		return this.identifier()
+	}
+
+	private identifier(): string {
+		// Accepting an EntityIdentifier is a temporary hack to allow for literals that start with an uppercase letter… 🙈
+		if (this.isNext(...identifierStart)) {
+			return this.tokens[this.position++].image
+		}
+		throw this.unexpected('an identifier')
+	}
+
+	private pageName(): string {
+		const parts: string[] = [this.consume('Identifier').image]
+
+		while (this.consumeIf('Slash')) {
+			parts.push(this.consume('Identifier').image)
+		}
+
+		return parts.join('/')
+	}
+
+	private entityIdentifier(): EntityName {
+		if (this.isNext('EntityIdentifier')) {
+			return this.consume('EntityIdentifier').image
+		}
+		if (this.isNext('DollarSign')) {
+			const variable = this.variable()
+			if (!(typeof variable === 'string') || !TokenRegExps.entityIdentifier.test(variable)) {
+				throw new QueryLanguageError(`The value of the variable $${variable} is not a valid entity identifier.`)
+			}
+			return variable
+		}
+		throw this.unexpected('an entity name')
+	}
+
+	private string(): string {
+		const image = this.consume('StringLiteral').image
+		// Only the first occurrence of each escape is unescaped; existing expressions rely on this behaviour.
+		return image
+			.substring(1, image.length - 1)
+			.replace("\\'", "'")
+			.replace(`\\"`, `"`)
+			.replace('\\b', '\b')
+			.replace('\\f', '\f')
+			.replace('\\n', '\n')
+			.replace('\\r', '\r')
+			.replace('\\t', '\t')
+			.replace('\\v', '\v')
+	}
+
+	private number(): number {
+		return parseFloat(this.consume('NumberLiteral').image)
+	}
+
+	private variable(): Environment.ResolvedValue {
+		this.consume('DollarSign')
+		const variableName = this.consume('Identifier').image
+
+		if (import.meta.env.DEV && variableName === 'rootWhereAsFilter') {
+			console.warn('$rootWhereAsFilter is deprecated, use $rootFilter')
+		}
+		switch (variableName) {
+			case 'rootWhereAsFilter':
+			case 'rootFilter':
+				return this.environment.getSubTree().filter
+		}
+
+		if (this.environment.hasVariable(variableName)) {
+			return this.environment.getVariable(variableName)
+		}
+		if (this.environment.hasParameter(variableName)) {
+			return this.environment.getParameter(variableName)
+		}
+		if (this.environment.hasDimension(variableName)) {
+			const dimensionValue = this.environment.getDimension(variableName)
+			if (dimensionValue.length > 1) {
+				throw new BindingError(
+					`The variable $${variableName} resolved to a dimension which exists but contains ${dimensionValue.length} values. It has to contain exactly one. `
+						+ `Perhaps you forgot to set the 'maxItems' prop of your DimensionsSwitcher?`,
+				)
+			}
+			return dimensionValue[0]
+		}
+
+		throw new QueryLanguageError(`Undefined variable $${variableName}.`)
 	}
 }
 

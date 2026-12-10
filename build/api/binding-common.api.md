@@ -5,14 +5,12 @@
 ```ts
 
 import { ContentQueryBuilder } from '@contember/client-content';
-import { EmbeddedActionsParser } from 'chevrotain';
 import { generateUuidV4 as generateUuid } from '@contember/utilities';
 import type { GraphQlClient } from '@contember/client';
 import type { GraphQlClientRequestOptions } from '@contember/client';
 import { Input } from '@contember/client';
 import { MutationResult } from '@contember/client';
 import type { Result } from '@contember/client';
-import { TokenType } from 'chevrotain';
 import { TransactionResult } from '@contember/client';
 
 // @public (undocumented)
@@ -1080,7 +1078,7 @@ export interface ParentEntityParameters {
 }
 
 // @public
-export class Parser extends EmbeddedActionsParser {
+export class Parser {
     // (undocumented)
     static parseQueryLanguageExpression<E extends Parser.EntryPoint>(input: string, entry: E, environment: Environment): Parser.ParserResult[E];
 }
@@ -1767,9 +1765,6 @@ export type SugaredUniqueWhere = UniqueWhere | string;
 export const throwBindingError: (message: string) => never;
 
 // @public (undocumented)
-export const tokenList: TokenType[];
-
-// @public (undocumented)
 export namespace TokenRegExps {
     const // (undocumented)
     entityIdentifier: RegExp;
@@ -1778,36 +1773,6 @@ export namespace TokenRegExps {
     const // (undocumented)
     dotSeparatedIdentifier: RegExp;
 }
-
-// @public (undocumented)
-export const tokens: {
-    WhiteSpace: TokenType;
-    EntityIdentifier: TokenType;
-    Identifier: TokenType;
-    DollarSign: TokenType;
-    Dot: TokenType;
-    Comma: TokenType;
-    Colon: TokenType;
-    Slash: TokenType;
-    NumberLiteral: TokenType;
-    StringLiteral: TokenType;
-    LeftParenthesis: TokenType;
-    RightParenthesis: TokenType;
-    LeftBracket: TokenType;
-    RightBracket: TokenType;
-    NotEquals: TokenType;
-    True: TokenType;
-    False: TokenType;
-    Null: TokenType;
-    Equals: TokenType;
-    Not: TokenType;
-    And: TokenType;
-    Or: TokenType;
-    LowerEqual: TokenType;
-    GreaterEqual: TokenType;
-    LowerThan: TokenType;
-    GreaterThan: TokenType;
-};
 
 // @public (undocumented)
 export class TreeNodeEnvironmentFactory {

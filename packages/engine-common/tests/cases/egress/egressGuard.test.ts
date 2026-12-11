@@ -140,13 +140,3 @@ describe('EgressGuard.fetch', () => {
 		hanging.server.close()
 	})
 })
-
-describe('EgressGuard.httpOptions', () => {
-	test('refuses a disallowed URL before a client issues the request', () => {
-		const guard = new EgressGuard(new EgressPolicy({ allowHttp: false, allowlist: [] }), createLogger(new TestLoggerHandler()))
-		expect(() => guard.httpOptions(new URL('http://example.com/'))).toThrow('Only https:// URLs are allowed')
-		expect(() => guard.httpOptions(new URL('https://169.254.169.254/'))).toThrow('non-public address')
-		expect(guard.httpOptions(new URL('https://example.com/')).lookup).toBeFunction()
-		guard.dispose()
-	})
-})

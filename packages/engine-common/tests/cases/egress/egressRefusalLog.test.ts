@@ -20,15 +20,18 @@ const startServer = async (handler: (req: http.IncomingMessage, res: http.Server
 describe('egress refusal log', () => {
 	let target: Awaited<ReturnType<typeof startServer>>
 	let redirector: Awaited<ReturnType<typeof startServer>>
+	let oddStatus: Awaited<ReturnType<typeof startServer>>
 
 	beforeAll(async () => {
 		target = await startServer((req, res) => res.writeHead(200).end())
 		redirector = await startServer((req, res) => res.writeHead(307, { location: `http://127.0.0.1:${target.port}/hook?token=secret-token` }).end())
+		oddStatus = await startServer((req, res) => res.writeHead(700).end())
 	})
 
 	afterAll(() => {
 		target.server.close()
 		redirector.server.close()
+		oddStatus.server.close()
 	})
 
 	const setup = (allowlist: string[] = [], allowHttp = true) => {
@@ -115,21 +118,35 @@ describe('egress refusal log', () => {
 		strict.guard.dispose()
 
 		const { guard, fallback } = setup(['localhost'])
-		await expect(guard.fetchFor('webhook')(`http://localhost:${redirector.port}/`, { redirect: 'error' })).rejects.toBeInstanceOf(EgressError)
+		await expect(guard.fetchFor('webhook')(`http://LocalHost.:${redirector.port}/`, { redirect: 'error' })).rejects.toBeInstanceOf(EgressError)
 		expect(fallback.messages[0].ownAttributes).toMatchObject({ reason: 'redirect', host: 'localhost' })
 		guard.dispose()
 	})
 
-	test('an allowed request and a failure that is not a refusal log nothing', async () => {
+	test('an unexpected status names the host', async () => {
 		const { guard, fallback } = setup(['localhost'])
+
+		await expect(guard.fetchFor('webhook')(`http://localhost:${oddStatus.port}/hook?token=secret-token`, {})).rejects.toBeInstanceOf(EgressError)
+
+		expect(fallback.messages.map(it => it.ownAttributes)).toEqual([{
+			purpose: 'webhook',
+			reason: 'unexpected-status',
+			host: 'localhost',
+			address: undefined,
+			addressClass: undefined,
+			errorMessage: 'Unexpected HTTP status 700',
+		}])
+		guard.dispose()
+	})
+
+	test('an allowed request and a failure that is not a refusal log nothing', async () => {
+		const { guard, fallback } = setup(['localhost', '127.0.0.1'])
 
 		const response = await guard.fetchFor('webhook')(`http://localhost:${target.port}/hook`, {})
 		expect(response.status).toBe(200)
 
-		const closed = await startServer(() => {})
-		closed.server.close()
-		await new Promise(resolve => closed.server.once('close', resolve))
-		await expect(guard.fetchFor('webhook')(`http://localhost:${closed.port}/hook`, {})).rejects.not.toBeInstanceOf(EgressError)
+		// Port 1 (tcpmux) is privileged and never served here, so the connection is refused.
+		await expect(guard.fetchFor('webhook')('http://127.0.0.1:1/hook', {})).rejects.not.toBeInstanceOf(EgressError)
 
 		expect(fallback.messages).toEqual([])
 		guard.dispose()

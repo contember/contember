@@ -60,6 +60,8 @@ describe('EgressPolicy addresses', () => {
 		['ff02::1', 'private-address', 'multicast'],
 		['2001:db8::1', 'private-address', 'documentation'],
 		['2002:7f00:1::1', 'private-address', '6to4'],
+		['64:ff9b::a9fe:a9fe', 'metadata-address', 'nat64'],
+		['2002:a9fe:a9fe::1', 'metadata-address', '6to4'],
 		['100::1', 'private-address', 'non-global'],
 	])('reports %s as %s, class %s', (address, reason, addressClass) => {
 		expect(refusalOf(address)).toEqual({ reason, host: 'example.com', address, addressClass })

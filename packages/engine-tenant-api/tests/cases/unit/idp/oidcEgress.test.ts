@@ -56,9 +56,15 @@ describe('OIDCProvider and the egress guard', () => {
 
 	test('with the guard, discovery of a non-public IdP is refused', async () => {
 		const before = requested.length
-		const provider = new OIDCProvider(createEgressGuard({ guard: true, allowHttp: true }, createLogger(new TestLoggerHandler())), null)
+		const refusals = new TestLoggerHandler()
+		const provider = new OIDCProvider(createEgressGuard({ guard: true, allowHttp: true }, createLogger(refusals)), null)
 		await expect(provider.initAuth(configuration(), initData)).rejects.toThrow('non-public address')
 		expect(requested.length).toBe(before)
+		expect(refusals.messages.map(it => [it.ownAttributes.purpose, it.ownAttributes.reason, it.ownAttributes.host])).toEqual([[
+			'oidc',
+			'private-address',
+			'localhost',
+		]])
 	})
 
 	describe('with the guard allowing only the discovery host', () => {

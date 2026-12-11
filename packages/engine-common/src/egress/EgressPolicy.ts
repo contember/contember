@@ -58,11 +58,20 @@ const NON_GLOBAL_IPV6: readonly [string, number, EgressAddressClass][] = [
 	['ff00::', 8, 'multicast'],
 ]
 
-// Cloud instance and task metadata endpoints (AWS, GCP, Azure; ECS; AWS over IPv6): refused like any link-local
-// address, but reported apart because reaching one means a credential theft attempt rather than a misconfiguration.
-const METADATA_ADDRESSES: readonly string[] = ['169.254.169.254', '169.254.170.2', 'fd00:ec2::254']
+// Cloud instance and task metadata endpoints (AWS, GCP, Azure; ECS; AWS over IPv6), also embedded in NAT64 and 6to4:
+// refused like any non-public address, but reported apart because reaching one means a credential theft attempt.
+const METADATA_NETWORKS: readonly [string, number][] = [
+	['169.254.169.254', 32],
+	['169.254.170.2', 32],
+	['fd00:ec2::254', 128],
+	['64:ff9b::a9fe:a9fe', 128],
+	['64:ff9b::a9fe:aa02', 128],
+	['2002:a9fe:a9fe::', 48],
+	['2002:a9fe:aa02::', 48],
+]
 
-const normalizeHost = (host: string): string => host.toLowerCase().replace(/^\[(.*)]$/, '$1').replace(/\.$/, '')
+/** A host name as refusals and the allowlist compare it: lower case, without IPv6 brackets or a trailing dot. */
+export const normalizeHost = (host: string): string => host.toLowerCase().replace(/^\[(.*)]$/, '$1').replace(/\.$/, '')
 
 const ipFamily = (address: string): 'ipv4' | 'ipv6' | null => {
 	const version = isIP(address)
@@ -132,8 +141,8 @@ export class EgressPolicy {
 			this.classList(addressClass).addSubnet(network, prefix, 'ipv6')
 		}
 		// An IPv4-mapped IPv6 address matches the IPv4 rules too, so it reports the class of the address it embeds.
-		for (const address of METADATA_ADDRESSES) {
-			this.metadata.addAddress(address, isIPv4(address) ? 'ipv4' : 'ipv6')
+		for (const [network, prefix] of METADATA_NETWORKS) {
+			this.metadata.addSubnet(network, prefix, isIPv4(network) ? 'ipv4' : 'ipv6')
 		}
 		this.globalUnicastIpv6.addSubnet(GLOBAL_UNICAST_IPV6[0], GLOBAL_UNICAST_IPV6[1], 'ipv6')
 

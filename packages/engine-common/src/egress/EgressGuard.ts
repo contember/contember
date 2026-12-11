@@ -3,7 +3,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { LookupFunction } from 'node:net'
 import { Logger, tryGetLogger } from '@contember/logger'
-import { EgressError, EgressPolicy } from './EgressPolicy.js'
+import { EgressError, EgressPolicy, normalizeHost } from './EgressPolicy.js'
 
 /** What an outgoing request is for; reported with each refusal. */
 export type EgressPurpose = 'webhook' | 'oidc' | 'mailer'
@@ -21,11 +21,6 @@ export interface EgressRequestInit {
 }
 
 export type EgressFetch = (url: string, init: EgressRequestInit) => Promise<Response>
-
-export interface EgressHttpOptions {
-	readonly agent: http.Agent
-	readonly lookup: LookupFunction
-}
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304])
@@ -53,7 +48,7 @@ export class EgressGuard {
 				}
 				try {
 					if (addresses.length === 0) {
-						throw new EgressError(`${hostname} did not resolve`, { reason: 'unresolved', host: hostname })
+						throw new EgressError(`${hostname} did not resolve`, { reason: 'unresolved', host: normalizeHost(hostname) })
 					}
 					for (const address of addresses) {
 						this.policy.checkAddress(hostname, address.address)
@@ -71,15 +66,6 @@ export class EgressGuard {
 		}
 		this.httpsAgent = new https.Agent({ keepAlive: false, lookup: this.lookup })
 		this.httpAgent = new http.Agent({ keepAlive: false, lookup: this.lookup })
-	}
-
-	/** Options for a client that issues its own `node:http(s)` requests; throws when the URL itself is not allowed. */
-	public httpOptions(url: URL): EgressHttpOptions {
-		this.policy.checkUrl(url)
-		return {
-			agent: url.protocol === 'https:' ? this.httpsAgent : this.httpAgent,
-			lookup: this.lookup,
-		}
 	}
 
 	/**
@@ -111,10 +97,10 @@ export class EgressGuard {
 				return response
 			}
 			if (init.redirect === 'error') {
-				throw new EgressError(`${url.origin} responded with a redirect`, { reason: 'redirect', host: url.hostname })
+				throw new EgressError(`${url.origin} responded with a redirect`, { reason: 'redirect', host: normalizeHost(url.hostname) })
 			}
 			if (redirects >= MAX_REDIRECTS) {
-				throw new EgressError(`Too many redirects from ${url.origin}`, { reason: 'redirect', host: url.hostname })
+				throw new EgressError(`Too many redirects from ${url.origin}`, { reason: 'redirect', host: normalizeHost(url.hostname) })
 			}
 			const next = this.parseUrl(location, url)
 			if (
@@ -201,7 +187,7 @@ export class EgressGuard {
 						return
 					}
 					try {
-						const response = this.createResponse(res, Buffer.concat(chunks))
+						const response = this.createResponse(url, res, Buffer.concat(chunks))
 						settled = true
 						signal?.removeEventListener('abort', onAbort)
 						resolve(response)
@@ -216,10 +202,10 @@ export class EgressGuard {
 		})
 	}
 
-	private createResponse(res: http.IncomingMessage, body: Buffer): Response {
+	private createResponse(url: URL, res: http.IncomingMessage, body: Buffer): Response {
 		const status = res.statusCode ?? 0
 		if (status < 200 || status > 599) {
-			throw new EgressError(`Unexpected HTTP status ${status}`, { reason: 'unexpected-status' })
+			throw new EgressError(`Unexpected HTTP status ${status}`, { reason: 'unexpected-status', host: normalizeHost(url.hostname) })
 		}
 		const headers = new Headers()
 		for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {

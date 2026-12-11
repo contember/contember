@@ -3,6 +3,7 @@ import * as SMTPTransport from 'nodemailer/lib/smtp-transport'
 import * as SMTPPool from 'nodemailer/lib/smtp-pool'
 import * as SendmailTransport from 'nodemailer/lib/sendmail-transport'
 import * as SESTransport from 'nodemailer/lib/ses-transport'
+import { EgressFetch, EgressGuard } from '@contember/engine-common'
 import { logger } from '@contember/logger'
 import mustache from 'mustache'
 import { MailTemplateIdentifier } from '../model/index.js'
@@ -87,6 +88,7 @@ export class NodeMailer implements Mailer {
 
 export class WebhookMailer implements Mailer {
 	constructor(
+		private readonly fetch: EgressFetch,
 		private readonly from: string | undefined,
 		private readonly url: string,
 		private readonly headers: Record<string, string> = {},
@@ -94,7 +96,7 @@ export class WebhookMailer implements Mailer {
 	}
 
 	public async send(message: MailMessage): Promise<SentInfo> {
-		const response = await fetch(this.url, {
+		const response = await this.fetch(this.url, {
 			method: 'POST',
 			body: JSON.stringify({ ...message, from: message.from || this.from }),
 			headers: {
@@ -111,11 +113,12 @@ export class WebhookMailer implements Mailer {
 	}
 }
 
-export const createMailer = (options: MailerOptions): Mailer => {
+/** A webhook mailer goes through the egress guard when the operator enabled it, otherwise through the global `fetch`. */
+export const createMailer = (options: MailerOptions, egressGuard: EgressGuard | null): Mailer => {
 	const { from, ...transportOptions } = options
 	if ('webhook' in transportOptions) {
 		const config = typeof transportOptions.webhook === 'string' ? { url: transportOptions.webhook } : transportOptions.webhook
-		return new WebhookMailer(from, config.url, config.headers)
+		return new WebhookMailer(egressGuard?.fetch ?? fetch, from, config.url, config.headers)
 	}
 
 	return new NodeMailer(from, createTransport(transportOptions as any))

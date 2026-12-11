@@ -194,7 +194,7 @@ export class TenantContainerFactory {
 	createBuilder(args: TenantContainerArgs) {
 		return new Builder({})
 			.addService('providers', () => ({ ...this.providers, ...args.cryptoProviders }))
-			.addService('mailer', () => createMailer(args.mailOptions))
+			.addService('mailer', () => createMailer(args.mailOptions, this.egressGuard))
 			.addService('projectSchemaResolver', () => args.projectSchemaResolver)
 			.addService('templateRenderer', () => new TemplateRenderer())
 			.addService('permissions', () => new PermissionsFactory().create())

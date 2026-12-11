@@ -44,20 +44,14 @@ test('a failed SMTP delivery logs the mail with its token masked', async () => {
 })
 
 test('a failed webhook delivery logs the mail with its token masked', async () => {
-	const originalFetch = globalThis.fetch
-	globalThis.fetch = Object.assign(async () => new Response(null, { status: 502 }), { preconnect: originalFetch.preconnect })
-	try {
-		const handler = new TestLoggerHandler()
-		const mailer = new WebhookMailer('engine@example.com', 'https://mail.example.com/send')
-		const result = await createLogger(handler).scope(() => mailer.send(message))
+	const handler = new TestLoggerHandler()
+	const mailer = new WebhookMailer(async () => new Response(null, { status: 502 }), 'engine@example.com', 'https://mail.example.com/send')
+	const result = await createLogger(handler).scope(() => mailer.send(message))
 
-		expect(result.error).toBeDefined()
-		expect(handler.messages).toHaveLength(1)
-		expect(handler.messages[0].ownAttributes.mail).toEqual(maskedMail)
-		expect(loggedText(handler)).not.toContain('reset-token-value')
-	} finally {
-		globalThis.fetch = originalFetch
-	}
+	expect(result.error).toBeDefined()
+	expect(handler.messages).toHaveLength(1)
+	expect(handler.messages[0].ownAttributes.mail).toEqual(maskedMail)
+	expect(loggedText(handler)).not.toContain('reset-token-value')
 })
 
 test('a logged mail masks a secret also where the template rendered it HTML-escaped, URL- or form-encoded', async () => {

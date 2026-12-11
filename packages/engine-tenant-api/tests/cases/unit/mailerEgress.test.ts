@@ -63,7 +63,7 @@ describe('webhook mailer and the egress guard', () => {
 	})
 
 	const secretUrl = 'https://user:s3cret@mail.example.com/send?key=webhook-secret'
-	// The error shapes the runtimes produce: Bun keeps the URL in `path`, Node in the message, with the code on `cause`.
+	// Runtime error shapes: Bun keeps the URL in `path`; Node puts the code on `cause` and, for a bad URL, the URL in the message.
 	const runtimeFailures: [string, () => Error, Record<string, unknown>][] = [
 		[
 			'Bun',

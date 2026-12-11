@@ -129,8 +129,8 @@ export class WebhookMailer implements Mailer {
 }
 
 /**
- * A fetch error as it may be logged. Runtimes put the request URL, credentials and query included, into the message or `path`
- * and a bad header value into the message, so only an egress refusal, whose message names the host alone, keeps its message.
+ * A fetch error as it may be logged. A runtime may put the request URL (credentials and query included) or a bad header value
+ * into the message or `path`; only an egress refusal keeps its message, which names a host, origin or address, never more.
  */
 const describeFetchError = (e: unknown): Record<string, unknown> => {
 	if (e instanceof EgressError) {

@@ -54,6 +54,27 @@ test('a failed webhook delivery logs the mail with its token masked', async () =
 	expect(loggedText(handler)).not.toContain('reset-token-value')
 })
 
+test('a failed webhook delivery whose response body fails to cancel still resolves with one log entry', async () => {
+	const handler = new TestLoggerHandler()
+	let cancelled = false
+	const body = new ReadableStream({
+		cancel: () => {
+			cancelled = true
+			return Promise.reject(new Error('cancel failed'))
+		},
+	})
+	const mailer = new WebhookMailer(
+		async () => new Response(body, { status: 502, statusText: 'Bad Gateway' }),
+		'engine@example.com',
+		'https://mail.example.com/send',
+	)
+	const result = await createLogger(handler).scope(() => mailer.send(message))
+
+	expect(result).toEqual({ error: 'Bad Gateway' })
+	expect(cancelled).toBe(true)
+	expect(handler.messages).toHaveLength(1)
+})
+
 test('a logged mail masks a secret also where the template rendered it HTML-escaped, URL- or form-encoded', async () => {
 	const handler = new TestLoggerHandler()
 	const transport = createTransport({

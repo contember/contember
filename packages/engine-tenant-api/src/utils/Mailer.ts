@@ -96,21 +96,47 @@ export class WebhookMailer implements Mailer {
 	}
 
 	public async send(message: MailMessage): Promise<SentInfo> {
-		const response = await this.fetch(this.url, {
-			method: 'POST',
-			body: JSON.stringify({ ...message, from: message.from || this.from }),
-			headers: {
-				...this.headers,
-				'Content-Type': 'application/json',
-			},
-		})
-		if (!response.ok) {
-			logger.error('Mail sending failed', { mail: maskMailMessage(message), response })
-			return { error: response.statusText }
+		// A failure resolves with `error`, as in NodeMailer: callers mail only existing accounts, so a rejection would reveal one.
+		try {
+			const response = await this.fetch(this.url, {
+				method: 'POST',
+				body: JSON.stringify({ ...message, from: message.from || this.from }),
+				headers: {
+					...this.headers,
+					'Content-Type': 'application/json',
+				},
+			})
+			if (!response.ok) {
+				logger.error('Mail sending failed', { mail: maskMailMessage(message), webhookHost: this.getHost(), status: response.status })
+				return { error: response.statusText }
+			}
+			await response.text()
+			return {}
+		} catch (e) {
+			logger.error('Mail sending failed', { mail: maskMailMessage(message), webhookHost: this.getHost(), error: describeFetchError(e) })
+			return { error: e }
 		}
-		await response.text()
-		return {}
 	}
+
+	private getHost(): string | undefined {
+		try {
+			return new URL(this.url).host
+		} catch {
+			return undefined
+		}
+	}
+}
+
+/**
+ * A fetch error as it may be logged: the runtime attaches the full request URL (`path`), whose query may carry a webhook secret.
+ * An egress refusal needs no detail here, the guard logs its reason itself.
+ */
+const describeFetchError = (e: unknown): Record<string, unknown> => {
+	if (!(e instanceof Error)) {
+		return { message: String(e) }
+	}
+	const code = 'code' in e && typeof e.code === 'string' ? e.code : undefined
+	return { name: e.name, message: e.message, code }
 }
 
 /** A webhook mailer goes through the egress guard when the operator enabled it, otherwise through the global `fetch`. */

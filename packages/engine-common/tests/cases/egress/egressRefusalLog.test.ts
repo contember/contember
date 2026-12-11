@@ -25,7 +25,9 @@ describe('egress refusal log', () => {
 	beforeAll(async () => {
 		target = await startServer((req, res) => res.writeHead(200).end())
 		redirector = await startServer((req, res) => res.writeHead(307, { location: `http://127.0.0.1:${target.port}/hook?token=secret-token` }).end())
-		oddStatus = await startServer((req, res) => res.writeHead(700).end())
+		oddStatus = await startServer((req, res) =>
+			req.url === '/bad-location' ? res.writeHead(302, { location: 'http://[bad' }).end() : res.writeHead(700).end()
+		)
 	})
 
 	afterAll(() => {
@@ -120,6 +122,22 @@ describe('egress refusal log', () => {
 		const { guard, fallback } = setup(['localhost'])
 		await expect(guard.fetchFor('webhook')(`http://LocalHost.:${redirector.port}/`, { redirect: 'error' })).rejects.toBeInstanceOf(EgressError)
 		expect(fallback.messages[0].ownAttributes).toMatchObject({ reason: 'redirect', host: 'localhost' })
+		guard.dispose()
+	})
+
+	test('an unparsable redirect names the host that sent it', async () => {
+		const { guard, fallback } = setup(['localhost'])
+
+		await expect(guard.fetchFor('webhook')(`http://localhost:${oddStatus.port}/bad-location`, {})).rejects.toBeInstanceOf(EgressError)
+
+		expect(fallback.messages.map(it => it.ownAttributes)).toEqual([{
+			purpose: 'webhook',
+			reason: 'invalid-url',
+			host: 'localhost',
+			address: undefined,
+			addressClass: undefined,
+			errorMessage: 'Invalid URL',
+		}])
 		guard.dispose()
 	})
 

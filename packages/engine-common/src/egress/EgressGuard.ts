@@ -145,7 +145,8 @@ export class EgressGuard {
 		try {
 			url = new URL(value, base)
 		} catch {
-			throw new EgressError('Invalid URL', { reason: 'invalid-url' })
+			// For a redirect, the host that sent the unparsable Location.
+			throw new EgressError('Invalid URL', { reason: 'invalid-url', host: base ? normalizeHost(base.hostname) : undefined })
 		}
 		this.policy.checkUrl(url)
 		return url

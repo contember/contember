@@ -129,6 +129,7 @@ export class EgressPolicy {
 	private readonly allowHttp: boolean
 
 	constructor(config: EgressPolicyConfig) {
+		// An IPv4-mapped IPv6 address matches the IPv4 rules too, so it reports the class of the address it embeds.
 		for (const [network, prefix, addressClass] of SPECIAL_PURPOSE_IPV4) {
 			this.specialPurpose.addSubnet(network, prefix, 'ipv4')
 			this.classList(addressClass).addSubnet(network, prefix, 'ipv4')
@@ -140,7 +141,6 @@ export class EgressPolicy {
 		for (const [network, prefix, addressClass] of NON_GLOBAL_IPV6) {
 			this.classList(addressClass).addSubnet(network, prefix, 'ipv6')
 		}
-		// An IPv4-mapped IPv6 address matches the IPv4 rules too, so it reports the class of the address it embeds.
 		for (const [network, prefix] of METADATA_NETWORKS) {
 			this.metadata.addSubnet(network, prefix, isIPv4(network) ? 'ipv4' : 'ipv6')
 		}

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import http from 'node:http'
 import { createEgressGuard, EgressError } from '@contember/engine-common'
 import { createLogger, Logger, TestLoggerHandler } from '@contember/logger'
-import { createMailer, Mailer, MailMessage, SentInfo } from '../../../src/utils/Mailer.js'
+import { createMailer, Mailer, MailMessage, SentInfo, WebhookMailer } from '../../../src/utils/Mailer.js'
 
 const message: MailMessage = { to: 'john@example.com', subject: 'Password reset', html: '<p>Reset</p>' }
 
@@ -62,18 +62,39 @@ describe('webhook mailer and the egress guard', () => {
 		expect(target.received.length).toBe(before + 1)
 	})
 
-	test('a network failure resolves with an error and logs neither the path nor the query of the webhook URL', async () => {
-		const closed = await startServer((req, res) => res.end())
-		closed.server.close()
-		const logged = new TestLoggerHandler()
-		const result = await send(createLogger(logged), createMailer({ webhook: `http://127.0.0.1:${closed.port}/send?key=webhook-secret` }, null))
-		expect(result.error).toBeInstanceOf(Error)
-		expect(logged.messages).toHaveLength(1)
-		expect(logged.messages[0].message).toStartWith('Mail sending failed')
-		expect(logged.messages[0].ownAttributes.webhookHost).toBe(`127.0.0.1:${closed.port}`)
-		expect(logged.messages[0].error).toEqual(expect.objectContaining({ code: 'ECONNREFUSED' }))
-		expect(loggedText(logged)).not.toMatch(/webhook-secret|\/send/)
-	})
+	const secretUrl = 'https://user:s3cret@mail.example.com/send?key=webhook-secret'
+	// The error shapes the runtimes produce: Bun keeps the URL in `path`, Node in the message, with the code on `cause`.
+	const runtimeFailures: [string, () => Error, Record<string, unknown>][] = [
+		[
+			'Bun',
+			() => Object.assign(new TypeError('Unable to connect. Is the computer able to access the url?'), { code: 'ECONNREFUSED', path: secretUrl }),
+			{
+				name: 'TypeError',
+				code: 'ECONNREFUSED',
+			},
+		],
+		['Node', () => new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ECONNREFUSED ${secretUrl}`), { code: 'ECONNREFUSED' }) }), {
+			name: 'TypeError',
+			causeCode: 'ECONNREFUSED',
+		}],
+		['Node, a URL with credentials', () => new TypeError(`Request cannot be constructed from a URL that includes credentials: ${secretUrl}`), {
+			name: 'TypeError',
+		}],
+	]
+	test.each(runtimeFailures)(
+		'a network failure (%s) resolves with an error and logs no part of the webhook URL but its host',
+		async (_runtime, createError, logged) => {
+			const handler = new TestLoggerHandler()
+			const mailer = new WebhookMailer(() => Promise.reject(createError()), 'engine@example.com', secretUrl)
+			const result = await send(createLogger(handler), mailer)
+			expect(result.error).toBeInstanceOf(TypeError)
+			expect(handler.messages).toHaveLength(1)
+			expect(handler.messages[0].message).toBe('Mail sending failed')
+			expect(handler.messages[0].ownAttributes.webhookHost).toBe('mail.example.com')
+			expect(handler.messages[0].error).toEqual(logged)
+			expect(loggedText(handler)).not.toMatch(/webhook-secret|s3cret|\/send/)
+		},
+	)
 
 	test('with the guard, a webhook mailer at a non-public address is refused before connecting', async () => {
 		const before = target.received.length

@@ -3,7 +3,7 @@ import * as SMTPTransport from 'nodemailer/lib/smtp-transport'
 import * as SMTPPool from 'nodemailer/lib/smtp-pool'
 import * as SendmailTransport from 'nodemailer/lib/sendmail-transport'
 import * as SESTransport from 'nodemailer/lib/ses-transport'
-import { EgressFetch, EgressGuard } from '@contember/engine-common'
+import { EgressError, EgressFetch, EgressGuard } from '@contember/engine-common'
 import { logger } from '@contember/logger'
 import mustache from 'mustache'
 import { MailTemplateIdentifier } from '../model/index.js'
@@ -108,6 +108,7 @@ export class WebhookMailer implements Mailer {
 			})
 			if (!response.ok) {
 				logger.error('Mail sending failed', { mail: maskMailMessage(message), webhookHost: this.getHost(), status: response.status })
+				await response.body?.cancel().catch(() => undefined)
 				return { error: response.statusText }
 			}
 			await response.text()
@@ -128,16 +129,21 @@ export class WebhookMailer implements Mailer {
 }
 
 /**
- * A fetch error as it may be logged: the runtime attaches the full request URL (`path`), whose query may carry a webhook secret.
- * An egress refusal needs no detail here, the guard logs its reason itself.
+ * A fetch error as it may be logged. Runtimes put the request URL, credentials and query included, into the message or `path`
+ * and a bad header value into the message, so only an egress refusal, whose message names the host alone, keeps its message.
  */
 const describeFetchError = (e: unknown): Record<string, unknown> => {
-	if (!(e instanceof Error)) {
-		return { message: String(e) }
+	if (e instanceof EgressError) {
+		return { name: e.name, message: e.message, reason: e.refusal.reason }
 	}
-	const code = 'code' in e && typeof e.code === 'string' ? e.code : undefined
-	return { name: e.name, message: e.message, code }
+	if (!(e instanceof Error)) {
+		return { type: typeof e }
+	}
+	return { name: e.name, code: readCode(e), causeCode: readCode(e.cause) }
 }
+
+const readCode = (value: unknown): string | undefined =>
+	typeof value === 'object' && value !== null && 'code' in value && typeof value.code === 'string' ? value.code : undefined
 
 /** A webhook mailer goes through the egress guard when the operator enabled it, otherwise through the global `fetch`. */
 export const createMailer = (options: MailerOptions, egressGuard: EgressGuard | null): Mailer => {

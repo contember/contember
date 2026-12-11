@@ -1,10 +1,21 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import http from 'node:http'
-import { createEgressGuard } from '@contember/engine-common'
-import { createLogger, TestLoggerHandler } from '@contember/logger'
-import { createMailer, MailMessage } from '../../../src/utils/Mailer.js'
+import { createEgressGuard, EgressError } from '@contember/engine-common'
+import { createLogger, Logger, TestLoggerHandler } from '@contember/logger'
+import { createMailer, Mailer, MailMessage, SentInfo, WebhookMailer } from '../../../src/utils/Mailer.js'
 
 const message: MailMessage = { to: 'john@example.com', subject: 'Password reset', html: '<p>Reset</p>' }
+
+// A refusal resolves like any failed delivery, so a caller cannot tell it from a sent mail.
+const expectRefused = (result: SentInfo) => {
+	expect(result.error).toBeInstanceOf(EgressError)
+	expect(result.error.message).toContain('non-public address')
+}
+
+// The engine sends mail inside a request-scoped logger, which a failed delivery is logged on.
+const send = (logger: Logger, mailer: Mailer): Promise<SentInfo> => logger.scope(() => mailer.send(message))
+
+const loggedText = (handler: TestLoggerHandler): string => JSON.stringify(handler.messages.map(it => [it.message, it.ownAttributes, it.error]))
 
 const startServer = async (handler: (req: http.IncomingMessage, res: http.ServerResponse) => void) => {
 	const received: string[] = []
@@ -51,32 +62,69 @@ describe('webhook mailer and the egress guard', () => {
 		expect(target.received.length).toBe(before + 1)
 	})
 
+	const secretUrl = 'https://user:s3cret@mail.example.com/send?key=webhook-secret'
+	// Runtime error shapes: Bun keeps the URL in `path`; Node puts the code on `cause` and, for a bad URL, the URL in the message.
+	const runtimeFailures: [string, () => Error, Record<string, unknown>][] = [
+		[
+			'Bun',
+			() => Object.assign(new TypeError('Unable to connect. Is the computer able to access the url?'), { code: 'ECONNREFUSED', path: secretUrl }),
+			{
+				name: 'TypeError',
+				code: 'ECONNREFUSED',
+			},
+		],
+		['Node', () => new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ECONNREFUSED ${secretUrl}`), { code: 'ECONNREFUSED' }) }), {
+			name: 'TypeError',
+			causeCode: 'ECONNREFUSED',
+		}],
+		['Node, a URL with credentials', () => new TypeError(`Request cannot be constructed from a URL that includes credentials: ${secretUrl}`), {
+			name: 'TypeError',
+		}],
+	]
+	test.each(runtimeFailures)(
+		'a network failure (%s) resolves with an error and logs no part of the webhook URL but its host',
+		async (_runtime, createError, logged) => {
+			const handler = new TestLoggerHandler()
+			const mailer = new WebhookMailer(() => Promise.reject(createError()), 'engine@example.com', secretUrl)
+			const result = await send(createLogger(handler), mailer)
+			expect(result.error).toBeInstanceOf(TypeError)
+			expect(handler.messages).toHaveLength(1)
+			expect(handler.messages[0].message).toBe('Mail sending failed')
+			expect(handler.messages[0].ownAttributes.webhookHost).toBe('mail.example.com')
+			expect(handler.messages[0].error).toEqual(logged)
+			expect(loggedText(handler)).not.toMatch(/webhook-secret|s3cret|\/send/)
+		},
+	)
+
 	test('with the guard, a webhook mailer at a non-public address is refused before connecting', async () => {
 		const before = target.received.length
-		const refusals = new TestLoggerHandler()
-		const guard = createEgressGuard({ guard: true, allowHttp: true }, createLogger(refusals))
-		await expect(createMailer({ webhook: `http://127.0.0.1:${target.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
-		await expect(createMailer({ webhook: 'http://169.254.169.254/send' }, guard).send(message)).rejects.toThrow('non-public address')
-		await expect(createMailer({ webhook: 'http://10.0.0.1/send' }, guard).send(message)).rejects.toThrow('non-public address')
+		const logged = new TestLoggerHandler()
+		const logger = createLogger(logged)
+		const guard = createEgressGuard({ guard: true, allowHttp: true }, logger)
+		expectRefused(await send(logger, createMailer({ webhook: `http://127.0.0.1:${target.port}/send` }, guard)))
+		expectRefused(await send(logger, createMailer({ webhook: 'http://169.254.169.254/send' }, guard)))
+		expectRefused(await send(logger, createMailer({ webhook: 'http://10.0.0.1/send?key=webhook-secret' }, guard)))
 		expect(target.received.length).toBe(before)
-		expect(refusals.messages.map(it => [it.ownAttributes.purpose, it.ownAttributes.reason, it.ownAttributes.host])).toEqual([
-			['mailer', 'private-address', '127.0.0.1'],
-			['mailer', 'metadata-address', '169.254.169.254'],
-			['mailer', 'private-address', '10.0.0.1'],
+		expect(logged.messages.filter(it => it.ownAttributes.purpose === 'mailer').map(it => [it.ownAttributes.reason, it.ownAttributes.host])).toEqual([
+			['private-address', '127.0.0.1'],
+			['metadata-address', '169.254.169.254'],
+			['private-address', '10.0.0.1'],
 		])
+		expect(logged.messages.filter(it => it.message.startsWith('Mail sending failed'))).toHaveLength(3)
+		expect(loggedText(logged)).not.toContain('webhook-secret')
 	})
 
 	test('with the guard, a host name resolving to a non-public address is refused before connecting', async () => {
 		const before = target.received.length
 		const guard = createEgressGuard({ guard: true, allowHttp: true }, createLogger(new TestLoggerHandler()))
-		await expect(createMailer({ webhook: `http://localhost:${target.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
+		expectRefused(await send(createLogger(new TestLoggerHandler()), createMailer({ webhook: `http://localhost:${target.port}/send` }, guard)))
 		expect(target.received.length).toBe(before)
 	})
 
 	test('with the guard, a redirect to a non-public address is refused', async () => {
 		const before = target.received.length
 		const guard = createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] }, createLogger(new TestLoggerHandler()))
-		await expect(createMailer({ webhook: `http://localhost:${redirector.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
+		expectRefused(await send(createLogger(new TestLoggerHandler()), createMailer({ webhook: `http://localhost:${redirector.port}/send` }, guard)))
 		expect(redirector.received.length).toBeGreaterThan(0)
 		expect(target.received.length).toBe(before)
 	})

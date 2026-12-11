@@ -4,6 +4,7 @@ import {
 	AclSchemaAccessNodeFactory,
 	createResolverContext,
 	Identity,
+	Mailer,
 	PermissionContext,
 	ProjectSchemaResolver,
 	ProjectScopeFactory,
@@ -57,6 +58,8 @@ export interface Test {
 	 * the A09 apply-time backstop.
 	 */
 	projectSchemaResolver?: ProjectSchemaResolver
+	/** Replaces the recording mailer, e.g. with a failing one; `sentMails` then stays empty. */
+	mailer?: Mailer
 }
 
 export const createUuidGenerator = () => {
@@ -152,7 +155,7 @@ export const executeTenantTest = async (test: Test) => {
 			dataSigner: null,
 			logger: createLogger(new JsonStreamLoggerHandler(process.stderr)),
 		})
-		.replaceService('mailer', () => mailer)
+		.replaceService('mailer', () => test.mailer ?? mailer)
 		.setupService('idpRegistry', reg => {
 			reg.registerHandler('mock', new IdPMock())
 		})

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { EgressError, EgressFetch, EgressGuard, EgressPolicy } from '@contember/engine-common'
+import { EgressError, EgressFetch, EgressGuard, EgressPolicy, EgressPurpose } from '@contember/engine-common'
+import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { IDPValidationError } from '../../../../src/model/service/idp/IDPValidationError.js'
 import { IDPSessionState } from '../../../../src/model/service/idp/IdentityProviderHandler.js'
 import { OIDCProvider } from '../../../../src/model/service/idp/providers/OIDCProvider.js'
@@ -10,21 +11,17 @@ import { configurationFor, signIn, startSignIn, useRuntimeGlobals } from './harn
 /** The real guard, recording every URL it is asked to check. */
 class RecordingEgressGuard extends EgressGuard {
 	public readonly checked: string[] = []
-	private readonly inner: EgressGuard
 
 	constructor(policy: EgressPolicy) {
-		super(policy)
-		this.inner = new EgressGuard(policy)
+		super(policy, createLogger(new TestLoggerHandler()))
 	}
 
-	override readonly fetch: EgressFetch = async (url, init) => {
-		this.checked.push(url)
-		return await this.inner.fetch(url, init)
-	}
-
-	override dispose(): void {
-		this.inner.dispose()
-		super.dispose()
+	override fetchFor(purpose: EgressPurpose): EgressFetch {
+		const inner = super.fetchFor(purpose)
+		return async (url, init) => {
+			this.checked.push(url)
+			return await inner(url, init)
+		}
 	}
 }
 

@@ -53,8 +53,9 @@ export class OIDCProvider implements IdentityProviderHandler<OIDCConfiguration> 
 		egressGuard: EgressGuard | null,
 		private readonly dataSigner: DataSigner | null,
 	) {
-		this.resolveJwks = createRemoteJwksResolver(egressGuard?.fetch)
-		this.fetch = egressGuard ? egressCustomFetch(egressGuard.fetch) : undefined
+		const egressFetch = egressGuard?.fetchFor('oidc')
+		this.resolveJwks = createRemoteJwksResolver(egressFetch)
+		this.fetch = egressFetch ? egressCustomFetch(egressFetch) : undefined
 	}
 
 	validateConfiguration = catchTypesafe(OIDCConfiguration, InvalidIDPConfigurationError)

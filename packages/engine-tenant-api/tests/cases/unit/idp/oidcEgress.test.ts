@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import http from 'node:http'
 import { createEgressGuard } from '@contember/engine-common'
+import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { OIDCProvider } from '../../../../src/model/service/idp/providers/OIDCProvider.js'
 import { OIDCConfiguration } from '../../../../src/model/service/idp/providers/OIDCTypes.js'
 import { useRuntimeGlobals } from '../oidcHarness/harness.js'
@@ -55,13 +56,16 @@ describe('OIDCProvider and the egress guard', () => {
 
 	test('with the guard, discovery of a non-public IdP is refused', async () => {
 		const before = requested.length
-		const provider = new OIDCProvider(createEgressGuard({ guard: true, allowHttp: true }), null)
+		const provider = new OIDCProvider(createEgressGuard({ guard: true, allowHttp: true }, createLogger(new TestLoggerHandler())), null)
 		await expect(provider.initAuth(configuration(), initData)).rejects.toThrow('non-public address')
 		expect(requested.length).toBe(before)
 	})
 
 	describe('with the guard allowing only the discovery host', () => {
-		const provider = new OIDCProvider(createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] }), null)
+		const provider = new OIDCProvider(
+			createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] }, createLogger(new TestLoggerHandler())),
+			null,
+		)
 
 		test('discovery passes', async () => {
 			const result = await provider.initAuth(configuration(), initData)

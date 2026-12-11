@@ -51,7 +51,7 @@ describe('webhook delivery and the egress guard', () => {
 
 	test('without the guard (the default), a local http webhook is delivered', async () => {
 		const before = received
-		const result = await deliver(createEgressGuard(undefined))
+		const result = await deliver(createEgressGuard(undefined, createLogger(new TestLoggerHandler())))
 		expect(result.ok).toBe(true)
 		expect(result.code).toBe(200)
 		expect(received).toBe(before + 1)
@@ -59,21 +59,21 @@ describe('webhook delivery and the egress guard', () => {
 
 	test('with the guard, a webhook to a non-public address fails as a delivery error', async () => {
 		const before = received
-		const result = await deliver(createEgressGuard({ guard: true, allowHttp: true }))
+		const result = await deliver(createEgressGuard({ guard: true, allowHttp: true }, createLogger(new TestLoggerHandler())))
 		expect(result.ok).toBe(false)
 		expect(result.errorMessage).toContain('resolves to the non-public address')
 		expect(received).toBe(before)
 	})
 
 	test('with the guard, an http webhook is refused unless http is allowed', async () => {
-		const result = await deliver(createEgressGuard({ guard: true, allowlist: ['localhost'] }))
+		const result = await deliver(createEgressGuard({ guard: true, allowlist: ['localhost'] }, createLogger(new TestLoggerHandler())))
 		expect(result.ok).toBe(false)
 		expect(result.errorMessage).toContain('Only https:// URLs are allowed')
 	})
 
 	test('with the guard, an allow-listed internal host is delivered', async () => {
 		const before = received
-		const result = await deliver(createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] }))
+		const result = await deliver(createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] }, createLogger(new TestLoggerHandler())))
 		expect(result.ok).toBe(true)
 		expect(received).toBe(before + 1)
 	})

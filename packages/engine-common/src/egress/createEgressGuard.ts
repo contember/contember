@@ -1,3 +1,4 @@
+import { Logger } from '@contember/logger'
 import { EgressGuard } from './EgressGuard.js'
 import { EgressPolicy } from './EgressPolicy.js'
 
@@ -8,7 +9,7 @@ export interface EgressConfig {
 	readonly allowlist?: readonly string[]
 }
 
-export const createEgressGuard = (config: EgressConfig | undefined): EgressGuard | null =>
+export const createEgressGuard = (config: EgressConfig | undefined, logger: Logger): EgressGuard | null =>
 	config?.guard === true
-		? new EgressGuard(new EgressPolicy({ allowHttp: config.allowHttp ?? false, allowlist: config.allowlist ?? [] }))
+		? new EgressGuard(new EgressPolicy({ allowHttp: config.allowHttp ?? false, allowlist: config.allowlist ?? [] }), logger)
 		: null

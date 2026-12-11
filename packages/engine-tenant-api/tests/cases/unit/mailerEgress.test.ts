@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import http from 'node:http'
 import { createEgressGuard } from '@contember/engine-common'
+import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { createMailer, MailMessage } from '../../../src/utils/Mailer.js'
 
 const message: MailMessage = { to: 'john@example.com', subject: 'Password reset', html: '<p>Reset</p>' }
@@ -52,7 +53,7 @@ describe('webhook mailer and the egress guard', () => {
 
 	test('with the guard, a webhook mailer at a non-public address is refused before connecting', async () => {
 		const before = target.received.length
-		const guard = createEgressGuard({ guard: true, allowHttp: true })
+		const guard = createEgressGuard({ guard: true, allowHttp: true }, createLogger(new TestLoggerHandler()))
 		await expect(createMailer({ webhook: `http://127.0.0.1:${target.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
 		await expect(createMailer({ webhook: 'http://169.254.169.254/send' }, guard).send(message)).rejects.toThrow('non-public address')
 		await expect(createMailer({ webhook: 'http://10.0.0.1/send' }, guard).send(message)).rejects.toThrow('non-public address')
@@ -61,14 +62,14 @@ describe('webhook mailer and the egress guard', () => {
 
 	test('with the guard, a host name resolving to a non-public address is refused before connecting', async () => {
 		const before = target.received.length
-		const guard = createEgressGuard({ guard: true, allowHttp: true })
+		const guard = createEgressGuard({ guard: true, allowHttp: true }, createLogger(new TestLoggerHandler()))
 		await expect(createMailer({ webhook: `http://localhost:${target.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
 		expect(target.received.length).toBe(before)
 	})
 
 	test('with the guard, a redirect to a non-public address is refused', async () => {
 		const before = target.received.length
-		const guard = createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] })
+		const guard = createEgressGuard({ guard: true, allowHttp: true, allowlist: ['localhost'] }, createLogger(new TestLoggerHandler()))
 		await expect(createMailer({ webhook: `http://localhost:${redirector.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
 		expect(redirector.received.length).toBeGreaterThan(0)
 		expect(target.received.length).toBe(before)
@@ -76,7 +77,7 @@ describe('webhook mailer and the egress guard', () => {
 
 	test('with the guard, an allowed host receives the mail', async () => {
 		const before = target.received.length
-		const guard = createEgressGuard({ guard: true, allowHttp: true, allowlist: ['127.0.0.1'] })
+		const guard = createEgressGuard({ guard: true, allowHttp: true, allowlist: ['127.0.0.1'] }, createLogger(new TestLoggerHandler()))
 		const result = await createMailer({ webhook: { url: `http://127.0.0.1:${target.port}/send` }, from: 'engine@example.com' }, guard).send(message)
 		expect(result).toEqual({})
 		expect(target.received.length).toBe(before + 1)

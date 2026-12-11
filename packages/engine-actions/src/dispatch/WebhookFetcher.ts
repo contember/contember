@@ -29,4 +29,5 @@ export class WebhookFetcherNative implements WebhookFetcher {
 }
 
 /** Webhooks go through the egress guard when the operator enabled it, otherwise through the global `fetch`. */
-export const createWebhookFetcher = (egressGuard: EgressGuard | null): WebhookFetcher => new WebhookFetcherNative(egressGuard?.fetch ?? fetch)
+export const createWebhookFetcher = (egressGuard: EgressGuard | null): WebhookFetcher =>
+	new WebhookFetcherNative(egressGuard?.fetchFor('webhook') ?? fetch)

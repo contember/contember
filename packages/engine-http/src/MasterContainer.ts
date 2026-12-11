@@ -120,7 +120,7 @@ export class MasterContainerFactory {
 			.addService('tenantConfigResolver', () => tenantConfigResolver)
 			.addService('plugins', () => plugins)
 			.addService('providers', () => createProviders())
-			.addService('egressGuard', ({ serverConfig }) => createEgressGuard(serverConfig.egress))
+			.addService('egressGuard', ({ serverConfig }) => createEgressGuard(serverConfig.egress, logger))
 			.addService('tenantContainerFactory', ({ providers, egressGuard }) => new TenantContainerFactory(providers, egressGuard))
 			.addService('modificationHandlerFactory', () => new ModificationHandlerFactory(ModificationHandlerFactory.defaultFactoryMap))
 			.addService(

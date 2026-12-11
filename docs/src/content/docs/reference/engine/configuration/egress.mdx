@@ -58,6 +58,21 @@ A refused webhook is a failed delivery: it is recorded in the event log with the
 
 If the guard is on and the mailer webhook is an internal or `http://` endpoint, add its host to `allowlist` (and set `allowHttp`) before upgrading, or mail stops being sent. The allowlist is shared, so the host is then exempt for Actions webhooks and identity providers too.
 
+## Refusal log
+
+Every refused request is logged once, as a `warn` line with the constant message `Egress guard refused a request`, so an alert can match it. The refused request still fails as described above. The line carries:
+
+| Field | Meaning |
+|---|---|
+| `purpose` | `webhook` (Actions), `oidc` (identity provider, including JWKS) or `mailer` (tenant webhook mailer). |
+| `reason` | `private-address`, `metadata-address` (a cloud instance metadata endpoint such as `169.254.169.254`), `scheme`, `credentials`, `redirect` (a redirect the request did not allow, or too many), `unresolved`, `invalid-url` or `unexpected-status`. |
+| `host` | Host name of the refused URL or redirect hop, without port, path or query. |
+| `address` | The refused resolved address, for an address refusal. |
+| `addressClass` | Its class: `private`, `loopback`, `link-local`, `shared`, `unique-local`, `multicast`, `documentation` and so on. |
+| `errorMessage` | The guard's error text. |
+
+The line also carries the attributes of the logger in scope: `project` for an Actions webhook, and `projectGroup` and the request attributes for a tenant API request. URL paths, queries and headers are never logged, since they may carry credentials.
+
 ## Local development
 
 Webhooks, mailer webhooks and identity providers in local development usually run on `localhost` or a Docker host. Leave the guard off there, or turn it on with the local hosts allow-listed:

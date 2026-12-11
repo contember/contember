@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { EgressGuard, EgressPolicy } from '@contember/engine-common'
+import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { IDPValidationError } from '../../../../src/model/service/idp/IDPValidationError.js'
 import { OIDCProvider } from '../../../../src/model/service/idp/providers/OIDCProvider.js'
 import { FakeIdp, FakeIdpOptions } from './FakeIdp.js'
@@ -89,7 +90,7 @@ describe('OIDC issuer quirks', () => {
 	test('a back-channel logout token is checked against the advertised issuer, trailing slash included', async () => {
 		const idp = await start({ issuer: base => `${base}/` })
 		// without a guard, jose fetches the JWKS with the global fetch, which the test preload replaces with happy-dom's
-		const guard = new EgressGuard(new EgressPolicy({ allowHttp: true, allowlist: ['localhost'] }))
+		const guard = new EgressGuard(new EgressPolicy({ allowHttp: true, allowlist: ['localhost'] }), createLogger(new TestLoggerHandler()))
 		try {
 			const provider = new OIDCProvider(guard, null)
 

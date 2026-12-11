@@ -118,7 +118,7 @@ export const createMailer = (options: MailerOptions, egressGuard: EgressGuard | 
 	const { from, ...transportOptions } = options
 	if ('webhook' in transportOptions) {
 		const config = typeof transportOptions.webhook === 'string' ? { url: transportOptions.webhook } : transportOptions.webhook
-		return new WebhookMailer(egressGuard?.fetch ?? fetch, from, config.url, config.headers)
+		return new WebhookMailer(egressGuard?.fetchFor('mailer') ?? fetch, from, config.url, config.headers)
 	}
 
 	return new NodeMailer(from, createTransport(transportOptions as any))

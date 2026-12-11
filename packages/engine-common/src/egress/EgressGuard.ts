@@ -2,7 +2,14 @@ import { lookup as dnsLookup, LookupAddress } from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
 import { LookupFunction } from 'node:net'
-import { EgressError, EgressPolicy } from './EgressPolicy.js'
+import { Logger, tryGetLogger } from '@contember/logger'
+import { EgressError, EgressPolicy, normalizeHost } from './EgressPolicy.js'
+
+/** What an outgoing request is for; reported with each refusal. */
+export type EgressPurpose = 'webhook' | 'oidc' | 'mailer'
+
+/** The constant message of the refusal log line; log alerts match on it. */
+export const EGRESS_REFUSAL_MESSAGE = 'Egress guard refused a request'
 
 export interface EgressRequestInit {
 	readonly method?: string
@@ -14,11 +21,6 @@ export interface EgressRequestInit {
 }
 
 export type EgressFetch = (url: string, init: EgressRequestInit) => Promise<Response>
-
-export interface EgressHttpOptions {
-	readonly agent: http.Agent
-	readonly lookup: LookupFunction
-}
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304])
@@ -36,7 +38,8 @@ export class EgressGuard {
 	private readonly httpsAgent: https.Agent
 	private readonly httpAgent: http.Agent
 
-	constructor(private readonly policy: EgressPolicy) {
+	/** `logger` takes the refusal log line when no request-scoped logger is set. */
+	constructor(private readonly policy: EgressPolicy, private readonly logger: Logger) {
 		this.lookup = (hostname, options, callback) => {
 			dnsLookup(hostname, { family: options.family ?? 0, hints: options.hints, all: true }, (err, addresses: LookupAddress[]) => {
 				if (err) {
@@ -45,7 +48,7 @@ export class EgressGuard {
 				}
 				try {
 					if (addresses.length === 0) {
-						throw new EgressError(`${hostname} did not resolve`)
+						throw new EgressError(`${hostname} did not resolve`, { reason: 'unresolved', host: normalizeHost(hostname) })
 					}
 					for (const address of addresses) {
 						this.policy.checkAddress(hostname, address.address)
@@ -65,17 +68,24 @@ export class EgressGuard {
 		this.httpAgent = new http.Agent({ keepAlive: false, lookup: this.lookup })
 	}
 
-	/** Options for a client that issues its own `node:http(s)` requests; throws when the URL itself is not allowed. */
-	public httpOptions(url: URL): EgressHttpOptions {
-		this.policy.checkUrl(url)
-		return {
-			agent: url.protocol === 'https:' ? this.httpsAgent : this.httpAgent,
-			lookup: this.lookup,
+	/**
+	 * A `fetch` subset for one purpose that buffers the response body. Redirects follow `fetch` semantics, each hop
+	 * re-checked. A refusal is logged once, as a warning on the request-scoped logger, and rethrown unchanged.
+	 */
+	public fetchFor(purpose: EgressPurpose): EgressFetch {
+		return async (url, init) => {
+			try {
+				return await this.fetch(url, init)
+			} catch (e) {
+				if (e instanceof EgressError) {
+					this.logRefusal(purpose, e)
+				}
+				throw e
+			}
 		}
 	}
 
-	/** A `fetch` subset that buffers the response body. Redirects follow `fetch` semantics, each hop re-checked. */
-	public readonly fetch: EgressFetch = async (input, init) => {
+	protected readonly fetch: EgressFetch = async (input, init) => {
 		let url = this.parseUrl(input)
 		let method = (init.method ?? 'GET').toUpperCase()
 		let body = init.body
@@ -87,10 +97,10 @@ export class EgressGuard {
 				return response
 			}
 			if (init.redirect === 'error') {
-				throw new EgressError(`${url.origin} responded with a redirect`)
+				throw new EgressError(`${url.origin} responded with a redirect`, { reason: 'redirect', host: normalizeHost(url.hostname) })
 			}
 			if (redirects >= MAX_REDIRECTS) {
-				throw new EgressError(`Too many redirects from ${url.origin}`)
+				throw new EgressError(`Too many redirects from ${url.origin}`, { reason: 'redirect', host: normalizeHost(url.hostname) })
 			}
 			const next = this.parseUrl(location, url)
 			if (
@@ -112,6 +122,19 @@ export class EgressGuard {
 		}
 	}
 
+	// Only fields the refusal carries: never the URL path, query or a header, which may hold credentials.
+	private logRefusal(purpose: EgressPurpose, error: EgressError): void {
+		const { reason, host, address, addressClass } = error.refusal
+		;(tryGetLogger() ?? this.logger).warn(EGRESS_REFUSAL_MESSAGE, {
+			purpose,
+			reason,
+			host,
+			address,
+			addressClass,
+			errorMessage: error.message,
+		})
+	}
+
 	public dispose(): void {
 		this.httpsAgent.destroy()
 		this.httpAgent.destroy()
@@ -122,7 +145,8 @@ export class EgressGuard {
 		try {
 			url = new URL(value, base)
 		} catch {
-			throw new EgressError('Invalid URL')
+			// For a redirect, the host that sent the unparsable Location.
+			throw new EgressError('Invalid URL', { reason: 'invalid-url', host: base ? normalizeHost(base.hostname) : undefined })
 		}
 		this.policy.checkUrl(url)
 		return url
@@ -164,7 +188,7 @@ export class EgressGuard {
 						return
 					}
 					try {
-						const response = this.createResponse(res, Buffer.concat(chunks))
+						const response = this.createResponse(url, res, Buffer.concat(chunks))
 						settled = true
 						signal?.removeEventListener('abort', onAbort)
 						resolve(response)
@@ -179,10 +203,10 @@ export class EgressGuard {
 		})
 	}
 
-	private createResponse(res: http.IncomingMessage, body: Buffer): Response {
+	private createResponse(url: URL, res: http.IncomingMessage, body: Buffer): Response {
 		const status = res.statusCode ?? 0
 		if (status < 200 || status > 599) {
-			throw new EgressError(`Unexpected HTTP status ${status}`)
+			throw new EgressError(`Unexpected HTTP status ${status}`, { reason: 'unexpected-status', host: normalizeHost(url.hostname) })
 		}
 		const headers = new Headers()
 		for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { Client, Connection, EventManager } from '@contember/database'
 import { ContentSchemaResolver } from '@contember/engine-http'
 import { DatabaseContext, DatabaseContextFactory } from '@contember/engine-system-api'
-import { createLogger, TestLoggerHandler } from '@contember/logger'
+import { createLogger, TestLoggerHandler, tryGetLogger } from '@contember/logger'
 import { Actions } from '@contember/schema'
 import { emptySchema } from '@contember/schema-utils'
 import { noopTracer, ReadableSpan } from '@contember/telemetry'
@@ -287,4 +287,18 @@ test('dispatch: a variable set while the batch was being held releases the hold 
 
 	expect(repository.held).toHaveLength(1)
 	expect(repository.resumed).toBe(1)
+})
+
+test('dispatch: the target handler runs with the batch logger as the current logger, so the egress guard log names the project', async () => {
+	const repository = new StubEventsRepository(okBatch, { succeeded: 2, retried: 0, failed: 0 })
+	let currentProject: unknown
+	const resolver = new StubTargetHandlerResolver(async ({ events }) => {
+		currentProject = tryGetLogger()?.attributes.project
+		return events.map(row => ({ row, target, result: { ok: true } }))
+	})
+	const dispatcher = new EventDispatcher(repository, new StubVariablesManager(), resolver, noopTracer)
+
+	await processBatch(dispatcher)
+
+	expect(currentProject).toBe('blog')
 })

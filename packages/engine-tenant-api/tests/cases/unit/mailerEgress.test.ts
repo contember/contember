@@ -55,6 +55,14 @@ describe('webhook mailer and the egress guard', () => {
 		const guard = createEgressGuard({ guard: true, allowHttp: true })
 		await expect(createMailer({ webhook: `http://127.0.0.1:${target.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
 		await expect(createMailer({ webhook: 'http://169.254.169.254/send' }, guard).send(message)).rejects.toThrow('non-public address')
+		await expect(createMailer({ webhook: 'http://10.0.0.1/send' }, guard).send(message)).rejects.toThrow('non-public address')
+		expect(target.received.length).toBe(before)
+	})
+
+	test('with the guard, a host name resolving to a non-public address is refused before connecting', async () => {
+		const before = target.received.length
+		const guard = createEgressGuard({ guard: true, allowHttp: true })
+		await expect(createMailer({ webhook: `http://localhost:${target.port}/send` }, guard).send(message)).rejects.toThrow('non-public address')
 		expect(target.received.length).toBe(before)
 	})
 

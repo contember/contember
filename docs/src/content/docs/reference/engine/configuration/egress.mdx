@@ -56,6 +56,8 @@ The address is checked when the connection opens, against the address actually u
 
 A refused webhook is a failed delivery: it is recorded in the event log with the reason and retried like any other failure. A refused identity provider request fails the sign-in or the logout request. A refused mailer webhook fails the request that sends the mail (for example a password reset), as an unreachable webhook does.
 
+If the guard is on and the mailer webhook is an internal or `http://` endpoint, add its host to `allowlist` (and set `allowHttp`) before upgrading, or mail stops being sent. The allowlist is shared, so the host is then exempt for Actions webhooks and identity providers too.
+
 ## Local development
 
 Webhooks, mailer webhooks and identity providers in local development usually run on `localhost` or a Docker host. Leave the guard off there, or turn it on with the local hosts allow-listed:

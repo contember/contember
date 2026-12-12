@@ -178,7 +178,10 @@ export class ProjectGroupContainerFactory {
 			.addService(
 				'projectMembershipResolver',
 				({ tenantProjectMemberManager, tenantDatabase, tenantReadDatabase }) =>
-					new ProjectMembershipResolver(this.debug, new ProjectMembershipFetcher(tenantProjectMemberManager, tenantDatabase, tenantReadDatabase)),
+					new ProjectMembershipResolver(
+						this.debug,
+						new ProjectMembershipFetcher(tenantProjectMemberManager, { primary: tenantDatabase, read: tenantReadDatabase }),
+					),
 			)
 			.build()
 			.pick(

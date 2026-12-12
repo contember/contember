@@ -4,8 +4,8 @@ import { Acl } from '@contember/schema'
 export class ProjectMembershipFetcher {
 	constructor(
 		private readonly projectMemberManager: ProjectMemberManager,
-		private readonly databaseContext: DatabaseContext,
-		private readonly readDatabaseContext: DatabaseContext,
+		// Named, not positional: both are DatabaseContext, so a swap would type-check
+		private readonly tenantDb: { readonly primary: DatabaseContext; readonly read: DatabaseContext },
 	) {
 	}
 
@@ -19,7 +19,7 @@ export class ProjectMembershipFetcher {
 		{ forcePrimary = false }: { forcePrimary?: boolean } = {},
 	): Promise<readonly Acl.Membership[]> {
 		return await this.projectMemberManager.getEffectiveProjectMemberships(
-			forcePrimary ? this.databaseContext : this.readDatabaseContext,
+			forcePrimary ? this.tenantDb.primary : this.tenantDb.read,
 			{ slug: projectSlug },
 			identity,
 		)

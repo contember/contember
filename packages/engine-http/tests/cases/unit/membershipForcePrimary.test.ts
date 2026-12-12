@@ -34,7 +34,7 @@ const createLaggingReplicaResolver = () => {
 			return dbContext === primary ? [{ role: 'editor', variables: [] }] : []
 		}
 	}
-	const resolver = new ProjectMembershipResolver(false, new ProjectMembershipFetcher(new LaggingReplicaMemberManager(), primary, replica))
+	const resolver = new ProjectMembershipResolver(false, new ProjectMembershipFetcher(new LaggingReplicaMemberManager(), { primary, read: replica }))
 	return { resolver, contexts, primary, replica }
 }
 

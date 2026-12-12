@@ -102,7 +102,7 @@ const createHarness = (
 			getProjectState: async () => 'valid',
 			getProjectWithSecretsBySlug: async (_db, slug) => projects.find(it => it.slug === slug) ?? null,
 		},
-		tenantDatabaseContext,
+		{ primary: tenantDatabaseContext, read: tenantDatabaseContext },
 		tenantConfigSchema({ db, mailer: {}, credentials: {}, secrets: {} }),
 		metrics.forProjectGroup(undefined),
 	)

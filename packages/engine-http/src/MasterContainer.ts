@@ -296,7 +296,10 @@ export class MasterContainerFactory {
 						contentRequestLog,
 					),
 			)
-			.addService('tenantApiMiddlewareFactory', () => new TenantApiMiddlewareFactory())
+			.addService(
+				'tenantApiMiddlewareFactory',
+				({ serverConfig }) => new TenantApiMiddlewareFactory(serverConfig.contentApi?.forcePrimaryHeader ?? false),
+			)
 			.addService('oidcBackchannelLogoutMiddlewareFactory', () => new OidcBackchannelLogoutMiddlewareFactory())
 			.addService('systemGraphQLContextFactory', () => new SystemGraphQLContextFactory())
 			.addService(

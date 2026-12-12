@@ -16,11 +16,11 @@ export class ActionsContextResolver {
 
 	async resolve(ctx: ApplicationContext): Promise<ActionsContext> {
 		const { timer, projectGroup: { tenantContainer }, logger, authResult } = ctx
-		const projectContext = await this.projectContextResolver.resolve(ctx)
-		const { project } = projectContext
 		if (!authResult) {
 			throw new HttpErrorResponse(401, 'Authentication required')
 		}
+		const projectContext = await this.projectContextResolver.resolve(ctx)
+		const { project } = projectContext
 		const memberships = await timer('MembershipFetch', () =>
 			tenantContainer.projectMemberManager.getEffectiveProjectMemberships(
 				tenantContainer.databaseContext,

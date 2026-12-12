@@ -11,12 +11,10 @@ import { ContentGraphQLSchema } from './ContentGraphQLEngine.js'
 import { NotModifiedChecker } from './NotModifiedChecker.js'
 import { ContentRequestLog } from './ContentRequestLog.js'
 import { TestTransactionService } from '../testing/index.js'
-import { isTruthyHeader } from '../utils/truthyHeader.js'
 import { ServerResponse } from 'node:http'
 
 const debugHeader = 'x-contember-debug'
 const testSessionHeader = 'x-contember-test-session'
-const forcePrimaryHeader = 'x-contember-force-primary'
 
 export class ContentApiControllerFactory {
 	constructor(
@@ -35,7 +33,7 @@ export class ContentApiControllerFactory {
 	create(): HttpController {
 		const handlerCache = new WeakMap<ContentGraphQLSchema, ContentQueryHandler>()
 		return async context => {
-			const { params, timer, projectGroup, authResult, request, koa, clientIp } = context
+			const { params, timer, projectGroup, authResult, request, koa, clientIp, forcePrimary } = context
 			if (!authResult) {
 				return new HttpErrorResponse(401, 'Authentication required')
 			}
@@ -45,7 +43,6 @@ export class ContentApiControllerFactory {
 				project: project.slug,
 			})
 
-			const forcePrimary = this.forcePrimaryHeaderEnabled && isTruthyHeader(request, forcePrimaryHeader)
 			// Without a replica, forced reads change nothing, so clients need not open a window.
 			const markMutations = this.forcePrimaryHeaderEnabled && projectContainer.readConnection !== projectContainer.connection
 			const systemDatabase = forcePrimary ? projectContainer.systemDatabaseContext : projectContainer.systemReadDatabaseContext

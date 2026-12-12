@@ -56,6 +56,7 @@ export class PanelApiControllerFactory {
 				request: ctx.request,
 				timer: ctx.timer,
 				clientIp: ctx.clientIp,
+				forcePrimary: ctx.forcePrimary,
 				fallbackIdentity: createUnpersistedLoginVerifyResult(),
 			})
 			if (!authResult) {

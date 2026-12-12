@@ -21,6 +21,7 @@ import { isForceHttpOkRequested, shouldForceHttpOk } from './forceHttpOk.js'
 import { INVALID_TRACE_ID, noopTracer, Span, SpanContext, Tracer, withSpanContext } from '@contember/telemetry'
 import { AcceptIncomingTraceMode, resolveIncomingSpanContext } from '../telemetry/incomingTrace.js'
 import { maskRequestBody, maskRequestUri } from './requestBodyMasking.js'
+import { isForcePrimaryRequested } from './forcePrimary.js'
 import { defaultRequestTimeoutMs, headersTimeoutMs, RequestTimeout } from './requestTimeout.js'
 
 const websocketCloseTimeoutMs = 5_000
@@ -60,6 +61,7 @@ export class Application {
 	private suppressAccessLog: boolean | RegExp
 	private trustedProxies: readonly string[] | undefined
 	private forceHttpOkEnabled: boolean
+	private forcePrimaryHeaderEnabled: boolean
 	private acceptIncomingTrace: AcceptIncomingTraceMode
 	private traceIdResponseHeader: boolean
 	private requestTimeout: RequestTimeout
@@ -77,6 +79,7 @@ export class Application {
 		this.suppressAccessLog = suppressAccessLogRaw === true ? true : suppressAccessLogRaw ? new RegExp(suppressAccessLogRaw) : false
 		this.trustedProxies = serverConfig.http?.trustedProxies
 		this.forceHttpOkEnabled = serverConfig.http?.responseStatusHeader ?? true
+		this.forcePrimaryHeaderEnabled = serverConfig.contentApi?.forcePrimaryHeader ?? false
 		this.acceptIncomingTrace = serverConfig.telemetry?.traces?.acceptIncoming ?? 'trusted-proxies'
 		this.traceIdResponseHeader = serverConfig.telemetry?.traces?.traceIdResponseHeader ?? false
 		this.requestTimeout = new RequestTimeout(requestTimeoutMs)
@@ -243,7 +246,8 @@ export class Application {
 							span.setAttribute('contember.project', matchedRequest.params.projectSlug)
 						}
 
-						const authResult = await groupContainer.authenticator.authenticate({ request: req, timer, clientIp })
+						const forcePrimary = isForcePrimaryRequested(req, this.forcePrimaryHeaderEnabled)
+						const authResult = await groupContainer.authenticator.authenticate({ request: req, timer, clientIp, forcePrimary })
 						requestLogger.debug('User authenticated', { authResult })
 						requestLogger = requestLogger.child({ user: authResult?.identityId })
 						if (authResult) {
@@ -276,6 +280,7 @@ export class Application {
 							request: req,
 							clientIp: authResult?.clientIp ?? clientIp,
 							authResult,
+							forcePrimary,
 							params: matchedRequest.params,
 							projectGroup: groupContainer,
 							waitUntil: promise => pendingWork.push(promise),
@@ -416,7 +421,8 @@ export class Application {
 				span?.setAttribute('contember.project', matchedRequest.params.projectSlug)
 			}
 
-			const authResult = await groupContainer.authenticator.authenticate({ request: ctx.req, timer, clientIp })
+			const forcePrimary = isForcePrimaryRequested(ctx.req, this.forcePrimaryHeaderEnabled)
+			const authResult = await groupContainer.authenticator.authenticate({ request: ctx.req, timer, clientIp, forcePrimary })
 			requestLogger.debug('User authenticated', { authResult })
 			requestLogger = requestLogger.child({
 				user: authResult?.identityId,
@@ -440,6 +446,7 @@ export class Application {
 					response: ctx.res,
 					requestDebugMode: false,
 					authResult,
+					forcePrimary,
 					params: matchedRequest.params,
 					projectGroup: groupContainer,
 					liftRequestTimeout: () => this.requestTimeout.lift(ctx.req),
@@ -763,6 +770,8 @@ export type ApplicationContext =
 	& {
 		projectGroup: ProjectGroupContainer
 		authResult: AuthResult | null
+		/** The client sent X-Contember-Force-Primary and `contentApi.forcePrimaryHeader` allows it: read the tenant and project databases from the primary. */
+		forcePrimary: boolean
 		timer: Timer
 		tracer: Tracer
 	}

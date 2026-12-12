@@ -38,7 +38,7 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		private readonly projectContainerFactory: ProjectContainerFactory,
 		private readonly projectConfigResolver: ProjectConfigResolver,
 		private readonly projectManager: Pick<ProjectManager, 'getProjectState' | 'getProjectWithSecretsBySlug'>,
-		private readonly tenantDatabase: DatabaseContext,
+		private readonly tenantDatabase: { primary: DatabaseContext; read: DatabaseContext },
 		private readonly tenantConfig: TenantConfig,
 		private readonly initializationRecorder: ProjectInitializationRecorder,
 		private readonly idleEviction?: ProjectContainerIdleEviction,
@@ -51,7 +51,15 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		}
 	}
 
-	public async getProjectContainer(slug: string, { alias = false }: { alias?: boolean } = {}): Promise<ProjectContainer | undefined> {
+	/**
+	 * Reads the project from the tenant read replica unless `forcePrimary` is set: a request that forces primary reads may
+	 * follow the creation or update of the project, which the replica has not received yet.
+	 */
+	public async getProjectContainer(
+		slug: string,
+		{ alias = false, forcePrimary = false }: { alias?: boolean; forcePrimary?: boolean } = {},
+	): Promise<ProjectContainer | undefined> {
+		const tenantDatabase = forcePrimary ? this.tenantDatabase.primary : this.tenantDatabase.read
 		const realSlug = this.projectContainers.resolveAlias(slug)
 		if (realSlug) {
 			slug = realSlug
@@ -59,7 +67,11 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 		const existing = this.disposed ? undefined : this.projectContainers.getContainer(slug)
 		if (existing) {
 			const existingAwaited = await existing
-			const state = await this.projectManager.getProjectState(this.tenantDatabase, slug, existingAwaited.timestamp)
+			let state = await this.projectManager.getProjectState(tenantDatabase, slug, existingAwaited.timestamp)
+			// A forced-primary request may have built the container from a project the replica has not received yet.
+			if (state === 'not_found' && tenantDatabase.client.connection !== this.tenantDatabase.primary.client.connection) {
+				state = await this.projectManager.getProjectState(this.tenantDatabase.primary, slug, existingAwaited.timestamp)
+			}
 			// the container may have been evicted or replaced while the state was fetched; then resolve the current one below
 			const stillCurrent = this.projectContainers.getContainer(slug) === existing
 			if (state === 'valid' && stillCurrent) {
@@ -74,7 +86,7 @@ export class ProjectContainerResolver implements EventEmitter<ProjectContainerRe
 				return undefined
 			}
 		}
-		const project = await this.projectManager.getProjectWithSecretsBySlug(this.tenantDatabase, slug, alias)
+		const project = await this.projectManager.getProjectWithSecretsBySlug(tenantDatabase, slug, alias)
 		if (!project) {
 			return undefined
 		}

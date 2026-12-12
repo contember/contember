@@ -151,12 +151,12 @@ export class ProjectGroupContainerFactory {
 			.addService('tenantProjectMemberManager', ({ tenantContainer }) => tenantContainer.projectMemberManager)
 			.addService(
 				'projectContainerResolver',
-				({ projectContainerFactory, tenantProjectManager, tenantReadDatabase, logger }) =>
+				({ projectContainerFactory, tenantProjectManager, tenantDatabase, tenantReadDatabase, logger }) =>
 					new ProjectContainerResolver(
 						projectContainerFactory,
 						this.projectConfigResolver,
 						tenantProjectManager,
-						tenantReadDatabase,
+						{ primary: tenantDatabase, read: tenantReadDatabase },
 						config,
 						this.projectInitializationMetrics.forProjectGroup(slug),
 						this.projectIdleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: this.projectIdleTimeoutSeconds, logger } : undefined,

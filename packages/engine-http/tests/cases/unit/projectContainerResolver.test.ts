@@ -37,6 +37,13 @@ const createHarness = ({ idleTimeoutSeconds }: { idleTimeoutSeconds?: number } =
 		db,
 	}
 
+	const tenantDatabase = new DatabaseContext(connection.createClient('tenant', {}), {
+		...providers,
+		encrypt: unavailable,
+		decrypt: unavailable,
+		encryptionEnabled: false,
+	})
+
 	let initialize = async () => {}
 	let getProjectState = async (): Promise<'valid' | 'not_found' | 'updated'> => 'valid'
 	const factory = createMock<ProjectContainerFactory>({
@@ -61,7 +68,7 @@ const createHarness = ({ idleTimeoutSeconds }: { idleTimeoutSeconds?: number } =
 			getProjectState: () => getProjectState(),
 			getProjectWithSecretsBySlug: async () => project,
 		},
-		new DatabaseContext(connection.createClient('tenant', {}), { ...providers, encrypt: unavailable, decrypt: unavailable, encryptionEnabled: false }),
+		{ primary: tenantDatabase, read: tenantDatabase },
 		tenantConfigSchema({ db, mailer: {}, credentials: {}, secrets: {} }),
 		{ succeeded: () => {}, failed: () => {} },
 		idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds, logger } : undefined,

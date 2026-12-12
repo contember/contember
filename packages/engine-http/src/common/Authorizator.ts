@@ -77,10 +77,12 @@ export class Authenticator {
 	}
 
 	public async authenticate(
-		{ request, timer, clientIp, fallbackIdentity }: {
+		{ request, timer, clientIp, fallbackIdentity, forcePrimary = false }: {
 			request: IncomingMessage
 			timer: Timer
 			clientIp?: string
+			/** Look the API key up on the primary only, so a key revoked or changed a moment ago is not accepted from a lagging replica. */
+			forcePrimary?: boolean
 			/**
 			 * Identity to act as when the request carries no Authorization header. Lets a first-party UI
 			 * served by this process reach a pre-sign-in surface without a token existing anywhere to be
@@ -105,7 +107,7 @@ export class Authenticator {
 			? { ip: forwardedIp, userAgent: forwardedUserAgent }
 			: undefined
 		const verified = authHeader !== undefined
-			? await this.verifyAuthorizationHeader(authHeader, timer, socketInfo, forwardedInfo)
+			? await this.verifyAuthorizationHeader(authHeader, timer, socketInfo, forwardedInfo, forcePrimary)
 			: fallbackIdentity
 		if (verified === undefined) {
 			return null
@@ -138,15 +140,17 @@ export class Authenticator {
 		timer: Timer,
 		socketInfo: { ip?: string; userAgent?: string },
 		forwardedInfo: { ip?: string; userAgent?: string } | undefined,
+		forcePrimary: boolean,
 	): Promise<VerifyResult> {
 		const match = authHeader.match(/^Bearer\s+(\w+)$/i)
 		if (match === null) {
 			throw this.createAuthError(`invalid Authorization header format`)
 		}
 		const [, token] = match
+		const readDatabase = forcePrimary ? this.tenantDatabase : this.tenantReadDatabase
 		const authResult = await timer(
 			'Auth',
-			() => this.apiKeyManager.verifyAndProlong(this.tenantDatabase, this.tenantReadDatabase, token, socketInfo, forwardedInfo),
+			() => this.apiKeyManager.verifyAndProlong(this.tenantDatabase, readDatabase, token, socketInfo, forwardedInfo),
 		)
 		if (!authResult.ok) {
 			throw this.createAuthError(authResult.errorMessage)

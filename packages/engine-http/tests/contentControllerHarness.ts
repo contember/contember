@@ -27,6 +27,7 @@ import { ProjectConfig } from '../src/project/config.js'
 import { ProjectGroupContainer } from '../src/projectGroup/ProjectGroupContainer.js'
 import { TestTransactionService } from '../src/testing/index.js'
 import { createProviders } from '../src/providers.js'
+import { isForcePrimaryRequested } from '../src/application/forcePrimary.js'
 
 const unavailable = (): never => {
 	throw new Error('Unused test dependency')
@@ -217,6 +218,7 @@ export const createContentControllerHarness = (
 				tracer: noopTracer,
 				requestDebugMode: false,
 				liftRequestTimeout: () => {},
+				forcePrimary: isForcePrimaryRequested(message, forcePrimaryHeader),
 				authResult: { valid: true, identityId: 'identity', apiKeyId: 'key', roles: [], personId: null, trustForwardedInfo: false },
 				params: { projectSlug: 'test', stageSlug: 'live' },
 			})

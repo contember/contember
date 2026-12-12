@@ -17,7 +17,7 @@ export class ExportApiControllerFactory {
 
 	create(): HttpController {
 		return async ctx => {
-			const { timer, projectGroup, authResult, koa } = ctx
+			const { timer, projectGroup, authResult, koa, forcePrimary } = ctx
 			const { request, response } = koa
 			if (!authResult) {
 				return new HttpErrorResponse(401, 'Authentication required')
@@ -38,13 +38,13 @@ export class ExportApiControllerFactory {
 			const projectContainers: Record<string, ProjectContainer> = {}
 
 			for (const project of exportRequest.projects) {
-				const projectContainer = await projectGroup.projectContainerResolver.getProjectContainer(project.slug, { alias: true })
+				const projectContainer = await projectGroup.projectContainerResolver.getProjectContainer(project.slug, { alias: true, forcePrimary })
 
 				if (projectContainer === undefined) {
 					throw new HttpErrorResponse(400, `Project ${project.slug} NOT found`)
 				}
 
-				const systemContext = projectContainer.systemReadDatabaseContext
+				const systemContext = forcePrimary ? projectContainer.systemDatabaseContext : projectContainer.systemReadDatabaseContext
 				const schemaWithMeta = await projectContainer.contentSchemaResolver.getSchema({ db: systemContext, normalize: true })
 				const schema = schemaWithMeta?.schema ?? emptySchema
 				const { effective: memberships } = await timer('MembershipFetch', () =>
@@ -56,6 +56,7 @@ export class ExportApiControllerFactory {
 							identityId: authResult.identityId,
 							roles: authResult.roles,
 						},
+						forcePrimary,
 					}))
 
 				const projectRoles = memberships.map(it => it.role)

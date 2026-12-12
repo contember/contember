@@ -14,6 +14,7 @@ import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { emptySchema } from '@contember/schema-utils'
 import { Application, RunningApplication } from '../../../src/application/application.js'
 import { Authenticator } from '../../../src/common/Authorizator.js'
+import { Command } from '../../../src/transfer/Command.js'
 import { serverConfigSchema, tenantConfigSchema } from '../../../src/config/configSchema.js'
 import { ContentSchemaResolver } from '../../../src/content/ContentSchemaResolver.js'
 import { ProjectContextResolver } from '../../../src/project-common/index.js'
@@ -26,6 +27,13 @@ import { ProjectGroupContainer } from '../../../src/projectGroup/ProjectGroupCon
 import { ProjectGroupResolver } from '../../../src/projectGroup/ProjectGroupResolver.js'
 import { createProviders } from '../../../src/providers.js'
 import { TenantApiMiddlewareFactory } from '../../../src/tenant/TenantApiMiddlewareFactory.js'
+import { ContentSchemaTransferMappingFactory } from '../../../src/transfer/ContentSchemaTransferMappingFactory.js'
+import { ExportApiControllerFactory } from '../../../src/transfer/ExportApiControllerFactory.js'
+import { ExportExecutor } from '../../../src/transfer/ExportExecutor.js'
+import { ImportExecutor } from '../../../src/transfer/ImportExecutor.js'
+import { SystemSchemaTransferMappingFactory } from '../../../src/transfer/SystemSchemaTransferMappingFactory.js'
+import { ProjectMembershipResolver } from '../../../src/content/ProjectMembershipResolver.js'
+import { DatabaseMetadataResolver } from '@contember/database'
 import { createMock } from '../../utils.js'
 
 const unavailable = (): never => {
@@ -120,6 +128,7 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		{ succeeded: () => {}, failed: () => {} },
 	)
 
+	const projectSchemaResolver = new ProjectSchemaResolver(projectContainerResolver)
 	const projectGroup: ProjectGroupContainer = {
 		slug: undefined,
 		logger,
@@ -134,12 +143,11 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 			response.status = 200
 			response.body = { data: {} }
 		},
-		get projectMembershipResolver() {
-			return unavailable()
-		},
-		get projectSchemaResolver() {
-			return unavailable()
-		},
+		// no memberships: a request that finds the project is refused with 403
+		projectMembershipResolver: createMock<ProjectMembershipResolver>({
+			resolveMemberships: async () => ({ effective: [], fetched: [] }),
+		}),
+		projectSchemaResolver,
 		get projectInitializer() {
 			return unavailable()
 		},
@@ -165,6 +173,23 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		context.koa.body = { project: project.slug }
 	})
 	application.addRoute('tenant', '/tenant', new TenantApiMiddlewareFactory(forcePrimaryHeader).create())
+	const transferMapping = {
+		content: createMock<ContentSchemaTransferMappingFactory>({ createContentSchemaMapping: unavailable }),
+		system: createMock<SystemSchemaTransferMappingFactory>({ build: unavailable }),
+	}
+	application.addRoute(
+		'export',
+		'/export',
+		new ExportApiControllerFactory(
+			createMock<ProjectGroupResolver>({ resolveContainer: async () => projectGroup }),
+			new ExportExecutor(transferMapping.content, transferMapping.system),
+		).create(),
+	)
+	const importExecutor = new ImportExecutor(
+		transferMapping.content,
+		transferMapping.system,
+		createMock<DatabaseMetadataResolver>({ resolveMetadata: unavailable }),
+	)
 
 	return {
 		application,
@@ -172,7 +197,16 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		replica,
 		keyLookups,
 		projectLookups,
-		projectSchemaResolver: new ProjectSchemaResolver(projectContainerResolver),
+		projectSchemaResolver,
+		importSystemSchema: () =>
+			importExecutor.import(
+				projectGroup,
+				new VerifyResult('identity', 'api-key', [], null),
+				(async function*(): AsyncIterable<Command> {
+					yield ['importSystemSchemaBegin', { project: 'blog', tables: [] }]
+				})(),
+				() => {},
+			),
 		projectPrimary,
 		schemaReads,
 		removeProject: () => {
@@ -240,6 +274,16 @@ describe('force-primary request on a tenant database with a lagging replica', ()
 		expect(projectLookups).toEqual([primary, primary])
 	})
 
+	test('exports a project the replica has not received yet', async () => {
+		const { application } = createLaggingReplicaServer()
+		const request = await listen(application)
+		const body = { projects: [{ slug: 'blog', system: false }] }
+
+		expect((await request('/export', { body })).status).toBe(400)
+		// found: refused only for the missing export permission
+		expect((await request('/export', { body, forcePrimary: true })).status).toBe(403)
+	})
+
 	test('rejects an API key revoked on the primary', async () => {
 		const { application, primary, replica, keyLookups } = createLaggingReplicaServer({ keyRevoked: true })
 		const request = await listen(application)
@@ -293,5 +337,12 @@ describe('tenant API project schema', () => {
 		expect(await projectSchemaResolver.getSchema('blog')).toBe(emptySchema)
 		expect(projectLookups).toEqual([replica, primary])
 		expect(schemaReads).toEqual([projectPrimary])
+	})
+})
+
+describe('import', () => {
+	test('resolves a project the replica has not received yet', async () => {
+		const { importSystemSchema } = createLaggingReplicaServer()
+		await expect(importSystemSchema()).rejects.toThrow('You are not allowed to import system in blog')
 	})
 })

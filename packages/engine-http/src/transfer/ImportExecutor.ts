@@ -308,7 +308,8 @@ export class ImportExecutor {
 
 	private async createProjectContainer(groupContainer: ProjectGroupContainer, projectSlug: string) {
 		const projectContainerResolver = groupContainer.projectContainerResolver
-		const projectContainer = await projectContainerResolver.getProjectContainer(projectSlug, { alias: true })
+		// An import reads the project's schema from the primary too, so it must not miss a project the replica lacks.
+		const projectContainer = await projectContainerResolver.getProjectContainer(projectSlug, { alias: true, forcePrimary: true })
 
 		if (projectContainer === undefined) {
 			throw new ImportError(`Project ${projectSlug} does not exists.`)

@@ -1,14 +1,17 @@
 import { PrimaryReadWindow } from '@contember/graphql-client'
 import { createContext } from '@contember/react-utils'
 
-/** One window per Content API URL and identity, so a mutation never forces reads of another identity or origin. */
+/**
+ * One window per API base URL and identity, shared by the Content and Tenant API clients: a tenant mutation (project, membership)
+ * is read back from the primary by both. A mutation never forces reads of another identity or origin.
+ */
 export class PrimaryReadWindows {
 	private readonly windows = new Map<string, PrimaryReadWindow>()
 
 	constructor(private readonly durationMs: number) {}
 
-	get(url: string, apiToken: string | undefined): PrimaryReadWindow {
-		const key = JSON.stringify([url, apiToken ?? null])
+	get(apiBaseUrl: string, apiToken: string | undefined): PrimaryReadWindow {
+		const key = JSON.stringify([apiBaseUrl, apiToken ?? null])
 		let window = this.windows.get(key)
 		if (window === undefined) {
 			window = new PrimaryReadWindow({ durationMs: this.durationMs })

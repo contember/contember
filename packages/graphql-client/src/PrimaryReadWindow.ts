@@ -4,7 +4,7 @@ export interface PrimaryReadWindowOptions {
 	readonly now?: () => number
 }
 
-/** Share one window across clients for the same Content API endpoint and identity. */
+/** Share one window across the Content and Tenant API clients of the same origin and identity. */
 export class PrimaryReadWindow {
 	private readonly durationMs: number
 	private readonly now: () => number

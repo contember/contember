@@ -18,7 +18,7 @@ export interface ContemberClientProps {
 	project?: string
 	stage?: string
 	graphqlClientFactory?: GraphQlClientFactory
-	/** Read from the primary for this many milliseconds after a Content API mutation. Default: 1000. Zero disables it. */
+	/** Content and Tenant API clients read from the primary for this many milliseconds after a mutation of either. Default: 1000. Zero disables it. */
 	primaryReadWindowMs?: number
 }
 

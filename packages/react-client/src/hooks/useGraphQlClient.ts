@@ -12,7 +12,7 @@ export const useGraphQlClient = (path: string, options: { primaryReadWindow?: bo
 	const factory = useGraphQlClientFactory() || defaultFactory
 	const primaryReadWindows = usePrimaryReadWindows()
 	const url = `${apiBaseUrl}${path}`
-	const primaryReadWindow = options.primaryReadWindow ? primaryReadWindows?.get(url, sessionToken) : undefined
+	const primaryReadWindow = options.primaryReadWindow ? primaryReadWindows?.get(apiBaseUrl, sessionToken) : undefined
 	return useMemo(() =>
 		factory({
 			url,

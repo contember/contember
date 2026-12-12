@@ -3,6 +3,9 @@ import { HttpErrorResponse } from '../common/index.js'
 import { GraphQLKoaState } from '../graphql/index.js'
 
 export class TenantApiMiddlewareFactory {
+	constructor(private readonly forcePrimaryHeaderEnabled: boolean) {
+	}
+
 	create(): HttpController {
 		return async ctx => {
 			const { timer, projectGroup, authResult, logger, koa, clientIp } = ctx
@@ -10,6 +13,9 @@ export class TenantApiMiddlewareFactory {
 				return new HttpErrorResponse(401, 'Authentication required')
 			}
 			const tenantContainer = projectGroup.tenantContainer
+			// A tenant write (a project, membership or API key) reaches the read replica later; without one, forced reads change nothing.
+			const markMutations = this.forcePrimaryHeaderEnabled
+				&& tenantContainer.readDatabaseContext.client.connection !== tenantContainer.databaseContext.client.connection
 			await logger.scope(async logger => {
 				logger.debug('Tenant query processing started')
 				// built before the handler so any custom-role lookup happens here, not inside
@@ -31,6 +37,9 @@ export class TenantApiMiddlewareFactory {
 						request: koa.request,
 						response: koa.response,
 						createContext: ({ operation }) => {
+							if (operation === 'mutation' && markMutations) {
+								koa.response.set('X-Contember-Mutation', '1')
+							}
 							;(koa.state as GraphQLKoaState).graphql = {
 								operationName: operation,
 							}

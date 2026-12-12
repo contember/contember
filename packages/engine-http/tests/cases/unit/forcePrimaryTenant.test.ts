@@ -24,6 +24,7 @@ import { ProjectConfig } from '../../../src/project/config.js'
 import { ProjectGroupContainer } from '../../../src/projectGroup/ProjectGroupContainer.js'
 import { ProjectGroupResolver } from '../../../src/projectGroup/ProjectGroupResolver.js'
 import { createProviders } from '../../../src/providers.js'
+import { TenantApiMiddlewareFactory } from '../../../src/tenant/TenantApiMiddlewareFactory.js'
 import { createMock } from '../../utils.js'
 
 const unavailable = (): never => {
@@ -152,6 +153,7 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		context.koa.status = 200
 		context.koa.body = { project: project.slug }
 	})
+	application.addRoute('tenant', '/tenant', new TenantApiMiddlewareFactory(forcePrimaryHeader).create())
 
 	return { application, primary, replica, keyLookups, projectLookups }
 }
@@ -220,5 +222,32 @@ describe('force-primary request on a tenant database with a lagging replica', ()
 		expect((await request('/content/blog/live', { forcePrimary: true })).status).toBe(404)
 		expect(keyLookups).toEqual([replica])
 		expect(projectLookups).toEqual([replica])
+	})
+})
+
+describe('tenant API mutation marker', () => {
+	test('marks a mutation, not a query, so clients open a primary read window', async () => {
+		const { application } = createLaggingReplicaServer()
+		const request = await listen(application)
+
+		const mutation = await request('/tenant', { body: { mutation: true } })
+		expect(mutation.status).toBe(200)
+		expect(mutation.headers.get('X-Contember-Mutation')).toBe('1')
+
+		const query = await request('/tenant')
+		expect(query.status).toBe(200)
+		expect(query.headers.get('X-Contember-Mutation')).toBeNull()
+	})
+
+	test('does not mark a mutation without a tenant read replica or without the config opt-in', async () => {
+		for (const options of [{ withReplica: false }, { forcePrimaryHeader: false }]) {
+			const { application } = createLaggingReplicaServer(options)
+			const request = await listen(application)
+			const mutation = await request('/tenant', { body: { mutation: true } })
+			expect(mutation.status).toBe(200)
+			expect(mutation.headers.get('X-Contember-Mutation')).toBeNull()
+			await running?.close()
+			running = undefined
+		}
 	})
 })

@@ -308,7 +308,7 @@ export class ImportExecutor {
 
 	private async createProjectContainer(groupContainer: ProjectGroupContainer, projectSlug: string) {
 		const projectContainerResolver = groupContainer.projectContainerResolver
-		// An import reads the project's schema from the primary too, so it must not miss a project the replica lacks.
+		// An import writes to the project, so it must not miss a project the tenant replica lacks.
 		const projectContainer = await projectContainerResolver.getProjectContainer(projectSlug, { alias: true, forcePrimary: true })
 
 		if (projectContainer === undefined) {

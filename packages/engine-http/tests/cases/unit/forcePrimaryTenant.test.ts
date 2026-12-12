@@ -129,6 +129,7 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 	)
 
 	const projectSchemaResolver = new ProjectSchemaResolver(projectContainerResolver)
+	const membershipLookups: { forcePrimary: boolean }[] = []
 	const projectGroup: ProjectGroupContainer = {
 		slug: undefined,
 		logger,
@@ -145,7 +146,10 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		},
 		// no memberships: a request that finds the project is refused with 403
 		projectMembershipResolver: createMock<ProjectMembershipResolver>({
-			resolveMemberships: async () => ({ effective: [], fetched: [] }),
+			resolveMemberships: async ({ forcePrimary = false }) => {
+				membershipLookups.push({ forcePrimary })
+				return { effective: [], fetched: [] }
+			},
 		}),
 		projectSchemaResolver,
 		get projectInitializer() {
@@ -198,6 +202,7 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		keyLookups,
 		projectLookups,
 		projectSchemaResolver,
+		membershipLookups,
 		importSystemSchema: () =>
 			importExecutor.import(
 				projectGroup,
@@ -275,13 +280,15 @@ describe('force-primary request on a tenant database with a lagging replica', ()
 	})
 
 	test('exports a project the replica has not received yet', async () => {
-		const { application } = createLaggingReplicaServer()
+		const { application, projectPrimary, schemaReads, membershipLookups } = createLaggingReplicaServer()
 		const request = await listen(application)
 		const body = { projects: [{ slug: 'blog', system: false }] }
 
 		expect((await request('/export', { body })).status).toBe(400)
 		// found: refused only for the missing export permission
 		expect((await request('/export', { body, forcePrimary: true })).status).toBe(403)
+		expect(schemaReads).toEqual([projectPrimary])
+		expect(membershipLookups).toEqual([{ forcePrimary: true }])
 	})
 
 	test('rejects an API key revoked on the primary', async () => {

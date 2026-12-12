@@ -770,7 +770,7 @@ export type ApplicationContext =
 	& {
 		projectGroup: ProjectGroupContainer
 		authResult: AuthResult | null
-		/** The client sent X-Contember-Force-Primary and `contentApi.forcePrimaryHeader` allows it: read the tenant and project databases from the primary. */
+		/** The client sent X-Contember-Force-Primary and `contentApi.forcePrimaryHeader` allows it: look up the API key and the project on the tenant primary. */
 		forcePrimary: boolean
 		timer: Timer
 		tracer: Tracer

@@ -78,6 +78,7 @@ export class ContentApiControllerFactory {
 							personId: authResult.personId ?? undefined,
 							roles: authResult.roles,
 						},
+						forcePrimary,
 					}),
 			)
 

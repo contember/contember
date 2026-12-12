@@ -145,7 +145,7 @@ Content and Tenant API clients within the provider share one window per API base
 
 #### Other JavaScript clients
 
-`GraphQlClient` has no automatic window unless one is supplied. Share a `PrimaryReadWindow` across clients for the same Content API endpoint and identity:
+`GraphQlClient` has no automatic window unless one is supplied. Share a `PrimaryReadWindow` across the Content and Tenant API clients of the same origin and identity:
 
 ```ts
 import { GraphQlClient, PrimaryReadWindow } from '@contember/graphql-client'

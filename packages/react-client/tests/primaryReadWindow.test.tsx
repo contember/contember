@@ -45,9 +45,10 @@ test('content and tenant clients share one window per origin and identity; other
 	const reader = result.current.reader
 	await result.current.reader.execute('{ marker }')
 	await result.current.otherStage.execute('{ marker }')
+	await result.current.otherProject.execute('{ marker }')
 	await result.current.tenant.execute('{ marker }')
 	await result.current.system.execute('{ marker }')
-	expect(requests.map(it => it.primary)).toEqual([null, '1', '1', '1', null])
+	expect(requests.map(it => it.primary)).toEqual([null, '1', '1', '1', '1', null])
 	rerender()
 	expect(result.current.reader).toBe(reader)
 	sessionToken = 'second'

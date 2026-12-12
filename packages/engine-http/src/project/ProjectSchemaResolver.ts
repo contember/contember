@@ -8,11 +8,13 @@ export class ProjectSchemaResolver implements ProjectSchemaResolverInterface {
 	) {}
 
 	async getSchema(slug: string): Promise<Schema | undefined> {
-		const container = await this.projectContainerResolver.getProjectContainer(slug)
+		const fromReplica = await this.projectContainerResolver.getProjectContainer(slug)
+		// The tenant API writes and reads the primary, so a project it created a moment ago may not be on the replicas yet.
+		const container = fromReplica ?? await this.projectContainerResolver.getProjectContainer(slug, { forcePrimary: true })
 		if (!container) {
 			return undefined
 		}
-		const db = container.systemReadDatabaseContext
+		const db = fromReplica ? container.systemReadDatabaseContext : container.systemDatabaseContext
 		return (await container.contentSchemaResolver.getSchema({ db, normalize: true }))?.schema
 	}
 }

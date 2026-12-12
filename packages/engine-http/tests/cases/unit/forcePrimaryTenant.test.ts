@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { Connection } from '@contember/database'
 import { OperationTypeNode } from 'graphql'
-import { DatabaseContextFactory, ProjectInitializer } from '@contember/engine-system-api'
+import { DatabaseContext as SystemDatabaseContext, DatabaseContextFactory, ProjectInitializer } from '@contember/engine-system-api'
 import {
 	DatabaseContext,
 	ProjectWithSecrets,
@@ -11,6 +11,7 @@ import {
 	VerifyResult,
 } from '@contember/engine-tenant-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
+import { emptySchema } from '@contember/schema-utils'
 import { Application, RunningApplication } from '../../../src/application/application.js'
 import { Authenticator } from '../../../src/common/Authorizator.js'
 import { serverConfigSchema, tenantConfigSchema } from '../../../src/config/configSchema.js'
@@ -19,7 +20,7 @@ import { ProjectContextResolver } from '../../../src/project-common/index.js'
 import { ProjectContainer, ProjectContainerFactory } from '../../../src/project/ProjectContainer.js'
 import { ProjectContainerResolver } from '../../../src/project/ProjectContainerResolver.js'
 import { ProjectDatabaseMetadataResolver } from '../../../src/project/ProjectDatabaseMetadataResolver.js'
-import { ProjectInitializerProxy, ProjectSchemaResolverProxy } from '../../../src/project/index.js'
+import { ProjectInitializerProxy, ProjectSchemaResolver, ProjectSchemaResolverProxy } from '../../../src/project/index.js'
 import { ProjectConfig } from '../../../src/project/config.js'
 import { ProjectGroupContainer } from '../../../src/projectGroup/ProjectGroupContainer.js'
 import { ProjectGroupResolver } from '../../../src/projectGroup/ProjectGroupResolver.js'
@@ -80,6 +81,10 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 	}
 	const projectLookups: DatabaseContext[] = []
 	const systemDatabaseContextFactory = new DatabaseContextFactory('system', providers)
+	const projectPrimary = systemDatabaseContextFactory.create(connection)
+	const projectReplica = systemDatabaseContextFactory.create(connection)
+	const schemaReads: SystemDatabaseContext[] = []
+	let removed = false
 	const projectConfig: ProjectConfig = { slug: project.slug, name: project.name, stages: [], db }
 	const projectContainerResolver = new ProjectContainerResolver(
 		createMock<ProjectContainerFactory>({
@@ -89,19 +94,25 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 				connection,
 				readConnection: connection,
 				systemDatabaseContextFactory,
-				systemDatabaseContext: systemDatabaseContextFactory.create(connection),
-				systemReadDatabaseContext: systemDatabaseContextFactory.create(connection),
-				contentSchemaResolver: createMock<ContentSchemaResolver>({ clearCache: unavailable, getSchema: unavailable }),
+				systemDatabaseContext: projectPrimary,
+				systemReadDatabaseContext: projectReplica,
+				contentSchemaResolver: createMock<ContentSchemaResolver>({
+					clearCache: unavailable,
+					getSchema: async ({ db }) => {
+						schemaReads.push(db)
+						return { schema: emptySchema, meta: {} }
+					},
+				}),
 				projectDatabaseMetadataResolver: createMock<ProjectDatabaseMetadataResolver>({ resolveDatabaseMetadata: unavailable }),
 				projectInitializer: createMock<ProjectInitializer>({ initialize: async () => {} }),
 			}),
 		}),
 		() => projectConfig,
 		{
-			getProjectState: async dbContext => dbContext === replica ? 'not_found' : 'valid',
+			getProjectState: async dbContext => removed || dbContext === replica ? 'not_found' : 'valid',
 			getProjectWithSecretsBySlug: async dbContext => {
 				projectLookups.push(dbContext)
-				return dbContext === replica ? null : project
+				return removed || dbContext === replica ? null : project
 			},
 		},
 		{ primary, read: replica },
@@ -155,7 +166,19 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 	})
 	application.addRoute('tenant', '/tenant', new TenantApiMiddlewareFactory(forcePrimaryHeader).create())
 
-	return { application, primary, replica, keyLookups, projectLookups }
+	return {
+		application,
+		primary,
+		replica,
+		keyLookups,
+		projectLookups,
+		projectSchemaResolver: new ProjectSchemaResolver(projectContainerResolver),
+		projectPrimary,
+		schemaReads,
+		removeProject: () => {
+			removed = true
+		},
+	}
 }
 
 let running: RunningApplication | undefined
@@ -206,6 +229,17 @@ describe('force-primary request on a tenant database with a lagging replica', ()
 		expect(projectLookups).toEqual([primary])
 	})
 
+	test('a cached project the primary no longer has answers 404', async () => {
+		const { application, primary, projectLookups, removeProject } = createLaggingReplicaServer()
+		const request = await listen(application)
+
+		expect((await request('/content/blog/live', { forcePrimary: true })).status).toBe(200)
+		removeProject()
+		expect((await request('/content/blog/live')).status).toBe(404)
+		expect((await request('/content/blog/live', { forcePrimary: true })).status).toBe(404)
+		expect(projectLookups).toEqual([primary, primary])
+	})
+
 	test('rejects an API key revoked on the primary', async () => {
 		const { application, primary, replica, keyLookups } = createLaggingReplicaServer({ keyRevoked: true })
 		const request = await listen(application)
@@ -249,5 +283,15 @@ describe('tenant API mutation marker', () => {
 			await running?.close()
 			running = undefined
 		}
+	})
+})
+
+describe('tenant API project schema', () => {
+	test('resolves a project the tenant replica has not received yet, with its schema from the primary', async () => {
+		const { projectSchemaResolver, primary, replica, projectLookups, projectPrimary, schemaReads } = createLaggingReplicaServer()
+
+		expect(await projectSchemaResolver.getSchema('blog')).toBe(emptySchema)
+		expect(projectLookups).toEqual([replica, primary])
+		expect(schemaReads).toEqual([projectPrimary])
 	})
 })

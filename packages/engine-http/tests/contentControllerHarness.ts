@@ -47,6 +47,7 @@ export const createContentControllerHarness = (
 	{ forcePrimaryHeader = true, withReplica = true, roles = [], requestLog }: ContentControllerHarnessOptions = {},
 ) => {
 	const statements: { side: string; sql: string }[] = []
+	const membershipLookups: { forcePrimary: boolean }[] = []
 	const preparation: DatabaseContext[] = []
 	let replicaAvailable = true
 	const database = (side: 'primary' | 'replica') => {
@@ -148,7 +149,8 @@ export const createContentControllerHarness = (
 		slug: undefined,
 		logger,
 		projectMembershipResolver: createMock<ProjectMembershipResolver>({
-			resolveMemberships: async () => {
+			resolveMemberships: async ({ forcePrimary = false }) => {
+				membershipLookups.push({ forcePrimary })
 				const memberships = roles.map(role => ({ role, variables: [] }))
 				return { effective: memberships, fetched: memberships }
 			},
@@ -180,6 +182,7 @@ export const createContentControllerHarness = (
 	}
 	return {
 		statements,
+		membershipLookups,
 		preparation,
 		primarySystem: projectContainer.systemDatabaseContext,
 		replicaSystem: projectContainer.systemReadDatabaseContext,

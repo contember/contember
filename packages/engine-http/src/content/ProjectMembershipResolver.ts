@@ -19,16 +19,18 @@ export class ProjectMembershipResolver {
 	) {
 	}
 
-	public async resolveMemberships({ request, acl, projectSlug, identity }: {
+	public async resolveMemberships({ request, acl, projectSlug, identity, forcePrimary = false }: {
 		acl: Acl.Schema
 		request: HttpRequest
 		projectSlug: string
 		identity: { identityId: string; personId?: string; roles?: readonly string[] }
+		/** Read stored memberships from the tenant primary instead of its read replica. */
+		forcePrimary?: boolean
 	}): Promise<{ effective: readonly ParsedMembership[]; fetched: readonly Acl.Membership[] }> {
 		const explicitMemberships = await this.projectMembershipFetcher.fetchMemberships(projectSlug, {
 			id: identity.identityId,
 			roles: identity.roles,
-		})
+		}, { forcePrimary })
 
 		const implicitRoles = Object.entries(acl.roles).filter(([, role]) => role.implicit).map(([name]) => name)
 

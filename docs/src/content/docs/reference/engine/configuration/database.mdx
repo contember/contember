@@ -133,7 +133,7 @@ Content-Type: application/json
 
 #### React clients
 
-When the engine has the header enabled, `ContemberClient` automatically forces primary reads for **1000 ms after receiving a Content API mutation response**. Another mutation response restarts the window. Queries do not extend it. Configure the duration with `primaryReadWindowMs`, or set it to `0` to disable the window:
+When the engine has the header enabled, `ContemberClient` automatically forces primary reads for **1000 ms after receiving a Content or Tenant API mutation response**. Another mutation response restarts the window. Queries do not extend it. Configure the duration with `primaryReadWindowMs`, or set it to `0` to disable the window:
 
 ```tsx
 <ContemberClient apiBaseUrl={apiBaseUrl} project="my-project" stage="live" primaryReadWindowMs={1000}>
@@ -141,7 +141,7 @@ When the engine has the header enabled, `ContemberClient` automatically forces p
 </ContemberClient>
 ```
 
-Content clients within the provider share a window when they use the same Content API URL and session token, including clients under a nested `ApiBaseUrlContext` or `SessionTokenContext` provider. Changing the window duration resets the windows. Tenant and System API clients do not use them. A custom `graphqlClientFactory` must pass the `primaryReadWindow` option on to the client it creates.
+Content and Tenant API clients within the provider share one window per API base URL and session token, including clients under a nested `ApiBaseUrlContext` or `SessionTokenContext` provider. A project or membership change made through the Tenant API is then read from the primary by the Content API too, and a Content API mutation also forces reads of the other projects and stages and of the Tenant API for the window. Changing the window duration resets the windows. System and Actions API clients do not use them. A custom `graphqlClientFactory` must pass the `primaryReadWindow` option on to the client it creates.
 
 #### Other JavaScript clients
 

@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { cleanup, render, renderHook } from '@testing-library/react'
 import { ReactNode } from 'react'
 import { GraphQlClient, GraphQlClientOptions } from '@contember/graphql-client'
 import { ContemberClient } from '../src/components/ContemberClient.js'
 import { ApiBaseUrlContext, SessionTokenContext } from '../src/contexts.js'
 import { useContentGraphQlClient } from '../src/hooks/useContentGraphQlClient.js'
+import { useSystemGraphQlClient } from '../src/hooks/useSystemGraphQlClient.js'
 import { useTenantGraphQlClient } from '../src/hooks/useTenantGraphQlClient.js'
 
 afterEach(cleanup)
@@ -25,7 +26,7 @@ const createRecordingFactory = () => {
 	return { requests, factory }
 }
 
-test('shares windows by content path and isolates identities, API origins, and other APIs', async () => {
+test('content and tenant clients share one window per origin and identity; other APIs do not use it', async () => {
 	let sessionToken = 'first'
 	let apiBaseUrl = 'https://api.example.com'
 	const { requests, factory } = createRecordingFactory()
@@ -36,15 +37,17 @@ test('shares windows by content path and isolates identities, API origins, and o
 		writer: useContentGraphQlClient('test', 'live'),
 		reader: useContentGraphQlClient('test', 'live'),
 		otherStage: useContentGraphQlClient('test', 'preview'),
+		otherProject: useContentGraphQlClient('other', 'live'),
 		tenant: useTenantGraphQlClient(),
+		system: useSystemGraphQlClient('test'),
 	}), { wrapper })
 	await result.current.writer.execute('mutation { touch }')
 	const reader = result.current.reader
 	await result.current.reader.execute('{ marker }')
 	await result.current.otherStage.execute('{ marker }')
 	await result.current.tenant.execute('{ marker }')
-	const sameOrigin = requests.map(it => it.primary)
-	expect(sameOrigin).toEqual([null, '1', null, null])
+	await result.current.system.execute('{ marker }')
+	expect(requests.map(it => it.primary)).toEqual([null, '1', '1', '1', null])
 	rerender()
 	expect(result.current.reader).toBe(reader)
 	sessionToken = 'second'
@@ -56,6 +59,36 @@ test('shares windows by content path and isolates identities, API origins, and o
 	rerender()
 	await result.current.reader.execute('{ marker }')
 	expect(requests.at(-1)?.primary).toBeNull()
+})
+
+test('a tenant mutation forces the following content and tenant reads to the primary', async () => {
+	let now = 0
+	const performanceNow = spyOn(performance, 'now').mockImplementation(() => now)
+	try {
+		const { requests, factory } = createRecordingFactory()
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<ContemberClient apiBaseUrl="https://api.example.com" sessionToken="token" graphqlClientFactory={factory}>{children}</ContemberClient>
+		)
+		const { result } = renderHook(() => ({
+			tenant: useTenantGraphQlClient(),
+			content: useContentGraphQlClient('test', 'live'),
+		}), { wrapper })
+		await result.current.content.execute('{ marker }')
+		await result.current.tenant.execute('mutation { touch }')
+		await result.current.content.execute('{ marker }')
+		await result.current.tenant.execute('{ marker }')
+		now = 1000
+		await result.current.content.execute('{ marker }')
+		expect(requests.map(it => [it.url, it.primary])).toEqual([
+			['https://api.example.com/content/test/live', null],
+			['https://api.example.com/tenant', null],
+			['https://api.example.com/content/test/live', '1'],
+			['https://api.example.com/tenant', '1'],
+			['https://api.example.com/content/test/live', null],
+		])
+	} finally {
+		performanceNow.mockRestore()
+	}
 })
 
 test('nested providers with another identity or origin do not share the outer window', async () => {
@@ -83,7 +116,7 @@ test('nested providers with another identity or origin do not share the outer wi
 	expect(requests.map(it => it.primary)).toEqual([null, null, null, '1'])
 })
 
-test('zero disables the default content window', async () => {
+test('zero disables the default window', async () => {
 	const options: GraphQlClientOptions[] = []
 	const factory = (value: GraphQlClientOptions) => {
 		options.push(value)

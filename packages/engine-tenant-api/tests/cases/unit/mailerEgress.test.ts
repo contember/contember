@@ -137,4 +137,21 @@ describe('webhook mailer and the egress guard', () => {
 		expect(target.received.length).toBe(before + 1)
 		expect(JSON.parse(target.received[target.received.length - 1])).toEqual({ ...message, from: 'engine@example.com' })
 	})
+
+	test('with the guard, a webhook that never answers times out instead of holding the request', async () => {
+		const silent = await startServer(() => undefined)
+		try {
+			const guard = createEgressGuard({ guard: true, allowHttp: true, allowlist: ['127.0.0.1'] }, createLogger(new TestLoggerHandler()))
+			if (guard === null) {
+				throw new Error('expected an enabled guard')
+			}
+			const mailer = new WebhookMailer(guard.fetchFor('mailer'), undefined, `http://127.0.0.1:${silent.port}/send`, {}, 100)
+			const result = await send(createLogger(new TestLoggerHandler()), mailer)
+			expect(result.error.name).toBe('TimeoutError')
+			expect(silent.received).toHaveLength(1)
+		} finally {
+			silent.server.closeAllConnections()
+			silent.server.close()
+		}
+	})
 })

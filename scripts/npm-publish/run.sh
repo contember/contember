@@ -15,7 +15,7 @@ for dir in packages/*; do
           echo "Skipping $name@$version, already on the registry."
           break
         fi
-        if (cd "$dir" && set -o pipefail && tgz=$(bun pm pack | grep '\.tgz$') && npm publish "$tgz" --tag "$NPM_TAG" --access public --provenance); then
+        if (cd "$dir" && set -o pipefail && tgz=$(bun pm pack --quiet) && npm publish "$tgz" --tag "$NPM_TAG" --access public --provenance); then
           break
         fi
         if [ "$attempt" = 2 ]; then

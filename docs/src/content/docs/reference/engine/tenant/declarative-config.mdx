@@ -310,7 +310,7 @@ Every trust has a `tokensValidAfter` boundary. Tokens issued (`iat`) before it a
 
 Grant changes (`roles`, `memberships`, envelope) and `anchorClaims`, `auditClaims`, `requireDpop`, `maxTokenLifetime`, `description` or `trustForwardedInfo` changes do not move it. Grants are read on every request, so a narrowing applies to the next request; a widening also reaches tokens that are still valid.
 
-A bump rejects every token issued more than 30 seconds (the clock tolerance) before it — including the rest of a CI job that ran the apply with that same trust. Callers using the [client libraries](/guides/workload-identity/self-hosted-issuer#4-calling-contember) fetch a fresh token on a 401 and retry once. A Kubernetes projected token is only refreshed by the kubelet, so re-pointing a trust used by pods means 401s until the kubelet rotates the token; prefer a new trust there. See [security notes](/guides/workload-identity/security#tokensvalidafter).
+A bump rejects every token issued more than 30 seconds (the clock tolerance) before it, including tokens held by running callers. Callers using the [client libraries](/guides/workload-identity/self-hosted-issuer#4-calling-contember) fetch a fresh token on a 401 and retry once. A Kubernetes projected token is only refreshed by the kubelet, so re-pointing a trust used by pods means 401s until the kubelet rotates the token; prefer a new trust there. See [security notes](/guides/workload-identity/security#tokensvalidafter).
 
 ### Plan output
 

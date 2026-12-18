@@ -98,6 +98,6 @@ See [CLI](/guides/workload-identity/cli).
 
 ## Changing the trust later
 
-An apply that changes who the trust admits — issuer, audience, conditions and so on — rejects every token issued before it. Pods only get a new token when the kubelet rotates it, so they receive `401` for up to 80 % of `expirationSeconds`. To re-point a trust used by running pods, create a new trust with a new audience, roll the pods onto it, then remove the old one. Grant changes (memberships, roles) take effect on the next request and need none of this.
+An apply that changes who the trust admits — issuer, audience, conditions and so on — rejects the tokens issued before it (allowing 30 seconds of clock skew). Pods only get a new token when the kubelet rotates it, so they receive `401` for up to 80 % of `expirationSeconds`. To re-point a trust used by running pods, create a new trust with a new audience, roll the pods onto it, then remove the old one. Grant changes (memberships, roles) take effect on the next request and need none of this.
 
 Kubernetes cannot bind its tokens for DPoP, so `requireDpop` cannot be used with this issuer.

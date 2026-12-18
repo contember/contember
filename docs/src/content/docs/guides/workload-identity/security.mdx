@@ -18,7 +18,7 @@ Because the audience is public, a future principal could obtain a token with you
 
 Grant changes do not move it. Grants are read on every request, so a narrowing applies to the next request, while a widening also reaches tokens that are still valid for the rest of their lifetime. That is accepted: a leaked valid token already compromises the trust for that time.
 
-After a bump every earlier token fails, including tokens held by running callers. The client libraries mint or fetch a fresh token on `401` and retry once; Kubernetes pods wait for the kubelet to rotate their token (see [Kubernetes](/guides/workload-identity/kubernetes#changing-the-trust-later)).
+After a bump every token issued more than 30 seconds (the clock tolerance) before it fails, including tokens held by running callers. The client libraries mint or fetch a fresh token on `401` and retry once; Kubernetes pods wait for the kubelet to rotate their token (see [Kubernetes](/guides/workload-identity/kubernetes#changing-the-trust-later)).
 
 ## Replay window
 

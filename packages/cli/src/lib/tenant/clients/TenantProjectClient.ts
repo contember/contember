@@ -544,7 +544,7 @@ export class TenantProjectClient {
 		}
 	}
 
-	/** `null` from a server that predates identity kinds. */
+	/** `null` for an identity of no known kind; a server without `Identity.kind` fails the query. */
 	public async currentIdentityKind(): Promise<IdentityKind | null> {
 		const result = await this.transport.exec(meKindFetcher, {})
 		return result.me.kind ?? null

@@ -54,7 +54,7 @@ The list contains enabled and disabled trusts. It requires the `workloadIdentity
 | `trustForwardedInfo` | See [proxy trust](/reference/engine/tenant/proxy-trust). |
 | `description` | |
 | `disabled` | |
-| `tokensValidAfter` | Tokens with an earlier `iat` are rejected. Moved by an apply that changes who the trust admits (see [when earlier tokens stop working](/reference/engine/tenant/declarative-config#when-earlier-tokens-stop-working)), and on re-enable. |
+| `tokensValidAfter` | Tokens whose `iat` is more than 30 seconds (the clock tolerance) earlier are rejected. Moved by an apply that changes who the trust admits (see [when earlier tokens stop working](/reference/engine/tenant/declarative-config#when-earlier-tokens-stop-working)), and on re-enable. |
 | `roles` | Global tenant roles of the trust's identity. |
 | `memberships` | Project memberships with their variables and the [envelope rule](/guides/workload-identity/assume-membership) (`assumeMembership`) bound to each. |
 | `identity` | The identity requests authenticated by this trust act as. |
@@ -88,7 +88,7 @@ It requires `workloadIdentity:list`. The check does not verify a DPoP proof, wri
 | `audience` | `aud` is an empty array, or a multi-valued array that no matching trust accepts with `acceptAudienceArray` (or that more than one such trust accepts). |
 | `missing_claim` | A claim every token must carry is missing: `sub`, `iat` or `exp`. A missing `iss` or `aud` fails earlier, as `malformed`. |
 | `lifetime` | `iat` or `exp` not a number, `iat` or `nbf` in the future, `exp` not after `iat`, the token expired, or `exp − iat` exceeds `maxTokenLifetime`. Clock skew of 30 seconds is allowed. |
-| `tokens_valid_after` | The token was issued before the trust's `tokensValidAfter`. |
+| `tokens_valid_after` | The token was issued more than 30 seconds before the trust's `tokensValidAfter`. |
 | `condition` | A condition did not match. `conditionIndex` is its position in `conditions`, `actualValue` the claim's value in the token. |
 
 The [CLI](/guides/workload-identity/cli#checking-a-token) and the panel's Configuration page offer the same check. The Configuration page also lists the trusts — slug, issuer, audience, status, DPoP and, per trust, the conditions, roles, memberships with their envelopes, `maxTokenLifetime` and `tokensValidAfter` — for callers with `workloadIdentity:list`. It is read-only.
@@ -146,7 +146,7 @@ mutation {
 }
 ```
 
-Requires `workloadIdentity:disable`. Fails with `NOT_FOUND` for an unknown slug and `WORKLOAD_CREDENTIAL_FORBIDDEN` when the caller is a workload trust. A disabled trust stops authenticating on the next request (after read-replica lag, if you use replicas). Re-enabling is an apply with `disabled: false`, which also rejects every token issued before it.
+Requires `workloadIdentity:disable`. Fails with `NOT_FOUND` for an unknown slug and `WORKLOAD_CREDENTIAL_FORBIDDEN` when the caller is a workload trust. A disabled trust stops authenticating on the next request (after read-replica lag, if you use replicas). Re-enabling is an apply with `disabled: false`, which also moves `tokensValidAfter`.
 
 ## Trust identities
 

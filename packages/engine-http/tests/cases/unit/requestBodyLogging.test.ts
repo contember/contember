@@ -20,7 +20,7 @@ const createTestApplication = () => {
 		slug: 'group',
 		logger,
 		authenticator: createMock<Authenticator>({
-			authenticate: async () => new VerifyResult('identity', 'api-key', ['person'], null),
+			authenticate: async () => new VerifyResult('identity', { type: 'api_key', id: 'api-key' }, ['person'], null),
 		}),
 		get projectMembershipResolver() {
 			return unavailable()

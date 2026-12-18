@@ -1,9 +1,10 @@
-import { DatabaseContext, ProjectMemberManager } from '@contember/engine-tenant-api'
+import { DatabaseContext, ProjectMemberManager, WorkloadAssumeRule, WorkloadIdentityManager } from '@contember/engine-tenant-api'
 import { Acl } from '@contember/schema'
 
 export class ProjectMembershipFetcher {
 	constructor(
 		private readonly projectMemberManager: ProjectMemberManager,
+		private readonly workloadIdentityManager: Pick<WorkloadIdentityManager, 'getAssumeRules'>,
 		// Named, not positional: both are DatabaseContext, so a swap would type-check
 		private readonly tenantDb: { readonly primary: DatabaseContext; readonly read: DatabaseContext },
 	) {
@@ -23,5 +24,13 @@ export class ProjectMembershipFetcher {
 			{ slug: projectSlug },
 			identity,
 		)
+	}
+
+	public async fetchWorkloadAssumeRules(
+		projectSlug: string,
+		trustId: string,
+		{ forcePrimary = false }: { forcePrimary?: boolean } = {},
+	): Promise<readonly WorkloadAssumeRule[]> {
+		return await this.workloadIdentityManager.getAssumeRules(forcePrimary ? this.tenantDb.primary : this.tenantDb.read, trustId, projectSlug)
 	}
 }

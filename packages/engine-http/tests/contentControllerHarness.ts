@@ -219,7 +219,14 @@ export const createContentControllerHarness = (
 				requestDebugMode: false,
 				liftRequestTimeout: () => {},
 				forcePrimary: isForcePrimaryRequested(message, forcePrimaryHeader),
-				authResult: { valid: true, identityId: 'identity', apiKeyId: 'key', roles: [], personId: null, trustForwardedInfo: false },
+				authResult: {
+					valid: true,
+					identityId: 'identity',
+					credential: { type: 'api_key', id: 'key' },
+					roles: [],
+					personId: null,
+					trustForwardedInfo: false,
+				},
 				params: { projectSlug: 'test', stageSlug: 'live' },
 			})
 			return { koa, result }

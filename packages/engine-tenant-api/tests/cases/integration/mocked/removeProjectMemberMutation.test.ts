@@ -1,3 +1,4 @@
+import { identityKindSql } from './workloadIdentity/workloadIdentitySql.js'
 import { GQL, SQL } from '../../../src/tags.js'
 import { testUuid } from '../../../src/testUuid.js'
 import { executeTenantTest } from '../../../src/testTenant.js'
@@ -31,6 +32,7 @@ test('removes a project member', async () => {
 				projectId,
 				membershipsResponse: beforeMemberships,
 			}),
+			identityKindSql(identityId, 'person'),
 			...sqlTransaction({
 				sql: SQL`DELETE
 						         FROM "tenant"."project_membership"
@@ -105,6 +107,7 @@ test('a manager limited to one role removes only that membership', async () => {
 				projectId,
 				membershipsResponse: beforeMemberships,
 			}),
+			identityKindSql(identityId, 'person'),
 			...sqlTransaction({
 				sql: SQL`DELETE
 						         FROM "tenant"."project_membership"

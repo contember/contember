@@ -34,7 +34,13 @@ const createLaggingReplicaResolver = () => {
 			return dbContext === primary ? [{ role: 'editor', variables: [] }] : []
 		}
 	}
-	const resolver = new ProjectMembershipResolver(false, new ProjectMembershipFetcher(new LaggingReplicaMemberManager(), { primary, read: replica }))
+	const resolver = new ProjectMembershipResolver(
+		false,
+		new ProjectMembershipFetcher(new LaggingReplicaMemberManager(), { getAssumeRules: () => Promise.reject(new Error('unused')) }, {
+			primary,
+			read: replica,
+		}),
+	)
 	return { resolver, contexts, primary, replica }
 }
 
@@ -44,7 +50,7 @@ const resolve = (resolver: ProjectMembershipResolver, forcePrimary?: boolean) =>
 		request: { body: {}, get: () => '' },
 		acl,
 		projectSlug: 'test',
-		identity: { identityId: 'd4141336-6512-41ef-a25a-374de35a2806', roles: [] },
+		identity: { identityId: 'd4141336-6512-41ef-a25a-374de35a2806', roles: [], credential: { type: 'api_key', id: 'key' } },
 		forcePrimary,
 	})
 

@@ -5,6 +5,8 @@ import {
 	ProjectSchemaResolver as ProjectSchemaResolverInterface,
 	TenantContainer,
 	TenantContainerFactory,
+	WorkloadIdentityMetrics,
+	WorkloadJwksRegistry,
 } from '@contember/engine-tenant-api'
 import { TenantConfig } from '../config/config.js'
 import {
@@ -77,6 +79,9 @@ export class ProjectGroupContainerFactory {
 		private readonly systemGraphQLHandlerFactory: SystemGraphQLHandlerFactory,
 		private readonly projectInitializationMetrics: ProjectInitializationMetrics,
 		private readonly logger: Logger,
+		private readonly trustedProxies: readonly string[],
+		/** Process-wide: one key cache and one metrics sink for every project group. */
+		private readonly workloadIdentity: { readonly jwksRegistry: WorkloadJwksRegistry; readonly metrics: WorkloadIdentityMetrics },
 		/** A03: configured trusted geo-country header name, or undefined when off. */
 		private readonly geoCountryHeader?: string,
 		private readonly projectIdleTimeoutSeconds?: number,
@@ -138,6 +143,7 @@ export class ProjectGroupContainerFactory {
 							encryptionEnabled: cryptoWrapper.enabled,
 						},
 						dataSigner: cryptoWrapper.enabled ? (purpose, value) => cryptoWrapper.sign(purpose, value) : null,
+						workloadIdentity: this.workloadIdentity,
 					})
 				},
 			)
@@ -173,14 +179,24 @@ export class ProjectGroupContainerFactory {
 			.addService(
 				'authenticator',
 				({ tenantDatabase, tenantReadDatabase, tenantContainer }) =>
-					new Authenticator(tenantDatabase, tenantReadDatabase, tenantContainer.apiKeyManager, this.geoCountryHeader),
+					new Authenticator(
+						tenantDatabase,
+						tenantReadDatabase,
+						tenantContainer.apiKeyManager,
+						tenantContainer.workloadTokenVerifier,
+						this.trustedProxies,
+						this.geoCountryHeader,
+					),
 			)
 			.addService(
 				'projectMembershipResolver',
-				({ tenantProjectMemberManager, tenantDatabase, tenantReadDatabase }) =>
+				({ tenantProjectMemberManager, tenantDatabase, tenantReadDatabase, tenantContainer }) =>
 					new ProjectMembershipResolver(
 						this.debug,
-						new ProjectMembershipFetcher(tenantProjectMemberManager, { primary: tenantDatabase, read: tenantReadDatabase }),
+						new ProjectMembershipFetcher(tenantProjectMemberManager, tenantContainer.workloadIdentityManager, {
+							primary: tenantDatabase,
+							read: tenantReadDatabase,
+						}),
 					),
 			)
 			.build()

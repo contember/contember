@@ -20,7 +20,7 @@ const unavailable = (): never => {
 const createTestApplication = (): Application => {
 	const logger = createLogger(new TestLoggerHandler())
 	const authenticator = createMock<Authenticator>({
-		authenticate: async () => new VerifyResult('identity', 'api-key', ['member'], null),
+		authenticate: async () => new VerifyResult('identity', { type: 'api_key', id: 'api-key' }, ['member'], null),
 	})
 	const projectGroup: ProjectGroupContainer = {
 		slug: undefined,

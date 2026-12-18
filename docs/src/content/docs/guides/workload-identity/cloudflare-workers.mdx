@@ -1,0 +1,141 @@
+---
+title: Cloudflare Workers
+description: Call Contember from a Cloudflare Worker with the token of its OIDC binding.
+---
+
+A Cloudflare Worker can request short-lived OIDC tokens through an `oidc_tokens` binding. A trust built with `cloudflareWorkerTrust` from `@contember/cli` accepts them, so the Worker needs no stored Contember secret.
+
+:::note[Available since 2.2]
+:::
+
+Cloudflare documents the binding in [OIDC tokens](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/) and the token claims in [Reference and security model](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-identity/).
+
+## 1. Add the binding
+
+Each `oidc_tokens` binding has a fixed `audience`: every token it issues carries exactly that `aud`, and the Worker code cannot request another one. Give each Worker its own audience — a trust is keyed by issuer and audience, so the audience is what routes the Worker's tokens to its trust.
+
+Previews do not inherit bindings. Declare a separate binding under `previews.oidc_tokens`, with its own audience, if Previews should reach Contember too:
+
+```jsonc title="wrangler.jsonc"
+{
+  "name": "orders-worker",
+  "main": "src/index.ts",
+  "oidc_tokens": [
+    {
+      "binding": "CONTEMBER_OIDC",
+      "audience": "contember:my-instance:orders-worker"
+    }
+  ],
+  "previews": {
+    "oidc_tokens": [
+      {
+        "binding": "CONTEMBER_OIDC",
+        "audience": "contember:my-instance:orders-worker-preview"
+      }
+    ]
+  }
+}
+```
+
+An optional `alg` selects `ES256` (the default) or `RS256`; the trust accepts both. In a Wrangler file, `oidc_tokens` is not inherited by named environments — declare it in each environment that needs it.
+
+## 2. Find the account and Worker ids
+
+The issuer is per account: `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>`. The `sub` of a deployed Worker's token is `worker:<WORKER_ID>`. Deploying a Worker with an `oidc_tokens` binding prints both; later, get the Worker id with:
+
+```bash
+cf workers get orders-worker
+```
+
+Use the Worker **id**, not its name. The id survives a rename; deleting the Worker and creating it again with the same name gives it a new id, and the trust stops matching until you update it.
+
+## 3. Declare the trust
+
+```ts title="tenant.config.ts"
+import { cloudflareWorkerTrust, defineTenantConfig } from '@contember/cli'
+
+export default defineTenantConfig({
+  workloadIdentities: {
+    'orders-worker': cloudflareWorkerTrust({
+      accountId: '023e105f4ecef8ad9ca31a8372d0c353',
+      workerId: '8ee8f7a9c1d24c4fb3c46c2b1c7a3e10',
+      audience: 'contember:my-instance:orders-worker',
+      memberships: [{ project: 'shop', role: 'orders' }],
+    }),
+
+    // only if Previews should reach Contember: a separate trust with the Previews' audience
+    'orders-worker-preview': cloudflareWorkerTrust({
+      accountId: '023e105f4ecef8ad9ca31a8372d0c353',
+      workerId: '8ee8f7a9c1d24c4fb3c46c2b1c7a3e10',
+      audience: 'contember:my-instance:orders-worker-preview',
+      execution: 'preview',
+      memberships: [{ project: 'shop-staging', role: 'orders' }],
+    }),
+  },
+})
+```
+
+| Option | Required | Description |
+|---|---|---|
+| `accountId` | yes | The 32-character hexadecimal account id. |
+| `workerId` | yes | The Worker id from step 2. |
+| `audience` | yes | The `audience` of the binding. |
+| `execution` | no | `deployed` (default) admits the deployed Worker only. `preview` admits every Preview of the Worker and nothing else. |
+| `roles`, `memberships`, `description`, `trustForwardedInfo`, `disabled` | no | As in [trust fields](/reference/engine/tenant/declarative-config#trust-fields). |
+
+What the preset produces:
+
+- **Deployed:** conditions `sub` equals `worker:<WORKER_ID>` and `execution` equals `deployed`. `sub` is the [anchor claim](/guides/workload-identity/overview#anchor-claims).
+- **Preview:** a Preview's `sub` is `worker:<WORKER_ID>:preview:<PREVIEW_ID>` and changes with every Preview, so no exact `sub` match can cover them. The trust is anchored on `worker_id` instead (`anchorClaims: ['worker_id']`), with conditions `worker_id` equals the Worker id and `execution` equals `preview`.
+- Both: `signingAlgs: ['ES256', 'RS256']`, `typ: ['JWT']`, `maxTokenLifetime: 300` (Cloudflare's tokens live exactly 300 seconds), and `worker_id`, `version_id`, `execution` and `preview_id` recorded in the [audit log](/reference/engine/tenant/audit-log#workload-identity-events-since-22).
+
+Grant a Preview trust less than the deployed one: Previews run code that has not been deployed.
+
+## 4. Use the token
+
+`cloudflareWorkers` from `@contember/workload-identity` takes the binding and caches its token in the isolate until 80 % of its lifetime. Create the client once per isolate, not per request, so requests share the cached token:
+
+```ts title="src/index.ts"
+import { GraphQlClient } from '@contember/graphql-client'
+import { cloudflareWorkers } from '@contember/workload-identity'
+
+let client: GraphQlClient | undefined
+
+const contember = (env: Env): GraphQlClient =>
+  client ??= new GraphQlClient({
+    url: 'https://api.example.com/content/shop/live',
+    credentials: cloudflareWorkers({ binding: env.CONTEMBER_OIDC }),
+  })
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const result = await contember(env).execute('query { listOrder(limit: 10) { id } }')
+    return Response.json(result)
+  },
+} satisfies ExportedHandler<Env>
+```
+
+`Env` is the type `wrangler types` generates for the Worker's bindings. When a request is answered with `401`, the client fetches a fresh token and retries once, as described for [self-hosted issuers](/guides/workload-identity/self-hosted-issuer#4-calling-contember). `client-content` and generated clients get this through `GraphQlClient`.
+
+## 5. Check it
+
+Have a test deployment send a token to the [token check](/guides/workload-identity/cli#checking-a-token) instead of to Contember, or check one you obtained another way:
+
+```bash
+echo "$TOKEN" | contember workload-identity check --token-stdin
+```
+
+It prints the matched trust and either the verified claims or the first failing step — for a condition, the claim's actual value. Do not log tokens from a production Worker to get one.
+
+## What is refused
+
+| Token | Why |
+|---|---|
+| From another Worker in the same account | Its `sub` (or `worker_id`) names a different Worker. Every Worker of the account shares the issuer. |
+| From a Preview, on the deployed trust | `sub` is `worker:<WORKER_ID>:preview:<PREVIEW_ID>`, not `worker:<WORKER_ID>`, and `execution` is `preview`. |
+| From the deployed Worker, on the Preview trust | `execution` is `deployed`. |
+| From a development session | Its `sub` or `execution` matches neither preset. Cloudflare has no local signer, so local development needs one of the approaches in [local development](/guides/workload-identity/local-development). |
+| From a `federated_credentials` binding | Those tokens use the issuer `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>/federated`, a different issuer than the trust's. |
+| Minted for another service | Its `aud` is that service's audience, so it reaches no trust. |
+
+Cloudflare cannot bind its tokens to a DPoP key and sends a single audience, so `requireDpop` and `acceptAudienceArray` stay off.

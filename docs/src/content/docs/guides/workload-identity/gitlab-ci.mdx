@@ -20,6 +20,7 @@ workloadIdentities: {
     anchorClaims: ['project_id'],
     conditions: [
       { claim: 'project_id', equals: '4242' },
+      { claim: 'ref_type', equals: 'branch' },
       { claim: 'ref', equals: 'main' },
       { claim: 'ref_protected', equals: 'true' },
     ],
@@ -33,9 +34,9 @@ workloadIdentities: {
 | Condition | Why |
 |---|---|
 | `project_id` | The anchor: immutable and unique on the instance. Paths follow renames and transfers, and a deleted project's path can be taken by someone else. |
-| `ref`, `ref_protected` or `environment_protected` | Limit the trust to a protected branch or protected environment, so a feature branch cannot authenticate. On their own they admit every project with such a branch; they never replace the anchor. |
+| `ref_type`, `ref`, `ref_protected` or `environment_protected` | Limit the trust to a protected branch or protected environment, so a feature branch cannot authenticate. `ref` alone also matches a tag of the same name; `ref_type: 'branch'` rules that out. On their own they admit every project with such a branch; they never replace the anchor. |
 
-Alternatively keep the default anchor, `sub`, and pin it exactly: GitLab's default `sub` is `project_path:<group>/<project>:ref_type:<type>:ref:<ref>`, so `{ claim: 'sub', equals: 'project_path:my-group/sites:ref_type:branch:ref:main' }` names one project and one branch. It contains the path, so add a `project_id` condition to survive a rename. Never pin `sub` with `startsWith`.
+Do not rely on the default anchor, `sub`, here. GitLab's `sub` is `project_path:<group>/<project>:ref_type:<type>:ref:<ref>`: it is built from the project path, and after a rename, transfer or deletion another project can get that path and with it the same `sub`. An exact `sub` condition alongside the `project_id` anchor adds nothing the `ref_type` and `ref` conditions do not, and it stops matching when the project is renamed. Never pin `sub` with `startsWith`.
 
 GitLab sends ids and the `*_protected` flags as **strings** (`"4242"`, `"true"`). Apply does not know GitLab's claim types, so it cannot catch `equals: 4242` or `equals: true` — such a condition simply never matches. The [token check](/guides/workload-identity/cli#checking-a-token) shows the claim's actual value.
 

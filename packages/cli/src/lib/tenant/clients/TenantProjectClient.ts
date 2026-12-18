@@ -29,8 +29,10 @@ import {
 	disableWorkloadIdentityTrustResponse$$,
 	enableIDPError$$,
 	enableIDPResponse$$,
+	identity$,
 	identity$$,
 	identityGlobalPermissions$$,
+	type IdentityKind,
 	identityProjectRelation$,
 	identityProvider$,
 	membership$$,
@@ -264,6 +266,8 @@ const meFetcher = query$.me(
 		.permissions(identityGlobalPermissions$$)
 		.projects(identityProjectRelation$.project(project$.slug.name).memberships(membership$$)),
 )
+
+const meKindFetcher = query$.me(identity$.kind)
 
 const workloadIdentityTrustsFetcher = query$.workloadIdentityTrusts(
 	workloadIdentityTrust$$.memberships(workloadIdentityTrustMembership$$.variables(variableEntry$$)),
@@ -538,6 +542,12 @@ export class TenantProjectClient {
 			claims: check.claims === undefined ? null : parseJsonScalar(check.claims, 'claims'),
 			requiresDpop: check.requiresDpop ?? null,
 		}
+	}
+
+	/** `null` from a server that predates identity kinds. */
+	public async currentIdentityKind(): Promise<IdentityKind | null> {
+		const result = await this.transport.exec(meKindFetcher, {})
+		return result.me.kind ?? null
 	}
 
 	public async whoAmI(): Promise<TenantWhoAmI> {

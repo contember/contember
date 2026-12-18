@@ -275,11 +275,11 @@ Each condition names one claim and exactly one operator:
 | Operator | Matches |
 |---|---|
 | `equals` | A scalar claim strictly equal to the operand (a non-empty string, a number or a boolean; `'1'` does not equal `1`). |
-| `in` | A scalar claim equal to one of the listed strings or numbers. The list must not be empty. |
+| `in` | A scalar claim equal to one of the listed strings or numbers: 1 to 100 values, no empty string. |
 | `startsWith` | A string claim starting with the operand. The operand must not be empty. |
 | `arrayContains` | An array claim containing the operand, a non-empty string, as an element. |
 
-Conditions on `iss`, `aud`, `iat`, `exp`, `nbf`, `jti` and `cnf` (as `claim` or a single-segment `path`) are rejected: token verification checks them itself, and they select no principal.
+A trust has 1 to 20 conditions. Conditions on `iss`, `aud`, `iat`, `exp`, `nbf`, `jti` and `cnf` (as `claim`, or as a `path` starting with one of them) are rejected: token verification checks them itself, and they select no principal.
 
 At least one condition must target an anchor claim (`anchorClaims`, `sub` by default) with `equals` and a string or number operand, or with `in`. A boolean `equals`, `startsWith` or `arrayContains` on an anchor claim does not count. Otherwise apply fails with `INVALID_CONDITIONS`: "a condition on the anchor claim `sub` with a string or number `equals`, or `in`, is required".
 
@@ -310,7 +310,7 @@ Every trust has a `tokensValidAfter` boundary. Tokens issued (`iat`) before it a
 
 Grant changes (`roles`, `memberships`, envelope) and `anchorClaims`, `auditClaims`, `requireDpop`, `maxTokenLifetime`, `description` or `trustForwardedInfo` changes do not move it. Grants are read on every request, so a narrowing applies to the next request; a widening also reaches tokens that are still valid.
 
-A bump rejects every earlier token — including the rest of a CI job that ran the apply with that same trust. Callers using the [client libraries](/guides/workload-identity/self-hosted-issuer#4-calling-contember) fetch a fresh token on a 401 and retry once. A Kubernetes projected token is only refreshed by the kubelet, so re-pointing a trust used by pods means 401s until the kubelet rotates the token; prefer a new trust there. See [security notes](/guides/workload-identity/security#tokensvalidafter).
+A bump rejects every token issued more than 30 seconds (the clock tolerance) before it — including the rest of a CI job that ran the apply with that same trust. Callers using the [client libraries](/guides/workload-identity/self-hosted-issuer#4-calling-contember) fetch a fresh token on a 401 and retry once. A Kubernetes projected token is only refreshed by the kubelet, so re-pointing a trust used by pods means 401s until the kubelet rotates the token; prefer a new trust there. See [security notes](/guides/workload-identity/security#tokensvalidafter).
 
 ### Plan output
 

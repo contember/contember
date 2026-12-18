@@ -198,6 +198,30 @@ describe('workload identity reconciliation plan', () => {
 			.toEqual([])
 	})
 
+	test('a trust whose slug is an Object.prototype member is still disabled when unnamed', () => {
+		expect(summary(planWorkloadIdentities({}, [stored('constructor', webBackend)]))).toEqual(['disable:constructor:disable'])
+	})
+
+	test('an update taking an audience another update frees runs after it; a swap fails before anything is written', () => {
+		const at = (audience: string) => ({ ...webBackend, audience })
+		const existing = [stored('a', at('x')), stored('b', at('y'))]
+
+		expect(summary(planWorkloadIdentities({ a: at('y'), b: at('z') }, existing))).toEqual(['update:b:bump:apply', 'update:a:bump:apply'])
+		expect(summary(planWorkloadIdentities({ c: at('y'), b: at('z'), a: at('x') }, existing))).toEqual([
+			'update:b:bump:apply',
+			'create:c:apply',
+			'unchanged:a',
+		])
+
+		const swap = () => planWorkloadIdentities({ a: at('y'), b: at('x') }, existing)
+		expect(swap).toThrow(CliError)
+		try {
+			swap()
+		} catch (error) {
+			expect(error).toMatchObject({ code: 'WORKLOAD_IDENTITY_AUDIENCE_CONFLICT', details: { conflicts: [['a', 'b', 'a']] } })
+		}
+	})
+
 	test('enabled trusts sharing an issuer and audience fail before anything is planned', () => {
 		const run = () => planWorkloadIdentities({ 'a': webBackend, 'b': webBackend, 'c': { ...webBackend, disabled: true } }, [])
 
@@ -242,7 +266,11 @@ describe('parseEnvelopeClosure', () => {
 	})
 })
 
-const createClients = (existing: RemoteWorkloadIdentityTrust[], failApplyWith?: CliError) => {
+const createClients = (
+	existing: RemoteWorkloadIdentityTrust[],
+	failApplyWith?: CliError,
+	identityKind: 'PERSON' | 'API_KEY' | 'WORKLOAD' = 'API_KEY',
+) => {
 	const calls: string[] = []
 	const clients: TenantConfigApplierClients = {
 		project: {
@@ -257,6 +285,10 @@ const createClients = (existing: RemoteWorkloadIdentityTrust[], failApplyWith?: 
 			listWorkloadIdentityTrusts: async () => {
 				calls.push('list')
 				return existing
+			},
+			currentIdentityKind: async () => {
+				calls.push('kind')
+				return identityKind
 			},
 			applyWorkloadIdentityTrust: async (slug: string, trust: WorkloadIdentityTrustInput, options = {}) => {
 				calls.push(`${options.dryRun === true ? 'validate' : 'apply'}:${slug}${trust.disabled === true ? ' (disabled)' : ''}`)
@@ -325,7 +357,7 @@ describe('TenantConfigApplier with workloadIdentities', () => {
 			{ dryRun: true },
 		)
 
-		expect(calls).toEqual(['list', 'validate:web-backend (disabled)'])
+		expect(calls).toEqual(['list', 'kind', 'validate:web-backend (disabled)'])
 		expect(plan.actions).toEqual([{ action: 'updateWorkloadIdentity', target: 'web-backend' }])
 		expect(plan.workloadIdentities).toEqual([
 			{ slug: 'web-backend', change: 'update', rejectsEarlierTokens: true, tokensValidAfterBumped: null, envelopeClosure: closureWithAdmin },
@@ -339,7 +371,7 @@ describe('TenantConfigApplier with workloadIdentities', () => {
 
 		const plan = await new TenantConfigApplier(output).apply(clients, { workloadIdentities: { 'sites-sync': sitesSync } })
 
-		expect(calls).toEqual(['list', 'validate:sites-sync (disabled)', 'disable:old-sync', 'apply:sites-sync'])
+		expect(calls).toEqual(['list', 'kind', 'validate:sites-sync (disabled)', 'disable:old-sync', 'apply:sites-sync'])
 		expect(plan.workloadIdentities?.find(it => it.slug === 'sites-sync')?.envelopeClosure).toEqual(closureWithAdmin)
 		expect(plan.warnings).toEqual([{
 			code: 'WORKLOAD_IDENTITY_SENSITIVE_ROLE',
@@ -368,7 +400,19 @@ describe('TenantConfigApplier with workloadIdentities', () => {
 		})
 		await expect(promise).rejects.toThrow(/person or API key credential/)
 		// refused by the up-front dry run, before the config section or any trust was written
-		expect(calls).toEqual(['list', 'validate:sites-sync (disabled)'])
+		expect(calls).toEqual(['list', 'kind', 'validate:sites-sync (disabled)'])
+	})
+
+	test('a workload credential is refused before anything is written, also when the block only disables', async () => {
+		const { clients, calls } = createClients([stored('web-backend', webBackend)], undefined, 'WORKLOAD')
+
+		const promise = new TenantConfigApplier(createTestOutput().output).apply(clients, {
+			config: { password: { minLength: 12 } },
+			workloadIdentities: {},
+		})
+
+		await expect(promise).rejects.toMatchObject({ code: 'WORKLOAD_CREDENTIAL_FORBIDDEN', details: { trusts: ['web-backend'] } })
+		expect(calls).toEqual(['list', 'kind'])
 	})
 
 	test('an unchanged block applied by a workload credential issues no mutation at all', async () => {

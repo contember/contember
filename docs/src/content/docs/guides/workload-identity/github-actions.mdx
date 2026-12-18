@@ -76,7 +76,7 @@ export default defineTenantConfig({
 })
 ```
 
-Avoid conditions on `sub` and on repository names, and prefixes such as `startsWith: 'repo:my-org/'`: they admit every branch, pull request and new repository that matches. The `sub` format also differs between repositories — newer ones get an id-based default.
+Avoid conditions on `sub` and on repository names, and prefixes such as `startsWith: 'repo:my-org/'`: they admit every branch, pull request and new repository that matches. A name can also pass to a new owner after a rename, transfer or deletion, and a custom `sub` template can give several repositories the same `sub`. The `sub` format also differs between repositories — newer ones get an id-based default.
 
 GitHub cannot bind its tokens to a DPoP key and always sends a single audience, so leave `requireDpop` and `acceptAudienceArray` off.
 
@@ -154,7 +154,7 @@ jobs:
       - run: npm ci
       - run: npx contember deploy --yes
         env:
-          CONTEMBER_DSN: contember://website@api.example.com   # no password
+          CONTEMBER_DSN: contember://sites@api.example.com   # no password
           CONTEMBER_API_TOKEN_SOURCE: github-actions
           CONTEMBER_API_TOKEN_AUDIENCE: contember:my-instance:deploy
 ```

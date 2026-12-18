@@ -18,6 +18,10 @@ export const MAX_CLAIM_LIST_LENGTH = 10
 
 export const MAX_CLAIM_NAME_LENGTH = 256
 
+/** Conditions are evaluated on every request; the bounds keep a stored trust cheap to match. */
+export const MAX_CONDITIONS = 20
+export const MAX_IN_VALUES = 100
+
 export const DEFAULT_MAX_TOKEN_LIFETIME_SECONDS = 3600
 
 export const MAX_TOKEN_LIFETIME_SECONDS = 86_400

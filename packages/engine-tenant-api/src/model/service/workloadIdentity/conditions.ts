@@ -1,5 +1,5 @@
 import { WorkloadIdentity } from '../../type/index.js'
-import { VERIFIED_CLAIMS } from './trustPolicy.js'
+import { MAX_CONDITIONS, MAX_IN_VALUES, VERIFIED_CLAIMS } from './trustPolicy.js'
 
 export interface ConditionError {
 	readonly index: number | null
@@ -48,13 +48,16 @@ const parseOperator = (value: Record<string, unknown>): WorkloadIdentity.Conditi
 		}
 		case 'in': {
 			const operand = value.in
-			if (!Array.isArray(operand) || operand.length === 0) {
-				return '`in` must be a non-empty array'
+			if (!Array.isArray(operand) || operand.length === 0 || operand.length > MAX_IN_VALUES) {
+				return `\`in\` must be an array of 1 to ${MAX_IN_VALUES} values`
 			}
 			const values: (string | number)[] = []
 			for (const it of operand) {
 				if (typeof it !== 'string' && typeof it !== 'number') {
 					return '`in` values must be strings or numbers'
+				}
+				if (it === '') {
+					return '`in` values must not be empty strings'
 				}
 				values.push(it)
 			}
@@ -73,8 +76,8 @@ const parseOperator = (value: Record<string, unknown>): WorkloadIdentity.Conditi
 
 /** Parses the untrusted condition list structurally; the anchor rule is {@link validateConditions}. */
 export const parseConditions = (input: unknown): ParseConditionsResult => {
-	if (!Array.isArray(input) || input.length === 0) {
-		return { ok: false, errors: [{ index: null, message: '`conditions` must be a non-empty array' }] }
+	if (!Array.isArray(input) || input.length === 0 || input.length > MAX_CONDITIONS) {
+		return { ok: false, errors: [{ index: null, message: `\`conditions\` must be an array of 1 to ${MAX_CONDITIONS} conditions` }] }
 	}
 	const errors: ConditionError[] = []
 	const conditions: WorkloadIdentity.Condition[] = []
@@ -83,7 +86,7 @@ export const parseConditions = (input: unknown): ParseConditionsResult => {
 			errors.push({ index, message: 'a condition must be an object' })
 			return
 		}
-		const extra = Object.keys(item).filter(it => it !== 'claim' && it !== 'path' && !(OPERATORS as readonly string[]).includes(it))
+		const extra = Object.keys(item).filter(it => it !== 'claim' && it !== 'path' && !OPERATORS.some(operator => operator === it))
 		if (extra.length > 0) {
 			errors.push({ index, message: `unknown properties: ${extra.join(', ')}` })
 			return
@@ -102,6 +105,8 @@ export const parseConditions = (input: unknown): ParseConditionsResult => {
 const topLevelClaim = (condition: WorkloadIdentity.ConditionTarget): string | undefined =>
 	'claim' in condition ? condition.claim : condition.path.length === 1 ? condition.path[0] : undefined
 
+const rootClaim = (condition: WorkloadIdentity.ConditionTarget): string => 'claim' in condition ? condition.claim : condition.path[0]
+
 /**
  * No condition on a claim verification already checks, and at least one exact (`equals` / `in`) condition on an
  * anchor claim, so the trust admits named principals of its issuer and never all of them. Which claims name a
@@ -113,8 +118,8 @@ export const validateConditions = (
 ): readonly ConditionError[] => {
 	const errors: ConditionError[] = []
 	conditions.forEach((condition, index) => {
-		const claim = topLevelClaim(condition)
-		if (claim !== undefined && VERIFIED_CLAIMS.includes(claim)) {
+		const claim = rootClaim(condition)
+		if (VERIFIED_CLAIMS.includes(claim)) {
 			errors.push({ index, message: `\`${claim}\` is checked by token verification itself; a condition on it selects no principal` })
 		}
 	})

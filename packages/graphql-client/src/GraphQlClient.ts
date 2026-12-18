@@ -1,6 +1,7 @@
 import { GraphQlClientError, GraphQlErrorType } from './GraphQlClientError.js'
 import { GraphQlClientBaseOptions, GraphQlClientOptions, GraphQlClientRequestOptions } from './GraphQlClientRequestOptions.js'
 import { PrimaryReadWindow } from './PrimaryReadWindow.js'
+import { CredentialsProvider } from './CredentialsProvider.js'
 
 export class GraphQlClient {
 	constructor(
@@ -50,8 +51,19 @@ ${query}`
 		this.options?.onBeforeRequest?.({ query, variables: options.variables ?? {} })
 		options?.onBeforeRequest?.({ query, variables: options.variables ?? {} })
 
-		// Credential errors (e.g. a missing token source) propagate as thrown by the provider, not as a network error.
-		const credentialHeaders = await credentials?.authenticate({ url: this.options.url, method: 'POST', refresh: false })
+		// Credential errors (e.g. a missing token source) propagate as thrown by the provider, not as a network error;
+		// once the caller has aborted, there is no point in fetching a token and any failure is the abort.
+		const authenticate = async (provider: CredentialsProvider, refresh: boolean) => {
+			if (options.signal?.aborted) {
+				throw createNetworkError(options.signal.reason)
+			}
+			try {
+				return await provider.authenticate({ url: this.options.url, method: 'POST', refresh })
+			} catch (e) {
+				throw options.signal?.aborted ? createNetworkError(e) : e
+			}
+		}
+		const credentialHeaders = credentials === undefined ? undefined : await authenticate(credentials, false)
 		try {
 			response = await this.doExecute(query, options, credentialHeaders)
 		} catch (e) {
@@ -64,7 +76,7 @@ ${query}`
 			} catch (e) {
 				throw createNetworkError(e)
 			}
-			const refreshedHeaders = await credentials.authenticate({ url: this.options.url, method: 'POST', refresh: true })
+			const refreshedHeaders = await authenticate(credentials, true)
 			try {
 				response = await this.doExecute(query, options, refreshedHeaders)
 			} catch (e) {
@@ -137,9 +149,11 @@ ${query}`
 		const resolvedToken = apiToken ?? this.options.apiToken
 
 		if (resolvedToken !== undefined) {
-			resolvedHeaders['Authorization'] = `Bearer ${resolvedToken}`
+			setHeader(resolvedHeaders, 'Authorization', `Bearer ${resolvedToken}`)
 		}
-		Object.assign(resolvedHeaders, credentialHeaders)
+		for (const [name, value] of Object.entries(credentialHeaders)) {
+			setHeader(resolvedHeaders, name, value)
+		}
 
 		return await (this.options.fetcher ?? defaultFetcher)(this.options.url, {
 			method: 'POST',
@@ -152,6 +166,16 @@ ${query}`
 	private resolvePrimaryReadWindow(options: GraphQlClientBaseOptions): PrimaryReadWindow | undefined {
 		return (options.primaryReadWindow ?? this.options.primaryReadWindow) || undefined
 	}
+}
+
+/** Replaces a header in any letter case; `fetch` would join two spellings of one name into a single value. */
+const setHeader = (headers: Record<string, string>, name: string, value: string): void => {
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() === name.toLowerCase()) {
+			delete headers[key]
+		}
+	}
+	headers[name] = value
 }
 
 // A caller's timeout is a failure to report, not a cancellation.

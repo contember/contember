@@ -267,13 +267,13 @@ export const planWorkloadIdentities = (
 	assertDistinctAddresses(desired)
 	const existingBySlug = new Map(existing.map(it => [it.slug, it]))
 	const disables: WorkloadIdentityPlanStep[] = []
-	const upserts: WorkloadIdentityPlanStep[] = []
+	const upserts: PlannedUpsert[] = []
 	const unchanged: WorkloadIdentityPlanStep[] = []
 	const disabledAddresses = new Map<string, string>()
 	const createdAddresses: { readonly slug: string; readonly key: string }[] = []
 
 	for (const trust of existing) {
-		if (!(trust.slug in desired)) {
+		if (!Object.prototype.hasOwnProperty.call(desired, trust.slug)) {
 			if (trust.disabled) {
 				unchanged.push({ slug: trust.slug, change: 'unchanged', rejectsEarlierTokens: false, mutation: null })
 			} else {
@@ -286,8 +286,12 @@ export const planWorkloadIdentities = (
 	for (const [slug, config] of Object.entries(desired)) {
 		const current = existingBySlug.get(slug)
 		const target = canonicalizeConfig(config)
+		const targetKey = target.disabled ? null : addressKey(config)
 		if (current === undefined) {
-			upserts.push({ slug, change: 'create', rejectsEarlierTokens: false, mutation: { type: 'apply', input: toTrustInput(config) } })
+			upserts.push({
+				targetKey,
+				step: { slug, change: 'create', rejectsEarlierTokens: false, mutation: { type: 'apply', input: toTrustInput(config) } },
+			})
 			if (!target.disabled) {
 				createdAddresses.push({ slug, key: addressKey(config) })
 			}
@@ -300,7 +304,10 @@ export const planWorkloadIdentities = (
 		}
 		if (target.disabled && current.disabled) {
 			// an edited tombstone: the trust stays disabled, so no earlier token becomes valid or invalid
-			upserts.push({ slug, change: 'update', rejectsEarlierTokens: false, mutation: { type: 'apply', input: toTrustInput(config) } })
+			upserts.push({
+				targetKey,
+				step: { slug, change: 'update', rejectsEarlierTokens: false, mutation: { type: 'apply', input: toTrustInput(config) } },
+			})
 			continue
 		}
 		if (target.disabled) {
@@ -317,10 +324,8 @@ export const planWorkloadIdentities = (
 		const reEnabled = current.disabled
 		const selectionChanged = changed.some(field => principalSelectionFields.some(it => it === field))
 		upserts.push({
-			slug,
-			change: 'update',
-			rejectsEarlierTokens: reEnabled || selectionChanged,
-			mutation: { type: 'apply', input: toTrustInput(config) },
+			targetKey,
+			step: { slug, change: 'update', rejectsEarlierTokens: reEnabled || selectionChanged, mutation: { type: 'apply', input: toTrustInput(config) } },
 		})
 	}
 
@@ -329,5 +334,48 @@ export const planWorkloadIdentities = (
 		return from === undefined ? [] : [{ from, to: slug }]
 	})
 
-	return { steps: [...disables, ...upserts, ...unchanged], renames }
+	const holders = new Map(existing.filter(it => !it.disabled).map(it => [addressKey(it), it.slug]))
+	return { steps: [...disables, ...orderByAddressHandover(upserts, holders), ...unchanged], renames }
+}
+
+interface PlannedUpsert {
+	readonly step: WorkloadIdentityPlanStep
+	/** The (issuer, audience) the trust holds once applied; `null` when it stays disabled. */
+	readonly targetKey: string | null
+}
+
+/**
+ * An upsert taking the address another upsert in this plan moves away from must run after it, or the server refuses
+ * it as taken. A swap cannot be ordered and fails before anything is written.
+ */
+const orderByAddressHandover = (upserts: readonly PlannedUpsert[], holders: ReadonlyMap<string, string>): WorkloadIdentityPlanStep[] => {
+	const bySlug = new Map(upserts.map(it => [it.step.slug, it]))
+	const state = new Map<string, 'visiting' | 'done'>()
+	const ordered: WorkloadIdentityPlanStep[] = []
+	const visit = (upsert: PlannedUpsert, chain: readonly string[]): void => {
+		const slug = upsert.step.slug
+		if (state.get(slug) === 'done') {
+			return
+		}
+		if (state.get(slug) === 'visiting') {
+			const cycle = [...chain.slice(chain.indexOf(slug)), slug]
+			throw new CliError(
+				`Workload identity trusts ${cycle.join(' → ')} take each other's issuer and audience. `
+					+ 'Move one of them to a temporary audience in a separate apply first.',
+				{ code: 'WORKLOAD_IDENTITY_AUDIENCE_CONFLICT', exitCode: ExitCode.InputError, details: { conflicts: [cycle] } },
+			)
+		}
+		state.set(slug, 'visiting')
+		const holder = upsert.targetKey === null ? undefined : holders.get(upsert.targetKey)
+		const freedBy = holder === undefined || holder === slug ? undefined : bySlug.get(holder)
+		if (freedBy !== undefined) {
+			visit(freedBy, [...chain, slug])
+		}
+		state.set(slug, 'done')
+		ordered.push(upsert.step)
+	}
+	for (const upsert of upserts) {
+		visit(upsert, [])
+	}
+	return ordered
 }

@@ -114,6 +114,41 @@ describe('credentials', () => {
 		expect(requests).toHaveLength(0)
 	})
 
+	test('a credential header replaces a caller header of the same name in another letter case', async () => {
+		const { provider } = createProvider()
+		const { fetcher, requests } = createFetcher([200])
+		const client = new GraphQlClient({ url, credentials: provider, fetcher, headers: { authorization: 'Bearer stale' } })
+
+		await client.execute('{ ok }')
+
+		expect(requests[0].get('Authorization')).toBe('DPoP token-1')
+	})
+
+	test('an aborted request fetches no token, and a provider failure during the abort is the abort', async () => {
+		const { provider, calls } = createProvider()
+		const { fetcher, requests } = createFetcher([200])
+		const aborted = new AbortController()
+		aborted.abort()
+		const client = new GraphQlClient({ url, credentials: provider, fetcher })
+
+		expect(await catchError(client.execute('{ ok }', { signal: aborted.signal }))).toMatchObject({ type: 'aborted' })
+		expect(calls).toHaveLength(0)
+		expect(requests).toHaveLength(0)
+
+		const abortedWhileFetching = new AbortController()
+		const failing = new GraphQlClient({
+			url,
+			fetcher,
+			credentials: {
+				authenticate: async () => {
+					abortedWhileFetching.abort()
+					throw new Error('token request cancelled')
+				},
+			},
+		})
+		expect(await catchError(failing.execute('{ ok }', { signal: abortedWhileFetching.signal }))).toMatchObject({ type: 'aborted' })
+	})
+
 	test('credentials together with apiToken is an error', async () => {
 		const { provider } = createProvider()
 		const { fetcher, requests } = createFetcher([200])

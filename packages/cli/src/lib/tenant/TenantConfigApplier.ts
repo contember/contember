@@ -20,6 +20,7 @@ export interface TenantConfigApplierClients {
 		| 'enableIdp'
 		| 'disableIdp'
 		| 'listWorkloadIdentityTrusts'
+		| 'currentIdentityKind'
 		| 'applyWorkloadIdentityTrust'
 		| 'disableWorkloadIdentityTrust'
 	>
@@ -249,6 +250,10 @@ export class TenantConfigApplier {
 		plan: WorkloadIdentityPlan,
 	): Promise<Map<string, WorkloadEnvelopeClosure>> {
 		const pendingSlugs = plan.steps.filter(it => it.mutation !== null).map(it => it.slug)
+		// a disable has no dry run, so a plan of disables alone would otherwise fail only after the other sections were written
+		if (pendingSlugs.length > 0 && await clients.project.currentIdentityKind() === 'WORKLOAD') {
+			throw workloadCredentialForbidden(pendingSlugs)
+		}
 		const closures = new Map<string, WorkloadEnvelopeClosure>()
 		for (const step of plan.steps) {
 			if (step.mutation?.type !== 'apply') {
@@ -336,7 +341,7 @@ export class TenantConfigApplier {
 	}
 }
 
-const workloadCredentialForbidden = (pendingSlugs: readonly string[], cause: CliError): CliError =>
+const workloadCredentialForbidden = (pendingSlugs: readonly string[], cause?: CliError): CliError =>
 	new CliError(
 		`The workloadIdentities block changed (${
 			pendingSlugs.join(', ')

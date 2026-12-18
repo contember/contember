@@ -130,12 +130,13 @@ describe('validateTrustDefinition', () => {
 			conditions: [{ claim: 'repository_id', equals: '123' }, { claim: 'aud', equals: 'contember:test:deploy' }, {
 				path: ['iss'],
 				startsWith: 'https://',
-			}],
+			}, { path: ['cnf', 'jkt'], equals: 'thumbprint' }],
 		}))
 		expect(error.code).toBe('INVALID_CONDITIONS')
 		expect(error.details).toEqual([
 			{ index: 1, message: '`aud` is checked by token verification itself; a condition on it selects no principal' },
 			{ index: 2, message: '`iss` is checked by token verification itself; a condition on it selects no principal' },
+			{ index: 3, message: '`cnf` is checked by token verification itself; a condition on it selects no principal' },
 		])
 	})
 
@@ -190,6 +191,25 @@ describe('parseConditions', () => {
 				{ index: 0, message: '`equals` must not be an empty string' },
 				{ index: 1, message: '`arrayContains` must be a non-empty string' },
 			],
+		})
+		// an empty value would pin an anchor to a principal no issuer names
+		expect(parseConditions([{ claim: 'sub', in: ['web', ''] }])).toEqual({
+			ok: false,
+			errors: [{ index: 0, message: '`in` values must not be empty strings' }],
+		})
+	})
+
+	test('the number of conditions and of `in` values is bounded', () => {
+		const sub = (index: number) => ({ claim: 'sub', equals: `s${index}` })
+		expect(parseConditions(Array.from({ length: 20 }, (_, i) => sub(i))).ok).toBe(true)
+		expect(parseConditions(Array.from({ length: 21 }, (_, i) => sub(i)))).toEqual({
+			ok: false,
+			errors: [{ index: null, message: '`conditions` must be an array of 1 to 20 conditions' }],
+		})
+		expect(parseConditions([{ claim: 'sub', in: Array.from({ length: 100 }, (_, i) => `s${i}`) }]).ok).toBe(true)
+		expect(parseConditions([{ claim: 'sub', in: Array.from({ length: 101 }, (_, i) => `s${i}`) }])).toEqual({
+			ok: false,
+			errors: [{ index: 0, message: '`in` must be an array of 1 to 100 values' }],
 		})
 	})
 })

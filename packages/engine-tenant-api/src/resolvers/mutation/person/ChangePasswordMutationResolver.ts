@@ -59,7 +59,13 @@ export class ChangePasswordMutationResolver implements MutationResolvers {
 			action: PermissionActions.PERSON_CHANGE_MY_PASSWORD,
 			message: 'You are not allowed to change password',
 		})
-		const response = await this.passwordChangeManager.changeMyPassword(context.db, person, args.currentPassword, args.newPassword, context.apiKeyId)
+		const response = await this.passwordChangeManager.changeMyPassword(
+			context.db,
+			person,
+			args.currentPassword,
+			args.newPassword,
+			context.credential.type === 'api_key' ? context.credential.id : null,
+		)
 		await context.logAuthAction({
 			type: 'password_change',
 			response: response,

@@ -7,7 +7,8 @@ import {
 import { TenantResolverContext } from '../../TenantResolverContext.js'
 import { PermissionActions, ProjectManager, ProjectMemberManager } from '../../../model/index.js'
 import { createErrorResponse, createProjectNotFoundResponse } from '../../errorUtils.js'
-import { logProjectMembershipChange } from './audit.js'
+import { logProjectMembershipChange, workloadIdentityManagedMessage } from './audit.js'
+import { isWorkloadIdentity } from '../../../model/queries/workloadIdentity/IdentityKindQuery.js'
 
 export class RemoveProjectMemberMutationResolver implements MutationResolvers {
 	constructor(
@@ -44,6 +45,9 @@ export class RemoveProjectMemberMutationResolver implements MutationResolvers {
 				action: PermissionActions.PROJECT_REMOVE_MEMBER(before),
 				message: 'You are not allowed to remove a project member',
 			})
+		}
+		if (await isWorkloadIdentity(context.db, identityId)) {
+			return createErrorResponse('WORKLOAD_IDENTITY_MANAGED', workloadIdentityManagedMessage(identityId))
 		}
 		// Always scoped to the checked roles, so a membership added concurrently is not removed unchecked.
 		const result = await this.projectMemberManager.removeProjectMember(context.db, project.id, identityId, removableRoles)

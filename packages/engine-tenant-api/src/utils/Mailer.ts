@@ -92,6 +92,7 @@ export class WebhookMailer implements Mailer {
 		private readonly from: string | undefined,
 		private readonly url: string,
 		private readonly headers: Record<string, string> = {},
+		private readonly timeoutMs: number = 30_000,
 	) {
 	}
 
@@ -100,6 +101,8 @@ export class WebhookMailer implements Mailer {
 		try {
 			const response = await this.fetch(this.url, {
 				method: 'POST',
+				// The egress guard has no timeout of its own, and a tenant request (password reset, invite) waits for the mail.
+				signal: AbortSignal.timeout(this.timeoutMs),
 				body: JSON.stringify({ ...message, from: message.from || this.from }),
 				headers: {
 					...this.headers,

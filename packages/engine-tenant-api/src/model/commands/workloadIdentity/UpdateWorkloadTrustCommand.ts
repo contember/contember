@@ -17,6 +17,7 @@ export class UpdateWorkloadTrustCommand implements Command<void> {
 				// an already disabled trust keeps its original disable time
 				disabled_at: this.values.disabled ? new Literal('coalesce("disabled_at", now())') : null,
 				updated_at: new Literal('now()'),
+				revision: new Literal('"revision" + 1'),
 				...(this.bumpTokensValidAfter ? { tokens_valid_after: new Literal('now()') } : {}),
 			})
 			.where({ id: this.id })

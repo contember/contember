@@ -25,6 +25,7 @@ export interface TrustDbRow {
 	created_at: Date
 	updated_at: Date
 	tokens_valid_after: Date
+	revision: number
 }
 
 export const trustTimestamp = new Date('2026-10-01T10:00:00.000Z')
@@ -49,6 +50,7 @@ export const trustDbRow = (overrides: Partial<TrustDbRow> & Pick<TrustDbRow, 'id
 	created_at: trustTimestamp,
 	updated_at: trustTimestamp,
 	tokens_valid_after: trustTimestamp,
+	revision: 1,
 	...overrides,
 })
 
@@ -60,7 +62,8 @@ const trustDetailSelect = SQL`select "workload_identity_trust"."id", "workload_i
 	extract(epoch from "workload_identity_trust"."tokens_valid_after") as "tokens_valid_after_epoch",
 	"workload_identity_trust"."trust_forwarded_info", "workload_identity_trust"."disabled_at" IS NOT NULL as "disabled",
 	"identity"."description", "identity"."roles",
-	"workload_identity_trust"."created_at", "workload_identity_trust"."updated_at", "workload_identity_trust"."tokens_valid_after"
+	"workload_identity_trust"."created_at", "workload_identity_trust"."updated_at", "workload_identity_trust"."tokens_valid_after",
+	"workload_identity_trust"."revision"
 	from "tenant"."workload_identity_trust"
 	inner join "tenant"."identity" as "identity" on "identity"."id" = "workload_identity_trust"."identity_id"`
 
@@ -181,14 +184,15 @@ export const updateTrustSql = (args: { id: string; bump: boolean; disabled?: boo
 			"max_token_lifetime_seconds" = ?,
 			"trust_forwarded_info" = ?,
 			"disabled_at" = ${args.disabled ? 'coalesce("disabled_at", now())' : '?'},
-			"updated_at" = now()${args.bump ? ', "tokens_valid_after" = now()' : ''}
+			"updated_at" = now(), "revision" = "revision" + 1${args.bump ? ', "tokens_valid_after" = now()' : ''}
 		where "id" = ?`,
 	parameters: [...trustColumnParameters(args.columns ?? defaultTrustColumns), ...(args.disabled ? [] : [null]), args.id],
 	response: { rowCount: 1 },
 })
 
 export const disableTrustSql = (slug: string, id: string | null): ExpectedQuery => ({
-	sql: SQL`update "tenant"."workload_identity_trust" set "disabled_at" = coalesce("disabled_at", now()), "updated_at" = now()
+	sql: SQL`update "tenant"."workload_identity_trust" set "disabled_at" = coalesce("disabled_at", now()), "updated_at" = now(),
+			"revision" = "revision" + 1
 		where "slug" = ? returning "id"`,
 	parameters: [slug],
 	response: { rows: id === null ? [] : [{ id }], rowCount: id === null ? 0 : 1 },

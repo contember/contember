@@ -8,7 +8,11 @@ import { ImplementationException } from '../../../../exceptions.js'
 import { ProjectBySlugQuery } from '../../../queries/project/ProjectBySlugQuery.js'
 import { WorkloadAssumeRulesQuery } from '../../../queries/workloadIdentity/WorkloadAssumeRulesQuery.js'
 import { WorkloadIdentityMembershipsQuery } from '../../../queries/workloadIdentity/WorkloadIdentityMembershipsQuery.js'
-import { WorkloadTrustDetailFilter, WorkloadTrustDetailQuery } from '../../../queries/workloadIdentity/WorkloadTrustDetailQuery.js'
+import {
+	WorkloadTrustDetail,
+	WorkloadTrustDetailFilter,
+	WorkloadTrustDetailQuery,
+} from '../../../queries/workloadIdentity/WorkloadTrustDetailQuery.js'
 import { CreateIdentityCommand } from '../../../commands/identity/CreateIdentityCommand.js'
 import { CreateOrUpdateProjectMembershipCommand } from '../../../commands/membership/CreateOrUpdateProjectMembershipCommand.js'
 import { RemoveProjectMembershipCommand } from '../../../commands/membership/RemoveProjectMembershipCommand.js'
@@ -52,10 +56,20 @@ export interface WorkloadTrustApplyResult {
 	readonly after: WorkloadTrustState
 }
 
+/** Writes the audit record of a trust change inside its transaction, so the change commits only together with it. */
+export type WorkloadTrustAudit<Result> = (db: DatabaseContext<Connection.TransactionLike>, result: Result) => Promise<void>
+
+export interface WorkloadTrustApplyOptions {
+	readonly createdBy: string | null
+	/** The trust the caller was authorized against, `null` for a create. */
+	readonly authorizedAgainst: WorkloadTrustDetail | null
+	readonly dryRun: boolean
+	/** Not called for a dry run. */
+	readonly audit: WorkloadTrustAudit<WorkloadTrustApplyResult>
+}
+
 const ENABLED_ISSUER_AUDIENCE_INDEX = 'workload_identity_trust_enabled_issuer_audience_idx'
 const SLUG_KEY = 'workload_identity_trust_slug_key'
-
-const sameRoles = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(it => b.includes(it))
 
 const conflictError = (slug: string) => createApplyError('CONFLICT', `Workload identity trust ${slug} was changed concurrently; apply it again`)
 
@@ -88,9 +102,9 @@ export class WorkloadIdentityManager {
 		return detail?.trust ?? null
 	}
 
-	public async findTrustBySlug(db: DatabaseContext, slug: string): Promise<WorkloadIdentity.TrustRow | null> {
+	public async findTrustBySlug(db: DatabaseContext, slug: string): Promise<WorkloadTrustDetail | null> {
 		const [detail] = await db.queryHandler.fetch(new WorkloadTrustDetailQuery({ slug }))
-		return detail?.trust ?? null
+		return detail ?? null
 	}
 
 	/** Every trust (`null`) or the matching ones, each with its full applied definition. */
@@ -184,8 +198,8 @@ export class WorkloadIdentityManager {
 	 * changed or the trust is re-enabled (§6).
 	 */
 	/**
-	 * `authorizedAgainst` is the trust the caller was authorized against (`null` for a create); a trust created or
-	 * re-roled since then answers CONFLICT rather than being rewritten under a stale authorization.
+	 * A trust created, changed or disabled since the caller was authorized (a different revision) answers CONFLICT
+	 * rather than being rewritten under a stale authorization.
 	 *
 	 * A `dryRun` performs every write and rolls them back, so it fails exactly where the apply would.
 	 */
@@ -193,9 +207,7 @@ export class WorkloadIdentityManager {
 		db: DatabaseContext,
 		slug: string,
 		plan: WorkloadTrustApplyPlan,
-		createdBy: string | null,
-		authorizedAgainst: WorkloadIdentity.TrustRow | null,
-		dryRun: boolean,
+		{ createdBy, authorizedAgainst, dryRun, audit }: WorkloadTrustApplyOptions,
 	): Promise<ApplyResponse<WorkloadTrustApplyResult>> {
 		const definition = plan.definition
 		try {
@@ -207,10 +219,7 @@ export class WorkloadIdentityManager {
 					return createApplyError('INVALID_DEFINITION', `Role ${invalidRole} is not valid or globally assignable`)
 				}
 				const [existing] = await this.getTrustStates(trx, { slug })
-				if (
-					(existing === undefined) !== (authorizedAgainst === null)
-					|| (existing !== undefined && authorizedAgainst !== null && !sameRoles(existing.trust.roles, authorizedAgainst.roles))
-				) {
+				if (existing?.trust.id !== authorizedAgainst?.trust.id || existing?.revision !== authorizedAgainst?.revision) {
 					return conflictError(slug)
 				}
 
@@ -234,10 +243,13 @@ export class WorkloadIdentityManager {
 				if (!after) {
 					throw new ImplementationException(`Applied workload identity trust ${slug} not found`)
 				}
+				const result = { trustId, created: !existing, tokensValidAfterBumped: bumped, before: existing ?? null, after }
 				if (dryRun) {
 					await trx.client.connection.rollback()
+				} else {
+					await audit(trx, result)
 				}
-				return new ResponseOk({ trustId, created: !existing, tokensValidAfterBumped: bumped, before: existing ?? null, after })
+				return new ResponseOk(result)
 			})
 		} catch (e) {
 			// A unique violation aborts the transaction, so it is mapped once the transaction has rolled back.
@@ -255,8 +267,14 @@ export class WorkloadIdentityManager {
 	}
 
 	/** Returns the id of the disabled trust, or `null` when no trust has the slug. */
-	public async disable(db: DatabaseContext, slug: string): Promise<string | null> {
-		return await db.commandBus.execute(new DisableWorkloadTrustCommand(slug))
+	public async disable(db: DatabaseContext, slug: string, audit: WorkloadTrustAudit<string>): Promise<string | null> {
+		return await db.transaction(async trx => {
+			const trustId = await trx.commandBus.execute(new DisableWorkloadTrustCommand(slug))
+			if (trustId !== null) {
+				await audit(trx, trustId)
+			}
+			return trustId
+		})
 	}
 
 	private async reconcileMemberships(

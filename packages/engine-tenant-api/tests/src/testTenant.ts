@@ -63,6 +63,8 @@ export interface Test {
 	projectSchemaResolver?: ProjectSchemaResolver
 	/** Replaces the recording mailer, e.g. with a failing one; `sentMails` then stays empty. */
 	mailer?: Mailer
+	/** Fails each auth log write after it matched its expected entry, as a failing audit insert would. */
+	authLogError?: Error
 }
 
 export const createUuidGenerator = () => {
@@ -201,6 +203,9 @@ export const executeTenantTest = async (test: Test) => {
 				throw new Error('No expected auth log')
 			}
 			expect(args).toEqual(expectedAuthLogs.shift()!)
+			if (test.authLogError) {
+				throw test.authLogError
+			}
 		},
 		db: databaseContext,
 		httpInfo: { ip: test.httpInfo?.ip ?? '', userAgent: test.httpInfo?.userAgent, geoCountry: test.httpInfo?.geoCountry },

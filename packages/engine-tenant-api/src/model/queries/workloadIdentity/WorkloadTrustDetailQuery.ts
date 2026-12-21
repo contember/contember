@@ -8,14 +8,17 @@ type WorkloadTrustDetailDbRow =
 		created_at: Date
 		updated_at: Date
 		tokens_valid_after: Date
+		revision: number
 	}
 
-/** A trust together with the timestamps the listing reports. */
+/** A trust together with the timestamps the listing reports and its revision. */
 export interface WorkloadTrustDetail {
 	readonly trust: WorkloadIdentity.TrustRow
 	readonly createdAt: Date
 	readonly updatedAt: Date
 	readonly tokensValidAfter: Date
+	/** Incremented by every write of the trust. */
+	readonly revision: number
 }
 
 export type WorkloadTrustDetailFilter =
@@ -40,6 +43,7 @@ export class WorkloadTrustDetailQuery extends DatabaseQuery<readonly WorkloadTru
 			.select(['workload_identity_trust', 'created_at'])
 			.select(['workload_identity_trust', 'updated_at'])
 			.select(['workload_identity_trust', 'tokens_valid_after'])
+			.select(['workload_identity_trust', 'revision'])
 			.match(qb => {
 				if (filter === null) {
 					return qb
@@ -64,6 +68,7 @@ export class WorkloadTrustDetailQuery extends DatabaseQuery<readonly WorkloadTru
 			createdAt: row.created_at,
 			updatedAt: row.updated_at,
 			tokensValidAfter: row.tokens_valid_after,
+			revision: row.revision,
 		}))
 	}
 }

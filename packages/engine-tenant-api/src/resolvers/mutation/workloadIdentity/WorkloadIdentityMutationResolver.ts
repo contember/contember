@@ -49,46 +49,43 @@ export class WorkloadIdentityMutationResolver implements MutationResolvers {
 		if (!plan.ok) {
 			return createErrorResponse(plan)
 		}
-		const authorization = await this.authorizePlan(context, plan.result, existing)
+		const authorization = await this.authorizePlan(context, plan.result, existing?.trust ?? null)
 		if (!authorization.ok) {
 			return createErrorResponse(authorization)
 		}
 
-		const createdBy = isUnpersistedIdentityId(context.identity.id) ? null : context.identity.id
-		const result = await this.workloadIdentityManager.apply(context.db, slug, plan.result, createdBy, existing, dryRun === true)
+		const envelopeClosure = envelopeClosureToJson(plan.result.closure)
+		const result = await this.workloadIdentityManager.apply(context.db, slug, plan.result, {
+			createdBy: isUnpersistedIdentityId(context.identity.id) ? null : context.identity.id,
+			authorizedAgainst: existing,
+			dryRun: dryRun === true,
+			audit: async (trx, applied) =>
+				await context.logAuthAction({
+					type: 'workload_identity_apply',
+					response: new ResponseOk(null),
+					trustId: applied.trustId,
+					eventData: {
+						slug,
+						trustId: applied.trustId,
+						created: applied.created,
+						tokensValidAfterBumped: applied.tokensValidAfterBumped,
+						before: applied.before ? workloadTrustAuditSnapshot(applied.before) : null,
+						after: { ...workloadTrustAuditSnapshot(applied.after), envelopeClosure },
+					},
+				}, trx),
+		})
 		if (!result.ok) {
 			return createErrorResponse(result)
 		}
-		const after = result.result.after
-		const envelopeClosure = envelopeClosureToJson(plan.result.closure)
-		const applied = {
+		return {
 			ok: true,
 			result: {
-				trust: createWorkloadIdentityTrustResponse(after),
+				trust: createWorkloadIdentityTrustResponse(result.result.after),
 				created: result.result.created,
 				tokensValidAfterBumped: result.result.tokensValidAfterBumped,
 				envelopeClosure,
 			},
 		}
-		if (dryRun === true) {
-			return applied
-		}
-
-		await context.logAuthAction({
-			type: 'workload_identity_apply',
-			response: new ResponseOk(null),
-			trustId: result.result.trustId,
-			eventData: {
-				slug,
-				trustId: result.result.trustId,
-				created: result.result.created,
-				tokensValidAfterBumped: result.result.tokensValidAfterBumped,
-				before: result.result.before ? workloadTrustAuditSnapshot(result.result.before) : null,
-				after: { ...workloadTrustAuditSnapshot(after), envelopeClosure },
-			},
-		})
-
-		return applied
 	}
 
 	async disableWorkloadIdentityTrust(
@@ -103,18 +100,16 @@ export class WorkloadIdentityMutationResolver implements MutationResolvers {
 			action: PermissionActions.WORKLOAD_IDENTITY_DISABLE,
 			message: 'You are not allowed to disable a workload identity trust',
 		})
-		const trustId = await this.workloadIdentityManager.disable(context.db, slug)
+		const trustId = await this.workloadIdentityManager.disable(context.db, slug, async (trx, disabledId) =>
+			await context.logAuthAction({
+				type: 'workload_identity_disable',
+				response: new ResponseOk(null),
+				trustId: disabledId,
+				eventData: { slug, trustId: disabledId },
+			}, trx))
 		if (trustId === null) {
 			return createErrorResponse('NOT_FOUND', `Workload identity trust ${slug} not found`)
 		}
-
-		await context.logAuthAction({
-			type: 'workload_identity_disable',
-			response: new ResponseOk(null),
-			trustId,
-			eventData: { slug, trustId },
-		})
-
 		return { ok: true }
 	}
 

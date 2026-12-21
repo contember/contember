@@ -405,6 +405,64 @@ describe('applyWorkloadIdentityTrust', () => {
 		})
 	})
 
+	test('a trust disabled after the caller was authorized answers CONFLICT and writes nothing', async () => {
+		await executeTenantTest({
+			query: applyMutation(slug, baseInput),
+			executes: [
+				trustBySlugSql(slug, [trustDbRow({ id: trustId, slug, identity_id: identityId })]),
+				...sqlTransaction(
+					trustBySlugSql(slug, [trustDbRow({ id: trustId, slug, identity_id: identityId, disabled: true, revision: 2 })]),
+					trustMembershipsSql([identityId], []),
+				),
+			],
+			return: { data: { applyWorkloadIdentityTrust: { ok: false, error: expect.objectContaining({ code: 'CONFLICT' }), result: null } } },
+		})
+	})
+
+	test('a trust updated with the same roles after the caller was authorized answers CONFLICT', async () => {
+		const conditions = [{ claim: 'sub', equals: 'other-backend' }]
+		await executeTenantTest({
+			query: applyMutation(slug, baseInput),
+			executes: [
+				trustBySlugSql(slug, [trustDbRow({ id: trustId, slug, identity_id: identityId })]),
+				...sqlTransaction(
+					trustBySlugSql(slug, [trustDbRow({ id: trustId, slug, identity_id: identityId, conditions, revision: 2 })]),
+					trustMembershipsSql([identityId], []),
+				),
+			],
+			return: { data: { applyWorkloadIdentityTrust: { ok: false, error: expect.objectContaining({ code: 'CONFLICT' }), result: null } } },
+		})
+	})
+
+	test('a failing audit write rolls the apply back', async () => {
+		const conditions = [{ claim: 'sub', equals: 'web-backend' }, { claim: 'env', equals: 'prod' }]
+		const row = trustDbRow({ id: trustId, slug, identity_id: identityId })
+		const afterRow = trustDbRow({ id: trustId, slug, identity_id: identityId, conditions, revision: 2 })
+		await executeTenantTest({
+			query: applyMutation(slug, { ...baseInput, conditions }),
+			executes: [
+				trustBySlugSql(slug, [row]),
+				{ sql: SQL`BEGIN;`, response: { rowCount: 1 } },
+				{ sql: SQL`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, response: { rowCount: 1 } },
+				trustBySlugSql(slug, [row]),
+				trustMembershipsSql([identityId], []),
+				updateIdentitySql({ identityId, roles: [], description: null }),
+				updateTrustSql({ id: trustId, bump: true, columns: { ...defaultTrustColumns, conditions } }),
+				trustByIdSql(trustId, [afterRow]),
+				trustMembershipsSql([identityId], []),
+				{ sql: SQL`ROLLBACK;`, response: { rowCount: 1 } },
+			],
+			authLogError: new Error('audit insert failed'),
+			expectedAuthLog: {
+				type: 'workload_identity_apply',
+				response: { ok: true, result: null },
+				trustId,
+				eventData: expect.objectContaining({ tokensValidAfterBumped: true }),
+			},
+			return: { errors: [expect.objectContaining({ message: 'audit insert failed' })], data: null },
+		})
+	})
+
 	test('login is refused on a trust, even for a super_admin', async () => {
 		await executeTenantTest({
 			query: applyMutation(slug, { ...baseInput, roles: ['login'] }),
@@ -493,7 +551,7 @@ describe('disableWorkloadIdentityTrust', () => {
 	test('disables the trust', async () => {
 		await executeTenantTest({
 			query: disableMutation(slug),
-			executes: [disableTrustSql(slug, trustId)],
+			executes: sqlTransaction(disableTrustSql(slug, trustId)),
 			return: { data: { disableWorkloadIdentityTrust: { ok: true, error: null } } },
 			expectedAuthLog: {
 				type: 'workload_identity_disable',
@@ -507,8 +565,28 @@ describe('disableWorkloadIdentityTrust', () => {
 	test('reports an unknown slug', async () => {
 		await executeTenantTest({
 			query: disableMutation(slug),
-			executes: [disableTrustSql(slug, null)],
+			executes: sqlTransaction(disableTrustSql(slug, null)),
 			return: { data: { disableWorkloadIdentityTrust: { ok: false, error: { code: 'NOT_FOUND' } } } },
+		})
+	})
+
+	test('a failing audit write rolls the disable back', async () => {
+		await executeTenantTest({
+			query: disableMutation(slug),
+			executes: [
+				{ sql: SQL`BEGIN;`, response: { rowCount: 1 } },
+				{ sql: SQL`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, response: { rowCount: 1 } },
+				disableTrustSql(slug, trustId),
+				{ sql: SQL`ROLLBACK;`, response: { rowCount: 1 } },
+			],
+			authLogError: new Error('audit insert failed'),
+			expectedAuthLog: {
+				type: 'workload_identity_disable',
+				response: { ok: true, result: null },
+				trustId,
+				eventData: { slug, trustId },
+			},
+			return: { errors: [expect.objectContaining({ message: 'audit insert failed' })], data: null },
 		})
 	})
 })

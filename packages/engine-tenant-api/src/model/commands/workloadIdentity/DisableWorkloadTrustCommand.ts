@@ -14,6 +14,7 @@ export class DisableWorkloadTrustCommand implements Command<string | null> {
 				// an already disabled trust keeps its original disable time
 				disabled_at: new Literal('coalesce("disabled_at", now())'),
 				updated_at: new Literal('now()'),
+				revision: new Literal('"revision" + 1'),
 			})
 			.where({ slug: this.slug })
 			.returning<{ id: string }>('id')

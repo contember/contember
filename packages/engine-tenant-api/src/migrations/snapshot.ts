@@ -384,6 +384,7 @@ CREATE TABLE "workload_identity_trust" (
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "created_by" "uuid",
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "revision" integer DEFAULT 1 NOT NULL,
     CONSTRAINT "workload_identity_trust_anchor_claims_check" CHECK ((("cardinality"("anchor_claims") >= 1) AND ("cardinality"("anchor_claims") <= 10))),
     CONSTRAINT "workload_identity_trust_audit_claims_check" CHECK (("cardinality"("audit_claims") <= 10)),
     CONSTRAINT "workload_identity_trust_max_token_lifetime_seconds_check" CHECK ((("max_token_lifetime_seconds" > 0) AND ("max_token_lifetime_seconds" <= 86400)))

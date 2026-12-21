@@ -25,6 +25,8 @@ CREATE TABLE "workload_identity_trust" (
 	"created_at" timestamp with time zone NOT NULL DEFAULT now(),
 	"created_by" uuid REFERENCES "identity"("id") ON DELETE SET NULL,
 	"updated_at" timestamp with time zone NOT NULL DEFAULT now(),
+	-- every write increments it, so an apply detects a change since the caller was authorized
+	"revision" integer NOT NULL DEFAULT 1,
 	CONSTRAINT "workload_identity_trust_slug_key" UNIQUE ("slug"),
 	CONSTRAINT "workload_identity_trust_identity_id_key" UNIQUE ("identity_id")
 );

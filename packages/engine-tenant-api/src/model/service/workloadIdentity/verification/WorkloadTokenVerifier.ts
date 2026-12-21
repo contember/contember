@@ -304,6 +304,10 @@ export class WorkloadTokenVerifier {
 		if (typeof iat !== 'number' || typeof exp !== 'number') {
 			return fail(trust, { step: 'missing_claim', message: 'The iat and exp claims are required' })
 		}
+		// jose checks only that sub is present; the anchor may be another claim, so its type is checked here.
+		if (!isBoundedString(claims.sub)) {
+			return fail(trust, { step: 'malformed', message: 'The sub claim is not a bounded string' })
+		}
 		const lifetimeFailure = this.checkFreshness(trust, iat, exp, now)
 		if (lifetimeFailure !== null) {
 			return fail(trust, lifetimeFailure)

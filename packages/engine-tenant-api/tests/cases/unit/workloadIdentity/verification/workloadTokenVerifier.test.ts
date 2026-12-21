@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { base64url, calculateJwkThumbprint, CryptoKey, exportJWK, generateKeyPair, JWK, JWTPayload, SignJWT } from 'jose'
+import { base64url, calculateJwkThumbprint, CompactSign, CryptoKey, exportJWK, generateKeyPair, JWK, JWTPayload, SignJWT } from 'jose'
 import { JSONValue } from '@contember/schema'
 import { AuthLogService, DatabaseContext, WorkloadAuthRequest, WorkloadJwksRegistry, WorkloadTokenVerifier } from '../../../../../src/index.js'
 import { createDb, createIssuerKey, instanceConfig, TestIssuer, TrustDbRow, trustLookup } from './testIssuer.js'
@@ -138,6 +138,21 @@ describe('token shape', () => {
 
 	test('a token without sub is rejected as a missing claim', async () => {
 		expect(await failedStep(await issuer.sign(claims({ sub: undefined })))).toBe('missing_claim')
+	})
+
+	test('sub must be a bounded string also when another claim anchors the trust', async () => {
+		const rows = [trustRow({ conditions: [{ claim: 'repository_id', equals: '42' }], anchor_claims: ['repository_id'] })]
+		// SignJWT types sub as a string, so the payload is serialized here
+		const token = async (sub: unknown) => {
+			const key = issuer.keys[0]
+			return await new CompactSign(new TextEncoder().encode(JSON.stringify({ ...claims(), repository_id: '42', sub })))
+				.setProtectedHeader({ alg: key.alg, kid: key.kid, typ: 'JWT' })
+				.sign(key.privateKey)
+		}
+		expect(await failedStep(await token('web-backend'), rows)).toBe('ok')
+		for (const sub of [42, { id: 'web-backend' }, ['web-backend'], '', 'x'.repeat(2049)]) {
+			expect(await failedStep(await token(sub), rows)).toBe('malformed')
+		}
 	})
 
 	test('HS256 is rejected whatever the key', async () => {

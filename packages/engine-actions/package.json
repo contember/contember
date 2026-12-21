@@ -51,7 +51,7 @@
     "pg": "catalog:"
   },
   "type": "module",
-  "version": "2.2.0-alpha.28",
+  "version": "2.2.0-alpha.29",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/contember/contember.git",

@@ -86,6 +86,7 @@ describe('egress policy', () => {
 
 describe('fetcher', () => {
 	let server: TestServer
+	let endlessRedirectClosed: Promise<void> = Promise.resolve()
 
 	beforeAll(async () => {
 		server = await TestServer.start()
@@ -97,6 +98,18 @@ describe('fetcher', () => {
 				res.statusCode = 302
 				res.setHeader('location', remaining === 0 ? '/doc' : `/redirect/${remaining - 1}`)
 				res.end()
+				return
+			}
+			if (url.pathname === '/endless-redirect') {
+				res.statusCode = 302
+				res.setHeader('location', '/doc')
+				const writer = setInterval(() => res.write('x'.repeat(1024)), 5)
+				endlessRedirectClosed = new Promise(resolve =>
+					res.on('close', () => {
+						clearInterval(writer)
+						resolve()
+					})
+				)
 				return
 			}
 			if (url.pathname === '/to-other-host') {
@@ -165,6 +178,14 @@ describe('fetcher', () => {
 		const fetcher = insecure()
 		expect(await fetcher.fetchJson(`http://localhost:${server.port}/redirect/2`)).toEqual({ ok: true })
 		expect(await fetchError(fetcher, `http://localhost:${server.port}/redirect/3`)).toContain('Too many redirects')
+	})
+
+	test('a redirect closes its connection instead of reading an endless body', async () => {
+		const fetcher = insecure()
+		expect(await fetcher.fetchJson(`http://localhost:${server.port}/endless-redirect`)).toEqual({ ok: true })
+		const timeout = new Promise<string>(resolve => setTimeout(() => resolve('still open'), 1000))
+		expect(await Promise.race([endlessRedirectClosed.then(() => 'closed'), timeout])).toBe('closed')
+		fetcher.dispose()
 	})
 
 	test('every redirect target is re-validated', async () => {

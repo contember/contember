@@ -131,19 +131,20 @@ export class WorkloadIssuerFetcher {
 				...(isHttps ? { ca: [...this.ca] } : {}),
 			}
 			const req = (isHttps ? https : http).request(url, options, res => {
+				res.on('error', fail)
 				const status = res.statusCode ?? 0
 				if (REDIRECT_STATUSES.has(status)) {
-					res.resume()
 					const location = res.headers.location
 					if (typeof location !== 'string' || location === '') {
 						fail(new WorkloadIssuerFetchError(`${url.origin} redirected without a location`))
 						return
 					}
 					done({ type: 'redirect', location })
+					// The body is never read; draining it would run past the deadline and the size cap.
+					req.destroy()
 					return
 				}
 				if (status !== 200) {
-					res.resume()
 					fail(new WorkloadIssuerFetchError(`${url.origin} responded with HTTP ${status}`))
 					return
 				}
@@ -163,7 +164,6 @@ export class WorkloadIssuerFetcher {
 					chunks.push(chunk)
 				})
 				res.on('end', () => done({ type: 'body', body: Buffer.concat(chunks) }))
-				res.on('error', fail)
 			})
 			let settled = false
 			const timer = setTimeout(() => fail(new WorkloadIssuerFetchError(`Timed out fetching ${url.origin}`)), remaining)

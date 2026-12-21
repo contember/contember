@@ -1,7 +1,7 @@
 import { Builder } from '@contember/dic'
 import { createEgressGuard } from '@contember/engine-common'
 import { SystemContainerFactory } from '@contember/engine-system-api'
-import { TenantContainerFactory } from '@contember/engine-tenant-api'
+import { TenantContainerFactory, WorkloadIdentity, WorkloadJwksRegistry } from '@contember/engine-tenant-api'
 import { ModificationHandlerFactory } from '@contember/schema-migrations'
 import { Initializer } from './bootstrap/index.js'
 import { Env, ServerConfig } from './config/config.js'
@@ -39,6 +39,7 @@ import { createColllectHttpMetricsMiddleware, createShowMetricsMiddleware } from
 import { ProjectGroupContainerMetricsHook } from './prometheus/ProjectGroupContainerMetricsHook.js'
 import { PrometheusRegistryFactory } from './prometheus/PrometheusRegistryFactory.js'
 import { ProjectInitializationMetrics } from './prometheus/ProjectInitializationMetrics.js'
+import { createWorkloadIdentityMetrics } from './prometheus/workloadIdentityMetrics.js'
 import { ProjectGroupContainerTelemetryHook } from './telemetry/ProjectGroupContainerTelemetryHook.js'
 import { createProviders, Providers } from './providers.js'
 import { SystemApiMiddlewareFactory, SystemGraphQLContextFactory, SystemGraphQLHandlerFactory } from './system/index.js'
@@ -69,6 +70,8 @@ export interface MasterContainer {
 	applicationWorkers: ApplicationWorkerManager
 	monitoringKoa: Koa
 	contentRequestLog: ContentRequestLog | undefined
+	/** Process-wide workload identity key cache; dispose it on shutdown. */
+	workloadJwksRegistry: WorkloadJwksRegistry
 }
 
 export interface MasterContainerArgs {
@@ -183,6 +186,32 @@ export class MasterContainerFactory {
 			.addService('logger', () => logger)
 			.addService('tracer', (): Tracer => tracer ?? noopTracer)
 			.addService('projectInitializationMetrics', () => new ProjectInitializationMetrics())
+			.addService('promRegistryFactory', ({ processType, version }) => new PrometheusRegistryFactory(processType, { version }))
+			.addService('promRegistry', ({ promRegistryFactory, projectInitializationMetrics, processType, serverConfig }) => {
+				const registry = promRegistryFactory.create()
+				// A cluster master retries a project that failed at boot only when it runs an application worker itself; otherwise its 1 would stay under the `max` aggregation.
+				const masterRunsWorker = serverConfig.applicationWorker !== undefined && serverConfig.applicationWorker !== 'all'
+				if (processType !== 'clusterMaster' || masterRunsWorker) {
+					registry.registerMetric(projectInitializationMetrics.gauge)
+				}
+				return registry
+			})
+			.addService('workloadIdentityConfig', ({ serverConfig }): WorkloadIdentity.InstanceConfig => {
+				const config = serverConfig.workloadIdentity
+				const defaults = WorkloadIdentity.defaultInstanceConfig
+				return {
+					egressAllowlist: config?.egressAllowlist ?? defaults.egressAllowlist,
+					insecureIssuers: config?.insecureIssuers ?? defaults.insecureIssuers,
+					caCertificates: config?.caCertificates ?? defaults.caCertificates,
+					jwksMaxStalenessSeconds: config?.jwksMaxStaleness ?? defaults.jwksMaxStalenessSeconds,
+				}
+			})
+			.addService('workloadIdentityMetrics', ({ promRegistry }) => createWorkloadIdentityMetrics(promRegistry))
+			.addService(
+				'workloadJwksRegistry',
+				({ workloadIdentityConfig, workloadIdentityMetrics, logger }) =>
+					new WorkloadJwksRegistry(workloadIdentityConfig, { metrics: workloadIdentityMetrics, logger }),
+			)
 			.addService(
 				'projectGroupContainerFactory',
 				({
@@ -197,6 +226,8 @@ export class MasterContainerFactory {
 					projectInitializationMetrics,
 					logger,
 					serverConfig,
+					workloadJwksRegistry,
+					workloadIdentityMetrics,
 				}) =>
 					new ProjectGroupContainerFactory(
 						debugMode,
@@ -209,20 +240,12 @@ export class MasterContainerFactory {
 						systemGraphQLHandlerFactory,
 						projectInitializationMetrics,
 						logger,
+						serverConfig.http?.trustedProxies ?? [],
+						{ jwksRegistry: workloadJwksRegistry, metrics: workloadIdentityMetrics },
 						serverConfig.http?.geoCountryHeader,
 						serverConfig.projectIdleTimeoutSeconds,
 					),
 			)
-			.addService('promRegistryFactory', ({ processType, version }) => new PrometheusRegistryFactory(processType, { version }))
-			.addService('promRegistry', ({ promRegistryFactory, projectInitializationMetrics, processType, serverConfig }) => {
-				const registry = promRegistryFactory.create()
-				// A cluster master retries a project that failed at boot only when it runs an application worker itself; otherwise its 1 would stay under the `max` aggregation.
-				const masterRunsWorker = serverConfig.applicationWorker !== undefined && serverConfig.applicationWorker !== 'all'
-				if (processType !== 'clusterMaster' || masterRunsWorker) {
-					registry.registerMetric(projectInitializationMetrics.gauge)
-				}
-				return registry
-			})
 			.addService('projectGroupContainerMetricsHook', ({ promRegistry }) => new ProjectGroupContainerMetricsHook(promRegistry))
 			.addService(
 				'projectGroupContainerResolver',
@@ -420,7 +443,7 @@ export class MasterContainerFactory {
 
 	create(args: MasterContainerArgs): MasterContainer {
 		const container = this.createBuilder(args).build()
-		return container.pick('initializer', 'application', 'providers', 'applicationWorkers', 'monitoringKoa', 'contentRequestLog')
+		return container.pick('initializer', 'application', 'providers', 'applicationWorkers', 'monitoringKoa', 'contentRequestLog', 'workloadJwksRegistry')
 	}
 }
 

@@ -169,7 +169,7 @@ export class ChangeProfileMutationResolver implements Pick<MutationResolvers, 'c
 			? await context.db.transaction(async db => {
 				const changed = await this.personManager.changeProfile(db, person, profileChange)
 				if (changed.ok) {
-					await db.commandBus.execute(new RevokePersonSessionsCommand(person.id, context.apiKeyId))
+					await db.commandBus.execute(new RevokePersonSessionsCommand(person.id, context.credential.type === 'api_key' ? context.credential.id : null))
 				}
 				return changed
 			})

@@ -72,7 +72,7 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 	const replica = tenantContainer.readDatabaseContext
 
 	const keyLookups: DatabaseContext[] = []
-	const active: VerifyResponse = { ok: true, result: new VerifyResult('identity', 'api-key', ['super_admin'], null) }
+	const active: VerifyResponse = { ok: true, result: new VerifyResult('identity', { type: 'api_key', id: 'api-key' }, ['super_admin'], null) }
 	const revoked: VerifyResponse = { ok: false, error: VerifyErrorCode.DISABLED, errorMessage: 'API key was disabled' }
 	spyOn(tenantContainer.apiKeyManager, 'verifyAndProlong').mockImplementation(async (_dbContext, readDbContext) => {
 		keyLookups.push(readDbContext)
@@ -133,7 +133,9 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 	const projectGroup: ProjectGroupContainer = {
 		slug: undefined,
 		logger,
-		authenticator: new Authenticator(primary, replica, tenantContainer.apiKeyManager),
+		authenticator: new Authenticator(primary, replica, tenantContainer.apiKeyManager, {
+			authenticate: () => Promise.reject(new Error('An opaque token never reaches the workload verifier')),
+		}, []),
 		projectContainerResolver,
 		tenantContainer,
 		// a stand-in for the tenant schema: only the operation type matters for the response marker
@@ -206,7 +208,7 @@ const createLaggingReplicaServer = ({ withReplica = true, forcePrimaryHeader = t
 		importSystemSchema: () =>
 			importExecutor.import(
 				projectGroup,
-				new VerifyResult('identity', 'api-key', [], null),
+				new VerifyResult('identity', { type: 'api_key', id: 'api-key' }, [], null),
 				(async function*(): AsyncIterable<Command> {
 					yield ['importSystemSchemaBegin', { project: 'blog', tables: [] }]
 				})(),

@@ -12,6 +12,7 @@ describe('membership resolver', () => {
 				fetchMemberships(): Promise<readonly Acl.Membership[]> {
 					return Promise.resolve([])
 				},
+				fetchWorkloadAssumeRules: () => Promise.resolve([]),
 			}),
 		)
 		const resolvedMembership = await membershipResolver.resolveMemberships({
@@ -23,6 +24,7 @@ describe('membership resolver', () => {
 			identity: {
 				identityId: 'd4141336-6512-41ef-a25a-374de35a2806',
 				roles: [],
+				credential: { type: 'api_key', id: 'c2a0f1d4-0b5e-4f6a-9d3c-7e8f9a0b1c2d' },
 			},
 			acl: {
 				roles: {
@@ -41,6 +43,7 @@ describe('membership resolver', () => {
 		const membershipResolver = new ProjectMembershipResolver(
 			false,
 			createMock<ProjectMembershipFetcher>({
+				fetchWorkloadAssumeRules: async () => [],
 				fetchMemberships(): Promise<readonly Acl.Membership[]> {
 					return Promise.resolve([])
 				},
@@ -56,6 +59,7 @@ describe('membership resolver', () => {
 				identityId: 'd4141336-6512-41ef-a25a-374de35a2806',
 				personId: '4f1ac9f9-b647-4524-87d7-82c9a820fd87',
 				roles: [],
+				credential: { type: 'api_key', id: 'key' },
 			},
 			acl: {
 				roles: {
@@ -88,6 +92,7 @@ describe('membership resolver', () => {
 				fetchMemberships(): Promise<readonly Acl.Membership[]> {
 					return Promise.resolve([{ role: 'test', variables: [] }])
 				},
+				fetchWorkloadAssumeRules: () => Promise.resolve([]),
 			}),
 		)
 		const resolvedMembership = await membershipResolver.resolveMemberships({
@@ -99,6 +104,7 @@ describe('membership resolver', () => {
 			identity: {
 				identityId: 'd4141336-6512-41ef-a25a-374de35a2806',
 				roles: [],
+				credential: { type: 'api_key', id: 'c2a0f1d4-0b5e-4f6a-9d3c-7e8f9a0b1c2d' },
 			},
 			acl: {
 				roles: {
@@ -119,6 +125,7 @@ describe('membership resolver', () => {
 				fetchMemberships(): Promise<readonly Acl.Membership[]> {
 					return Promise.resolve([{ role: 'admin', variables: [] }])
 				},
+				fetchWorkloadAssumeRules: () => Promise.resolve([]),
 			}),
 		)
 		const resolvedMembership = await membershipResolver.resolveMemberships({
@@ -133,6 +140,7 @@ describe('membership resolver', () => {
 			identity: {
 				identityId: 'd4141336-6512-41ef-a25a-374de35a2806',
 				roles: [],
+				credential: { type: 'api_key', id: 'c2a0f1d4-0b5e-4f6a-9d3c-7e8f9a0b1c2d' },
 			},
 			acl: {
 				roles: {
@@ -168,6 +176,7 @@ describe('membership resolver', () => {
 				fetchMemberships(): Promise<readonly Acl.Membership[]> {
 					return Promise.resolve([{ role: 'admin', variables: [] }])
 				},
+				fetchWorkloadAssumeRules: () => Promise.resolve([]),
 			}),
 		)
 		const resolvedMembership = await membershipResolver.resolveMemberships({
@@ -186,6 +195,7 @@ describe('membership resolver', () => {
 			identity: {
 				identityId: 'd4141336-6512-41ef-a25a-374de35a2806',
 				roles: [],
+				credential: { type: 'api_key', id: 'c2a0f1d4-0b5e-4f6a-9d3c-7e8f9a0b1c2d' },
 			},
 			acl: {
 				roles: {
@@ -221,6 +231,7 @@ describe('membership resolver', () => {
 		const membershipResolver = new ProjectMembershipResolver(
 			false,
 			createMock<ProjectMembershipFetcher>({
+				fetchWorkloadAssumeRules: async () => [],
 				fetchMemberships: () => Promise.resolve(storedMemberships),
 			}),
 		)
@@ -228,7 +239,7 @@ describe('membership resolver', () => {
 			await membershipResolver.resolveMemberships({
 				request: { body: {}, get: name => name === 'x-contember-assume-membership' ? header : '' },
 				projectSlug: 'test',
-				identity: { identityId: 'd4141336-6512-41ef-a25a-374de35a2806', roles: [] },
+				identity: { identityId: 'd4141336-6512-41ef-a25a-374de35a2806', roles: [], credential: { type: 'api_key', id: 'key' } },
 				acl: {
 					roles: {
 						editor: { variables: {}, entities: {}, content: { assumeMembership: { viewer: true } } },

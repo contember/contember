@@ -111,9 +111,14 @@ const runImport = async (role: string) => {
 		createMock<DatabaseMetadataResolver>({ resolveMetadata: unavailable }),
 	)
 	let granted = 0
-	const result = executor.import(createProjectGroup(role), new VerifyResult('identity', 'api-key', [], null), importSystemSchema(), () => {
-		granted++
-	})
+	const result = executor.import(
+		createProjectGroup(role),
+		new VerifyResult('identity', { type: 'api_key', id: 'api-key' }, [], null),
+		importSystemSchema(),
+		() => {
+			granted++
+		},
+	)
 	return { result, granted: () => granted }
 }
 

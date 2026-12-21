@@ -2,6 +2,7 @@ import { GraphQLTestQuery } from '../cases/integration/mocked/gql/types.js'
 import { testUuid } from './testUuid.js'
 import {
 	AclSchemaAccessNodeFactory,
+	AuthCredential,
 	createResolverContext,
 	Identity,
 	Mailer,
@@ -36,6 +37,8 @@ export interface Test {
 	/** A single expected auth log, or a sequence of them when the mutation emits more than one. */
 	expectedAuthLog?: AuthLogService.LogArgs | AuthLogService.LogArgs[]
 	callerTrustForwardedInfo?: boolean
+	/** Credential of the caller (default: the api key {@link authenticatedApiKeyId}). */
+	callerCredential?: AuthCredential
 	httpInfo?: { ip?: string; userAgent?: string; geoCountry?: string }
 	/** Override individual providers (e.g. a working `decrypt` to enable captcha). */
 	providers?: Partial<Providers>
@@ -60,6 +63,8 @@ export interface Test {
 	projectSchemaResolver?: ProjectSchemaResolver
 	/** Replaces the recording mailer, e.g. with a failing one; `sentMails` then stays empty. */
 	mailer?: Mailer
+	/** Fails each auth log write after it matched its expected entry, as a failing audit insert would. */
+	authLogError?: Error
 }
 
 export const createUuidGenerator = () => {
@@ -188,7 +193,7 @@ export const executeTenantTest = async (test: Test) => {
 	const context: TenantResolverContext = {
 		...createResolverContext(
 			permissionContext,
-			authenticatedApiKeyId,
+			test.callerCredential ?? { type: 'api_key', id: authenticatedApiKeyId },
 			test.callerTrustForwardedInfo ?? false,
 		),
 		logger: createLogger(new JsonStreamLoggerHandler(process.stderr)),
@@ -198,6 +203,9 @@ export const executeTenantTest = async (test: Test) => {
 				throw new Error('No expected auth log')
 			}
 			expect(args).toEqual(expectedAuthLogs.shift()!)
+			if (test.authLogError) {
+				throw test.authLogError
+			}
 		},
 		db: databaseContext,
 		httpInfo: { ip: test.httpInfo?.ip ?? '', userAgent: test.httpInfo?.userAgent, geoCountry: test.httpInfo?.geoCountry },

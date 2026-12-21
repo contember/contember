@@ -6,7 +6,7 @@ import { ActionsApi, ActionsClient } from './ActionsClient.js'
 
 export type ActionsVariablesClientFactory = (project: RemoteProject) => Pick<ActionsApi, 'listVariables'>
 
-const createActionsClient: ActionsVariablesClientFactory = project => ActionsClient.create(project.endpoint, project.name, project.token)
+const createActionsClient: ActionsVariablesClientFactory = project => ActionsClient.create(project.endpoint, project.name, project.credentials)
 
 /**
  * Warns, never fails, about webhook targets that interpolate a variable the engine does not define:

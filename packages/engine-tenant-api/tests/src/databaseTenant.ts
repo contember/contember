@@ -71,7 +71,7 @@ export const createDatabaseTenant = () => {
 			variableValues: Record<string, unknown> = {},
 		) => {
 			const context = await container.resolverContextFactory.create(
-				{ apiKeyId: crypto.randomUUID(), identityId: auth.identityId, roles: auth.roles },
+				{ credential: { type: 'api_key', id: crypto.randomUUID() }, identityId: auth.identityId, roles: auth.roles },
 				{ ip: '127.0.0.1' },
 				container.databaseContext,
 				logger,

@@ -16,10 +16,19 @@ major=${BASH_REMATCH[1]}
 minor=${BASH_REMATCH[2]}
 prerelease=${BASH_REMATCH[3]}
 
+# Without the local tag the previous tag resolves to nothing and the notes would start at the last Release instead.
+if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+	echo "Tag $tag is not in the local clone, fetch tags first."
+	exit 1
+fi
+
 # A re-run of the workflow must not fail on, or overwrite, a Release that already exists.
-if gh release view "$tag" >/dev/null 2>&1; then
+if view_error=$(gh release view "$tag" 2>&1 >/dev/null); then
 	echo "Release $tag already exists, skipping."
 	exit 0
+elif [[ $view_error != *"release not found"* ]]; then
+	echo "Checking for an existing Release $tag failed: $view_error"
+	exit 1
 fi
 
 # versionsort.suffix=- sorts v2.2.0-rc.1 before v2.2.0.

@@ -80,7 +80,7 @@ It requires `workloadIdentity:list`. The check does not verify a DPoP proof, wri
 
 | `failure.step` | Meaning |
 |---|---|
-| `malformed` | Not a compact JWT, larger than 8 KiB, `iss` missing or not a non-empty string, or `aud` missing, not a string or string array, longer than 2048 characters, or an array of more than 10 values. |
+| `malformed` | Not a compact JWT, larger than 8 KiB, `iss` missing or not a non-empty string, `aud` missing, not a string or string array, longer than 2048 characters, or an array of more than 10 values, or a signed token whose `sub` is not a non-empty string of at most 2048 characters. |
 | `trust_not_found` | No enabled trust for this `iss` and any of the `aud` values. |
 | `jwks` | The issuer's keys are unavailable: discovery or the JWKS fetch failed or was refused by the fetch policy, and no last known keys younger than `jwksMaxStaleness` exist. The message does not say why a fetch failed — resolved addresses and connection errors would describe the engine's network to a tenant admin; the cause is in the engine log at `warn` level. |
 | `signature` | Bad signature, a `kid` missing from the issuer's keys (also after the refetch it triggers), or an algorithm outside `signingAlgs`. |
@@ -131,7 +131,7 @@ It requires `workloadIdentity:add` for a new slug or `workloadIdentity:update` f
 | `INVALID_ENVELOPE` | An envelope rule is not a `MembershipMatchRule`, is `true` as a whole instead of naming roles, names a role missing from the project schema or a variable the role does not have, omits a variable of the target role, names a predefined variable, or references a variable the source membership does not have. `details` lists each rule. |
 | `ENVELOPE_NOT_AUTHORIZED` | The caller may not grant what an envelope rule opens. |
 | `WORKLOAD_CREDENTIAL_FORBIDDEN` | The caller itself authenticated through a workload trust. |
-| `CONFLICT` | The trust was changed concurrently: created, or given different tenant roles, between authorization and the write, or applied by another request at the same time. Apply again. |
+| `CONFLICT` | The trust was changed concurrently: created, applied or disabled between authorization and the write, or applied by another request at the same time. Apply again. |
 
 A caller without `workloadIdentity:add` / `workloadIdentity:update`, or one that may not add the declared memberships in a project, gets a permission error instead of an error code, as with other tenant mutations.
 

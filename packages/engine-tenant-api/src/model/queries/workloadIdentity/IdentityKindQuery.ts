@@ -38,6 +38,12 @@ export class IdentityKindQuery extends DatabaseQuery<ReadonlyMap<string, Identit
 	}
 }
 
-/** Workload identities are managed exclusively through apply; identity-targeted grant mutations refuse them (§6a). */
-export const isWorkloadIdentity = async (db: DatabaseContext, identityId: string): Promise<boolean> =>
-	(await db.queryHandler.fetch(new IdentityKindQuery([identityId]))).get(identityId) === 'workload'
+/**
+ * Workload identities are managed exclusively through apply; identity-targeted grant mutations refuse them (§6a).
+ * Reads the kind of the row the id resolved to: the database matches a UUID in any letter case, while the
+ * result is keyed by the canonical id, so a lookup by the caller's string could miss it.
+ */
+export const isWorkloadIdentity = async (db: DatabaseContext, identityId: string): Promise<boolean> => {
+	const kinds = await db.queryHandler.fetch(new IdentityKindQuery([identityId]))
+	return [...kinds.values()].some(it => it === 'workload')
+}

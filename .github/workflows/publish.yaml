@@ -87,3 +87,27 @@ jobs:
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
           DOCKER_TAGS: ${{ steps.versions.outputs.versions }}
           NPM_TAG: ${{ steps.versions.outputs.npmTag }}
+
+  github-release:
+    # Releases used to be created by hand and stopped once that step was forgotten; create one per tag after a successful publish.
+    needs: [publish-node, publish-docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Extract version
+        id: versions
+        uses: ./.github/actions/extract-version
+        with:
+          version: ${{ github.ref }}
+
+      - name: "Create GitHub Release"
+        run: bash ./scripts/github-release/run.sh "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NPM_TAG: ${{ steps.versions.outputs.npmTag }}

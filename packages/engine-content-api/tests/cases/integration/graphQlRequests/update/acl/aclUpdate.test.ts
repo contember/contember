@@ -182,6 +182,11 @@ test('update m:n', async () => {
 				response: { rows: [{ id: testUuid(1) }] },
 			},
 			{
+				sql: SQL`select "root_"."id" from "public"."post" as "root_" where "root_"."name" in (?, ?) and "root_"."id" = ?`,
+				parameters: ['Lorem ipsum', 'Dolor sit', testUuid(1)],
+				response: { rows: [{ id: testUuid(1) }] },
+			},
+			{
 				sql: SQL`select "root_"."id" from "public"."category" as "root_" where "root_"."id" = ?`,
 				parameters: [testUuid(2)],
 				response: { rows: [{ id: testUuid(2) }] },

@@ -2,7 +2,7 @@ import { Acl, Input, Model } from '@contember/schema'
 import { assertNever } from '../../utils'
 import { Client, DeleteBuilder, Literal, SelectBuilder } from '@contember/database'
 import { PathFactory, WhereBuilder } from '../select'
-import { PredicateFactory } from '../../acl'
+import { PredicateFactory, PredicatesInjector } from '../../acl'
 import { UpdateBuilderFactory } from '../update'
 import {
 	ConstraintType,
@@ -40,6 +40,7 @@ export class DeleteExecutor {
 		private readonly whereBuilder: WhereBuilder,
 		private readonly updateBuilderFactory: UpdateBuilderFactory,
 		private readonly pathFactory: PathFactory,
+		private readonly predicatesInjector: PredicatesInjector,
 	) {
 	}
 
@@ -58,7 +59,9 @@ export class DeleteExecutor {
 			}
 
 			const primaryWhere = { [entity.primary]: { eq: primaryValue } }
-			const where = filter ? { and: [primaryWhere, filter] } : primaryWhere
+			const where = filter && Object.keys(filter).length > 0
+				? { and: [primaryWhere, this.predicatesInjector.inject(entity, filter)] }
+				: primaryWhere
 			const state = new DeleteState(mapper.deletedEntities)
 			const deletePrimary = await this.collectDeleteInfo(state, mapper, entity, where)
 

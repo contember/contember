@@ -1,5 +1,6 @@
 import { Input, Model, Writable } from '@contember/schema'
 import { replaceWhere } from '../mapper/select/optimizer/WhereReplacer.js'
+import { deepEqual } from '@contember/utilities'
 
 export class EvaluatedPredicateReplacer {
 	constructor(
@@ -17,7 +18,7 @@ export class EvaluatedPredicateReplacer {
 			} else if (key === 'and' || key === 'or') {
 				result[key] = (value as Input.Where[]).map(it => this.replace(it))
 			} else if (key === this.relation.name && this.isOptionalWhere(value)) {
-				result[key] = replaceWhere(value, this.evaluatedPredicate, { [this.sourceEntity.primary]: { always: true } })
+				result[key] = this.replaceSourceWhere(value)
 			} else {
 				result[key] = value
 			}
@@ -27,5 +28,31 @@ export class EvaluatedPredicateReplacer {
 
 	private isOptionalWhere(value: unknown): value is Input.OptionalWhere {
 		return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+	}
+
+	/**
+	 * The predicate is known to hold on the source row only. A to-one relation leads back to that very row, a to-many
+	 * relation also to its siblings, so there the source row has to satisfy the whole condition by itself.
+	 */
+	private replaceSourceWhere(where: Input.OptionalWhere): Input.OptionalWhere {
+		const always = { [this.sourceEntity.primary]: { always: true } }
+		if (this.relation.type === Model.RelationType.OneHasMany || this.relation.type === Model.RelationType.ManyHasMany) {
+			return this.isSatisfiedBySource(where) ? always : where
+		}
+		return replaceWhere(where, this.evaluatedPredicate, always)
+	}
+
+	private isSatisfiedBySource(where: Input.OptionalWhere): boolean {
+		if (deepEqual(where, this.evaluatedPredicate)) {
+			return true
+		}
+		const entries = Object.entries(where)
+		return entries.length > 0 && entries.every(([key, value]) => {
+			if (!Array.isArray(value)) {
+				return false
+			}
+			const satisfied = (operand: Input.OptionalWhere) => this.isSatisfiedBySource(operand)
+			return key === 'or' ? value.some(satisfied) : key === 'and' && value.length > 0 && value.every(satisfied)
+		})
 	}
 }

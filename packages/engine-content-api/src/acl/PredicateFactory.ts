@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { Acl, Input, Model } from '@contember/schema'
-import { getEntity, isColumn, isRelation } from '@contember/schema-utils'
+import { getEntity, isRelation } from '@contember/schema-utils'
 import { VariableInjector } from './VariableInjector.js'
 import { EvaluatedPredicateReplacer } from './EvaluatedPredicateReplacer.js'
 import { AclScope, aclScopeFromPath } from './AclScope.js'
@@ -280,7 +280,7 @@ export class PredicateFactory {
 			return where
 		}
 		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, scope, [relationContext.relation.name])
-		if (this.isUnconditional(relationContext.entity, sourcePredicate)) {
+		if (this.hasEmptyPart(sourcePredicate)) {
 			return where
 		}
 		// A joined to-many filter tests several nested to-many conditions, or a negated one, on one joined row, so it may
@@ -296,17 +296,15 @@ export class PredicateFactory {
 		return replacer.replace(where)
 	}
 
-	/** Such a where compiles to no SQL, so as an operand of an `or` it is left out, not true. */
-	private isUnconditional(entity: Model.Entity, where: Input.OptionalWhere): boolean {
-		return Object.entries(where).every(([key, value]) => {
-			if (Array.isArray(value)) {
-				return value.every(it => this.isUnconditional(entity, it))
-			}
-			if (!isWhere(value)) {
-				return true
-			}
-			return key === 'not' ? this.isUnconditional(entity, value) : isColumn(entity.fields[key]) && Object.keys(value).length === 0
-		})
+	/** An empty part compiles to no SQL, so as an operand of an `or` it is left out, not true. */
+	private hasEmptyPart(value: unknown): boolean {
+		if (Array.isArray(value)) {
+			return value.length === 0 || value.some(it => this.hasEmptyPart(it))
+		}
+		if (value === null || value === undefined) {
+			return true
+		}
+		return typeof value === 'object' && (Object.keys(value).length === 0 || Object.values(value).some(it => this.hasEmptyPart(it)))
 	}
 
 	/** A negated condition counts twice. */

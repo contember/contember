@@ -94,7 +94,7 @@ test('applies a filter with only relation update', async () => {
 				{
 					sql: SQL`select count(*) as "row_count"  from "public"."article" as "root_"  where not("root_"."published_at" is null) and "root_"."id" = ?`,
 					parameters: [testUuid(1)],
-					response: { rows: [{ row_count: 0 }] },
+					response: { rows: [{ row_count: '0' }] },
 				},
 			]),
 		],

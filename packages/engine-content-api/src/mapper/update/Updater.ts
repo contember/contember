@@ -8,11 +8,13 @@ import { MutationEntryNotFoundError, MutationNoResultError, MutationNothingToDo,
 import { UpdateBuilder } from './UpdateBuilder'
 import { rowDataToFieldValues } from '../ColumnValue'
 import { MapperInput } from '../types'
+import { PredicatesInjector } from '../../acl'
 
 export class Updater {
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly updateBuilderFactory: UpdateBuilderFactory,
+		private readonly predicatesInjector: PredicatesInjector,
 	) {}
 
 	public async update(
@@ -27,7 +29,7 @@ export class Updater {
 		const predicateFields = Object.keys(data)
 		updateBuilder.addPredicates(predicateFields)
 		if (filter && Object.keys(filter).length > 0) {
-			updateBuilder.addOldWhere(filter)
+			updateBuilder.addOldWhere(this.predicatesInjector.inject(entity, filter))
 		}
 
 		const visitor = new UpdateInputVisitor<SqlUpdateInputProcessorResult>(

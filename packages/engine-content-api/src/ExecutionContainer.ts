@@ -165,10 +165,12 @@ export class ExecutionContainerFactory {
 				new JunctionDisconnectHandler())
 			.addService('junctionTableManager', ({ predicateFactory, whereBuilder, connectJunctionHandler, disconnectJunctionHandler, pathFactory, schema }) =>
 				new JunctionTableManager(schema.model, predicateFactory, whereBuilder, connectJunctionHandler, disconnectJunctionHandler, pathFactory))
-			.addService('deleteExecutor', ({ predicateFactory, updateBuilderFactory, whereBuilder, pathFactory, schema }) =>
-				new DeleteExecutor(schema.model, predicateFactory, whereBuilder, updateBuilderFactory, pathFactory))
-			.addService('updater', ({ updateBuilderFactory, schema }) =>
-				new Updater(schema.model, updateBuilderFactory))
+			.addService('deleteExecutor', ({ predicateFactory, predicatesInjector, updateBuilderFactory, whereBuilder, pathFactory, schema }) =>
+				new DeleteExecutor(schema.model, predicateFactory, whereBuilder, updateBuilderFactory, pathFactory, predicatesInjector))
+			.addService(
+				'updater',
+				({ predicatesInjector, updateBuilderFactory, schema }) => new Updater(schema.model, updateBuilderFactory, predicatesInjector),
+			)
 			.addService('inserter', ({  insertBuilderFactory, providers, schema, schemaDatabaseMetadata }) =>
 				new Inserter(schema.model, schemaDatabaseMetadata, insertBuilderFactory, providers))
 			.addService('mapperFactory', ({ predicatesInjector, selectBuilderFactory, uniqueWhereExpander, whereBuilder, junctionTableManager, deleteExecutor, updater, inserter, pathFactory, providers, schema, schemaDatabaseMetadata }) => {

@@ -155,7 +155,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		return await selector.execute(this.selectionDb)
 	}
 
-	public async count(entity: Model.Entity, filter: Input.OptionalWhere, scope: AclScope) {
+	public async count(entity: Model.Entity, filter: Input.OptionalWhere, scope: AclScope): Promise<number> {
 		const path = this.pathFactory.create([])
 		const qb = SelectBuilder.create()
 			.from(entity.tableName, path.alias)
@@ -163,7 +163,8 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		const withPredicates = this.predicatesInjector.inject(entity, filter, scope)
 		const qbWithWhere = this.whereBuilder.build(qb, entity, path, withPredicates)
 		const result = await qbWithWhere.getResult(this.db)
-		return result[0].row_count
+		// pg returns a bigint as a string, and "0" is truthy
+		return Number(result[0].row_count)
 	}
 
 	public async countGrouped(

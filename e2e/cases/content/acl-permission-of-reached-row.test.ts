@@ -82,24 +82,43 @@ test('a row reached through a relation is readable only where a list returns it'
 
 // The parts of a permission that hold for the starting row alone still have to mean the same in a list.
 namespace PartsModel {
-	export const withoutCondition = acl.createRole('withoutCondition')
+	export const emptyOr = acl.createRole('emptyOr')
+	export const emptyAnd = acl.createRole('emptyAnd')
+	export const emptyColumn = acl.createRole('emptyColumn')
+	export const emptyRelation = acl.createRole('emptyRelation')
 	export const twoLabels = acl.createRole('twoLabels')
+	export const noLabel = acl.createRole('noLabel')
 
+	const flagged = { flag: { eq: 'yes' } }
 	const hasBothLabels = { and: [{ labels: { code: { eq: 'x' } } }, { labels: { code: { eq: 'y' } } }] }
+	const hasNoLabel = { not: { labels: { code: { eq: 'z' } } } }
 
-	@acl.allow(withoutCondition, { when: { notes: { or: [{ or: [] }, { flag: { eq: 'yes' } }] } }, read: true })
+	@acl.allow(emptyOr, { when: { notes: { or: [{ or: [] }, flagged] } }, read: true })
+	@acl.allow(emptyAnd, { when: { notes: { or: [{ and: [] }, flagged] } }, read: true })
+	@acl.allow(emptyColumn, { when: { notes: { or: [{ flag: { and: [] } }, flagged] } }, read: true })
+	@acl.allow(emptyRelation, { when: { notes: { or: [{ author: {} }, flagged] } }, read: true })
 	@acl.allow(twoLabels, { when: { notes: hasBothLabels }, read: true })
+	@acl.allow(noLabel, { when: { notes: hasNoLabel }, read: true })
 	export class Article {
 		slug = def.stringColumn().notNull().unique()
 		notes = def.oneHasMany(Note, 'article')
 	}
 
-	@acl.allow(withoutCondition, { when: { or: [] }, read: true })
+	@acl.allow(emptyOr, { when: { or: [] }, read: true })
+	@acl.allow(emptyAnd, { when: { and: [] }, read: true })
+	@acl.allow(emptyColumn, { when: { flag: { and: [] } }, read: true })
+	@acl.allow(emptyRelation, { when: { author: {} }, read: true })
 	@acl.allow(twoLabels, { when: hasBothLabels, read: true })
+	@acl.allow(noLabel, { when: hasNoLabel, read: true })
 	export class Note {
 		article = def.manyHasOne(Article, 'notes')
+		author = def.manyHasOne(Author)
 		flag = def.stringColumn()
 		labels = def.oneHasMany(Label, 'note')
+	}
+
+	export class Author {
+		name = def.stringColumn()
 	}
 
 	export class Label {
@@ -116,8 +135,9 @@ test.each([false, true])(
 		await tester(`mutation {
 		flagged: createArticle(data: { slug: "flagged", notes: [{ create: { flag: "yes", labels: ${labels} } }] }) { ok }
 		plain: createArticle(data: { slug: "plain", notes: [{ create: { flag: "no", labels: ${labels} } }] }) { ok }
+		bare: createArticle(data: { slug: "bare", notes: [{ create: { flag: "no" } }] }) { ok }
 	}`).expect(200).expect(response => {
-			expect(response.body.data).toEqual({ flagged: { ok: true }, plain: { ok: true } })
+			expect(response.body.data).toEqual({ flagged: { ok: true }, plain: { ok: true }, bare: { ok: true } })
 		})
 
 		const read = async (role: string) => {
@@ -129,18 +149,34 @@ test.each([false, true])(
 				`query {
 				listArticle { slug }
 				listNote { article { slug } }
-				filtered: listNote(filter: { article: { slug: { in: ["flagged", "plain"] } } }) { article { slug } }
+				filtered: listNote(filter: { article: { slug: { in: ["flagged", "plain", "bare"] } } }) { article { slug } }
 			}`,
 				{ authorizationToken },
 			).expect(200)
 			expect(response.body.errors).toBeUndefined()
 			const { listArticle, listNote, filtered } = response.body.data
 			const reached = (rows: { article: { slug: string } | null }[]) => rows.flatMap(it => it.article?.slug ?? []).sort()
-			return { listed: listArticle.map((it: { slug: string }) => it.slug).sort(), reached: reached(listNote), filtered: reached(filtered) }
+			return {
+				listed: listArticle.map((it: { slug: string }) => it.slug).sort(),
+				notes: listNote.length,
+				reached: reached(listNote),
+				filtered: reached(filtered),
+				filteredCount: filtered.length,
+			}
 		}
 
-		expect(await read('withoutCondition')).toEqual({ listed: ['flagged'], reached: ['flagged'], filtered: ['flagged'] })
-		const labelled = useExistsInHasManyFilter ? ['flagged', 'plain'] : []
-		expect(await read('twoLabels')).toEqual({ listed: labelled, reached: labelled, filtered: labelled })
+		const expected = (notes: number, articles: string[]) => ({
+			listed: articles,
+			notes,
+			reached: articles,
+			filtered: articles,
+			filteredCount: articles.length,
+		})
+		for (const role of ['emptyOr', 'emptyAnd', 'emptyColumn', 'emptyRelation']) {
+			expect({ role, ...await read(role) }).toEqual({ role, ...expected(3, ['flagged']) })
+		}
+		// A joined filter tests both labels, or the missing one, on a single joined row.
+		expect(await read('twoLabels')).toEqual(expected(2, useExistsInHasManyFilter ? ['flagged', 'plain'] : []))
+		expect(await read('noLabel')).toEqual(expected(3, useExistsInHasManyFilter ? ['bare', 'flagged', 'plain'] : ['flagged', 'plain']))
 	},
 )

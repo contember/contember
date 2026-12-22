@@ -39,7 +39,7 @@ from "public"."post" as "root_"
     left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"
 where "root_author"."name" = ?`,
 				parameters: ['jack'],
-				response: { rows: [{ row_count: 10 }] },
+				response: { rows: [{ row_count: '10' }] },
 			},
 			{
 				sql: SQL`select "root_"."id" as "root_id", "root_"."title" as "root_title", "root_"."author_id" as "root_$key_author"

@@ -1,13 +1,18 @@
 import { Input, Model } from '@contember/schema'
 import { isIt } from '../../utils'
 import { acceptFieldVisitor } from '@contember/schema-utils'
-import { SelectExecutionHandler, SelectExecutionHandlerContext } from '../../mapper'
+import { getFieldReadPredicate, SelectExecutionHandler, SelectExecutionHandlerContext } from '../../mapper'
+import { PredicateFactory } from '../../acl'
 import { ImplementationException } from '../../exception'
 import { UniqueWhereExpander } from '../../inputProcessing'
 import { HasManyToHasOneReducerExtension } from './HasManyToHasOneReducer'
 
 export class HasManyToHasOneReducerExecutionHandler implements SelectExecutionHandler<Input.UniqueQueryInput, HasManyToHasOneReducerExtension> {
-	constructor(private readonly schema: Model.Schema, private readonly uniqueWhereExpander: UniqueWhereExpander) {}
+	constructor(
+		private readonly schema: Model.Schema,
+		private readonly uniqueWhereExpander: UniqueWhereExpander,
+		private readonly predicateFactory: PredicateFactory,
+	) {}
 
 	process(context: SelectExecutionHandlerContext<Input.UniqueQueryInput, HasManyToHasOneReducerExtension>): void {
 		const { addData, entity, objectNode } = context
@@ -47,6 +52,7 @@ export class HasManyToHasOneReducerExecutionHandler implements SelectExecutionHa
 				], targetRelation.name)
 			},
 			defaultValue: null,
+			predicate: getFieldReadPredicate(this.predicateFactory, entity, objectNode.extensions.relationName, context.relationPath),
 		})
 	}
 }

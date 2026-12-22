@@ -214,10 +214,13 @@ export class ExecutionContainerFactory {
 			)
 			.addService(
 				'deleteExecutor',
-				({ predicateFactory, updateBuilderFactory, whereBuilder, pathFactory, schema }) =>
-					new DeleteExecutor(schema.model, predicateFactory, whereBuilder, updateBuilderFactory, pathFactory),
+				({ predicateFactory, predicatesInjector, updateBuilderFactory, whereBuilder, pathFactory, schema }) =>
+					new DeleteExecutor(schema.model, predicateFactory, whereBuilder, updateBuilderFactory, pathFactory, predicatesInjector),
 			)
-			.addService('updater', ({ updateBuilderFactory, schema }) => new Updater(schema.model, updateBuilderFactory))
+			.addService(
+				'updater',
+				({ predicatesInjector, updateBuilderFactory, schema }) => new Updater(schema.model, updateBuilderFactory, predicatesInjector),
+			)
 			.addService(
 				'inserter',
 				({ insertBuilderFactory, providers, schema, schemaDatabaseMetadata }) =>

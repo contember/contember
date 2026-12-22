@@ -79,3 +79,68 @@ test('a row reached through a relation is readable only where a list returns it'
 	// `split` has no tag, so no tag leads to it.
 	expect(await read('allTagsVisible', 'Tag')).toEqual({ listed: ['open', 'split'], reached: ['open'], filtered: ['open'], filteredCount: 0 })
 })
+
+// The parts of a permission that hold for the starting row alone still have to mean the same in a list.
+namespace PartsModel {
+	export const withoutCondition = acl.createRole('withoutCondition')
+	export const twoLabels = acl.createRole('twoLabels')
+
+	const hasBothLabels = { and: [{ labels: { code: { eq: 'x' } } }, { labels: { code: { eq: 'y' } } }] }
+
+	@acl.allow(withoutCondition, { when: { notes: { or: [{ or: [] }, { flag: { eq: 'yes' } }] } }, read: true })
+	@acl.allow(twoLabels, { when: { notes: hasBothLabels }, read: true })
+	export class Article {
+		slug = def.stringColumn().notNull().unique()
+		notes = def.oneHasMany(Note, 'article')
+	}
+
+	@acl.allow(withoutCondition, { when: { or: [] }, read: true })
+	@acl.allow(twoLabels, { when: hasBothLabels, read: true })
+	export class Note {
+		article = def.manyHasOne(Article, 'notes')
+		flag = def.stringColumn()
+		labels = def.oneHasMany(Label, 'note')
+	}
+
+	export class Label {
+		note = def.manyHasOne(Note, 'labels')
+		code = def.stringColumn()
+	}
+}
+
+test.each([false, true])(
+	'a row reached through a relation is readable only where a list returns it, exists in to-many filters: %p',
+	async useExistsInHasManyFilter => {
+		const tester = await createTester({ ...createSchema(PartsModel), settings: { content: { useExistsInHasManyFilter } } })
+		const labels = '[{ create: { code: "x" } }, { create: { code: "y" } }]'
+		await tester(`mutation {
+		flagged: createArticle(data: { slug: "flagged", notes: [{ create: { flag: "yes", labels: ${labels} } }] }) { ok }
+		plain: createArticle(data: { slug: "plain", notes: [{ create: { flag: "no", labels: ${labels} } }] }) { ok }
+	}`).expect(200).expect(response => {
+			expect(response.body.data).toEqual({ flagged: { ok: true }, plain: { ok: true } })
+		})
+
+		const read = async (role: string) => {
+			const email = `${role}-${crypto.randomUUID()}@example.com`
+			const identityId = await tester.tenant.signUp(email)
+			const authorizationToken = await tester.tenant.signIn(email)
+			await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role, variables: [] })
+			const response = await tester(
+				`query {
+				listArticle { slug }
+				listNote { article { slug } }
+				filtered: listNote(filter: { article: { slug: { in: ["flagged", "plain"] } } }) { article { slug } }
+			}`,
+				{ authorizationToken },
+			).expect(200)
+			expect(response.body.errors).toBeUndefined()
+			const { listArticle, listNote, filtered } = response.body.data
+			const reached = (rows: { article: { slug: string } | null }[]) => rows.flatMap(it => it.article?.slug ?? []).sort()
+			return { listed: listArticle.map((it: { slug: string }) => it.slug).sort(), reached: reached(listNote), filtered: reached(filtered) }
+		}
+
+		expect(await read('withoutCondition')).toEqual({ listed: ['flagged'], reached: ['flagged'], filtered: ['flagged'] })
+		const labelled = useExistsInHasManyFilter ? ['flagged', 'plain'] : []
+		expect(await read('twoLabels')).toEqual({ listed: labelled, reached: labelled, filtered: labelled })
+	},
+)

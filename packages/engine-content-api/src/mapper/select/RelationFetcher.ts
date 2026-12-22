@@ -239,6 +239,7 @@ export class RelationFetcher {
 						targetEntity,
 						this.pathFactory.create([]),
 						object.args.orderBy,
+						relationPath,
 					)
 				}
 				return [orderable, qb]

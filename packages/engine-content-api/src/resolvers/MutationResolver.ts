@@ -253,7 +253,7 @@ export class MutationResolver {
 		queryAst: ObjectNode<Input.UpdateInput>,
 	): Promise<WithoutNode<Result.UpdateResult>> {
 		const input = queryAst.args
-		const result = await mapper.update(entity, input.by, input.data, input.filter)
+		const result = await mapper.update(entity, input.by, input.data, true, input.filter)
 		const errorResponse = this.createErrorResponse(result)
 		if (errorResponse) {
 			return errorResponse
@@ -385,7 +385,7 @@ export class MutationResolver {
 		queryAst: ObjectNode<Input.UpsertInput>,
 	): Promise<WithoutNode<Result.UpsertResult>> {
 		const input = queryAst.args
-		const result = await mapper.upsert(entity, input.by, input.update, input.create, input.filter)
+		const result = await mapper.upsert(entity, input.by, input.update, input.create, true, input.filter)
 		const errorResponse = this.createErrorResponse(result)
 		if (errorResponse) {
 			return errorResponse

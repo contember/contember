@@ -150,7 +150,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		return await selector.execute(this.db)
 	}
 
-	public async count(entity: Model.Entity, filter: Input.OptionalWhere) {
+	public async count(entity: Model.Entity, filter: Input.OptionalWhere): Promise<number> {
 		const path = this.pathFactory.create([])
 		const qb = SelectBuilder.create()
 			.from(entity.tableName, path.alias)
@@ -158,7 +158,8 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		const withPredicates = this.predicatesInjector.inject(entity, filter)
 		const qbWithWhere = this.whereBuilder.build(qb, entity, path, withPredicates)
 		const result = await qbWithWhere.getResult(this.db)
-		return result[0].row_count
+		// pg returns a bigint as a string, and "0" is truthy
+		return Number(result[0].row_count)
 	}
 
 	public async countGrouped(
@@ -199,6 +200,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		entity: Model.Entity,
 		by: Input.UniqueWhere | CheckedPrimary,
 		data: MapperInput.UpdateDataInput,
+		isRoot: boolean,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
 		if (entity.view) {
@@ -209,7 +211,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by)
 			if (err) return [err]
 
-			return await this.updater.update(this, entity, primaryValue, data, filter)
+			return await this.updater.update(this, entity, primaryValue, data, isRoot, filter)
 		})
 	}
 
@@ -234,6 +236,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		by: Input.UniqueWhere | CheckedPrimary,
 		update: MapperInput.UpdateDataInput,
 		create: MapperInput.CreateDataInput,
+		isRoot: boolean,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
 		if (entity.view) {
@@ -245,7 +248,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			if (primaryValue === undefined) {
 				return await this.insertInternal(entity, create)
 			}
-			return await this.updater.update(this, entity, primaryValue, update, filter)
+			return await this.updater.update(this, entity, primaryValue, update, isRoot, filter)
 		})
 	}
 

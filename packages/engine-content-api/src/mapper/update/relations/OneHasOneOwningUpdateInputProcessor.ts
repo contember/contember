@@ -117,7 +117,7 @@ export class OneHasOneOwningUpdateInputProcessor
 			if (!inversePrimary) {
 				return [new MutationNothingToDo([], NothingToDoReason.emptyRelation)]
 			}
-			return await this.mapper.update(targetEntity, new CheckedPrimary(inversePrimary), input)
+			return await this.mapper.update(targetEntity, new CheckedPrimary(inversePrimary), input, false)
 		}
 	}
 
@@ -136,7 +136,7 @@ export class OneHasOneOwningUpdateInputProcessor
 		}
 
 		return async () => {
-			return await this.mapper.update(targetEntity, new CheckedPrimary(primary), update)
+			return await this.mapper.update(targetEntity, new CheckedPrimary(primary), update, false)
 		}
 	}
 

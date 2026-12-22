@@ -63,7 +63,7 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 			const [otherPrimary, err] = await this.mapper.getPrimaryValue(targetEntity, where)
 			if (err) return [err]
 			return [
-				...(await this.mapper.update(targetEntity, new CheckedPrimary(otherPrimary), data)),
+				...(await this.mapper.update(targetEntity, new CheckedPrimary(otherPrimary), data, false)),
 				...(await this.mapper.connectJunction(entity, relation, primary, otherPrimary)),
 			]
 		}
@@ -75,7 +75,7 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const [otherPrimary] = await this.mapper.getPrimaryValue(targetEntity, where)
 			if (otherPrimary) {
-				const updateResult = await this.mapper.update(targetEntity, new CheckedPrimary(otherPrimary), update)
+				const updateResult = await this.mapper.update(targetEntity, new CheckedPrimary(otherPrimary), update, false)
 				const connectResult = await this.mapper.connectJunction(entity, relation, primary, otherPrimary)
 				return [...updateResult, ...connectResult]
 			} else {

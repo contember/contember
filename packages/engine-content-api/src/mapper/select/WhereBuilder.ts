@@ -120,25 +120,34 @@ export class WhereBuilder {
 
 	private buildInternal<R extends SelectBuilder.Result>({
 		callback,
+		where,
+		guard = {},
+		allowManyJoin,
 		...args
 	}: {
 		entity: Model.Entity
 		path: Path
 		where: Input.OptionalWhere
+		/** Read predicate of the queried entity. It is about the row, so it never tests its to-many relations per joined row. */
+		guard?: Input.OptionalWhere
 		callback: (clauseCb: (clause: SqlConditionBuilder) => SqlConditionBuilder) => SelectBuilder<R>
 		allowManyJoin: boolean
 	}): SelectBuilder<R> {
 		const joinList: WhereJoinDefinition[] = []
 
 		// Every (sub)query starts unnegated: an EXISTS yields TRUE or FALSE, so a `not` around it does not reach in.
-		const qbWithWhere = callback(clause =>
-			this.buildRecursive({
-				conditionBuilder: clause,
-				joinList: joinList,
-				...args,
-				negated: false,
-			})
-		)
+		const buildWhere = (clause: SqlConditionBuilder) =>
+			this.buildRecursive({ ...args, conditionBuilder: clause, where, joinList, allowManyJoin, negated: false })
+		const buildGuard = (clause: SqlConditionBuilder) =>
+			this.buildRecursive({ ...args, conditionBuilder: clause, where: guard, joinList, allowManyJoin: false, negated: false })
+		const isEmpty = (where: Input.OptionalWhere) => Object.keys(where).length === 0
+
+		const qbWithWhere = callback(clause => {
+			if (isEmpty(guard)) {
+				return buildWhere(clause)
+			}
+			return isEmpty(where) ? buildGuard(clause) : clause.and(it => buildGuard(buildWhere(it)))
+		})
 		return joinList.reduce<SelectBuilder<R>>(
 			(qb, { path, entity, relationName, targetSource, joinCondition }) =>
 				this.joinBuilder.join<R>(qb, path, entity, relationName, targetSource, joinCondition),
@@ -252,7 +261,7 @@ export class WhereBuilder {
 					return undefined
 				}
 				const condition = SqlConditionBuilder.process(clause =>
-					this.buildRecursive({ conditionBuilder: clause, entity, path, where: fieldGuard, joinList, allowManyJoin, negated: false })
+					this.buildRecursive({ conditionBuilder: clause, entity, path, where: fieldGuard, joinList, allowManyJoin: false, negated: false })
 				).getSql()
 				return condition === null ? undefined : new Literal(`coalesce(${condition.sql}, false)`, condition.parameters)
 			}
@@ -399,7 +408,8 @@ export class WhereBuilder {
 						this.buildInternal({
 							entity: context.targetEntity,
 							path: targetPath,
-							where: this.combineWhereAnd([relationWhere, guard]),
+							where: relationWhere,
+							guard,
 							callback: cb => qb.where(clause => cb(clause)),
 							allowManyJoin: true,
 						}),
@@ -424,14 +434,14 @@ export class WhereBuilder {
 		allowManyJoin: boolean,
 		negated: boolean,
 	): SqlConditionBuilder {
-		const compile = (where: Input.OptionalWhere) =>
+		const compile = (where: Input.OptionalWhere, allowManyJoin: boolean) =>
 			SqlConditionBuilder.process(clause => this.buildRecursive({ conditionBuilder: clause, entity, path, where, joinList, allowManyJoin, negated }))
 				.getSql()
-		const condition = compile(where)
+		const condition = compile(where, allowManyJoin)
 		if (condition === null) {
 			return conditionBuilder
 		}
-		const guardCondition = compile(guard)
+		const guardCondition = compile(guard, false)
 		if (guardCondition === null) {
 			return conditionBuilder.with(condition)
 		}
@@ -537,18 +547,11 @@ export class WhereBuilder {
 		return this.buildInternal({
 			entity: targetEntity,
 			path: this.pathFactory.create([], path.fullAlias),
-			where: this.combineWhereAnd([relationWhere, guard]),
+			where: relationWhere,
+			guard,
 			callback: cb => qbJoined.where(clause => cb(clause)),
 			allowManyJoin: true,
 		})
-	}
-
-	private combineWhereAnd(wheres: readonly Input.OptionalWhere[]): Input.OptionalWhere {
-		const nonEmpty = wheres.filter(it => Object.keys(it).length > 0)
-		if (nonEmpty.length === 0) {
-			return {}
-		}
-		return nonEmpty.length === 1 ? nonEmpty[0] : { and: nonEmpty }
 	}
 
 	private isInputCondition(value: unknown): value is Input.Condition {

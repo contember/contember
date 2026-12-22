@@ -27,6 +27,7 @@ export class Updater {
 		entity: Model.Entity,
 		primaryValue: Input.PrimaryValue,
 		data: MapperInput.UpdateDataInput,
+		isRoot: boolean,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
 		const updateBuilder = this.updateBuilderFactory.create(entity, primaryValue)
@@ -69,6 +70,10 @@ export class Updater {
 		const result = await updateBuilder.execute(mapper)
 
 		if (!result.executed) {
+			// direct update was not invoked, so its predicates never reached the database
+			if (!(await updateBuilder.verifyPredicates(mapper, isRoot))) {
+				return [new MutationNoResultError([])]
+			}
 			if (filter && Object.keys(filter).length > 0) {
 				// direct update was not invoked, but we still need to check if the row matches the filter
 				const where: Input.OptionalWhere = {

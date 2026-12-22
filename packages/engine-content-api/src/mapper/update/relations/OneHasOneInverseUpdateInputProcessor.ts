@@ -56,6 +56,7 @@ export class OneHasOneInverseUpdateInputProcessor
 				targetEntity,
 				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
 				input,
+				false,
 			)
 		}
 	}
@@ -67,6 +68,7 @@ export class OneHasOneInverseUpdateInputProcessor
 				targetEntity,
 				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
 				update,
+				false,
 			)
 			if (result[0].result === MutationResultType.notFoundError) {
 				return await this.createInternal({

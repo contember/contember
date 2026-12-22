@@ -20,7 +20,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			return await this.mapper.update(targetEntity, input, {
 				[targetRelation.name]: { connect: new CheckedPrimary(primary) },
-			})
+			}, false)
 		}
 	}
 
@@ -47,7 +47,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 			return await this.mapper.upsert(targetEntity, connect, connectData, {
 				...create,
 				...connectData,
-			})
+			}, false)
 		}
 	}
 
@@ -62,6 +62,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 					...data,
 					// [targetRelation.name]: {connect: thisPrimary}
 				},
+				false,
 			)
 		}
 	}
@@ -77,6 +78,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 					...update,
 					// [targetRelation.name]: {connect: thisPrimary}
 				},
+				false,
 			)
 			if (result[0].result === MutationResultType.notFoundError) {
 				return await this.mapper.insert(targetEntity, {
@@ -96,6 +98,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 				targetEntity,
 				{ ...input, [targetRelation.name]: { [entity.primary]: primary } },
 				{ [targetRelation.name]: { disconnect: true } },
+				false,
 			)
 		}
 	}

@@ -199,6 +199,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		entity: Model.Entity,
 		by: Input.UniqueWhere | CheckedPrimary,
 		data: MapperInput.UpdateDataInput,
+		isRoot: boolean,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
 		if (entity.view) {
@@ -209,7 +210,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by)
 			if (err) return [err]
 
-			return await this.updater.update(this, entity, primaryValue, data, filter)
+			return await this.updater.update(this, entity, primaryValue, data, isRoot, filter)
 		})
 	}
 
@@ -234,6 +235,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		by: Input.UniqueWhere | CheckedPrimary,
 		update: MapperInput.UpdateDataInput,
 		create: MapperInput.CreateDataInput,
+		isRoot: boolean,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
 		if (entity.view) {
@@ -245,7 +247,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			if (primaryValue === undefined) {
 				return await this.insertInternal(entity, create)
 			}
-			return await this.updater.update(this, entity, primaryValue, update, filter)
+			return await this.updater.update(this, entity, primaryValue, update, isRoot, filter)
 		})
 	}
 

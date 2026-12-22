@@ -1,7 +1,7 @@
 import { tuple } from '../../utils'
 import { Acl, Input, Model, Value } from '@contember/schema'
 import { acceptEveryFieldVisitor, getColumnName, getColumnType } from '@contember/schema-utils'
-import { Operator, QueryBuilder, UpdateBuilder as DbUpdateBuilder, Value as DbValue } from '@contember/database'
+import { Operator, QueryBuilder, SelectBuilder, UpdateBuilder as DbUpdateBuilder, Value as DbValue } from '@contember/database'
 import { PathFactory, WhereBuilder } from '../select'
 import { ColumnValue, normalizeDbValue } from '../ColumnValue'
 import { PredicateFactory } from '../../acl'
@@ -19,6 +19,7 @@ export class UpdateBuilder {
 
 	private newWhere: { and: Input.OptionalWhere[] } = { and: [] }
 	private oldWhere: { and: Input.OptionalWhere[] } = { and: [] }
+	private predicateFields: string[] = []
 
 	constructor(
 		private readonly schema: Model.Schema,
@@ -52,8 +53,32 @@ export class UpdateBuilder {
 
 	public addPredicates(fields: string[]): void {
 		const predicate = this.predicateFactory.create(this.entity, Acl.Operation.update, fields)
+		this.predicateFields.push(...fields)
 		this.addNewWhere(predicate)
 		this.addOldWhere(predicate)
+	}
+
+	/**
+	 * Checks the row against the predicates of the written fields. {@link execute} skips the statement when there is no
+	 * column to set. It has to run before any relation is written: a relation write may change what the predicates read.
+	 * A nested update may also use the `through` grants, as the schema offers their fields there.
+	 */
+	public async verifyPredicates(mapper: Mapper, isRoot: boolean): Promise<boolean> {
+		if (this.predicateFields.length === 0) {
+			return true
+		}
+		const predicate = this.predicateFactory.create(this.entity, Acl.Operation.update, this.predicateFields, undefined, isRoot)
+		if (Object.keys(predicate).length === 0) {
+			return true
+		}
+		const path = this.pathFactory.create([])
+		const qb = SelectBuilder.create()
+			.from(this.entity.tableName, path.alias)
+			.select([path.alias, this.entity.primaryColumn])
+		const where: Input.OptionalWhere = { and: [predicate, { [this.entity.primary]: { eq: this.primary } }] }
+		const result = await this.whereBuilder.build(qb, this.entity, path, where).getResult(mapper.db)
+
+		return result.length > 0
 	}
 
 	public async execute(mapper: Mapper): Promise<UpdateResult> {

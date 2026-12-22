@@ -6,7 +6,6 @@ import { SqlUpdateInputProcessorResult } from '../../update/index.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
 import { MapperInput } from '../../types.js'
 import { AclScope } from '../../../acl/index.js'
-import { UpdateBuilder } from '../UpdateBuilder.js'
 import { processSetManyRelationInput } from './SetManyRelationHelper.js'
 
 type Context = Model.ManyHasManyOwningContext | Model.ManyHasManyInverseContext
@@ -16,7 +15,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 		private readonly mapper: Mapper,
 		/** Scope of the entity being written, the one that declares this relation; the other side of the junction stays nested. */
 		private readonly scope: AclScope,
-		private readonly updateBuilder: UpdateBuilder,
 	) {
 	}
 
@@ -31,7 +29,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 	public async connect(
 		{ entity, targetEntity, relation, targetRelation, input }: Context & { input: Input.UniqueWhere | CheckedPrimary },
 	) {
-		this.updateBuilder.markPredicateCheckedElsewhere(relation.name)
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const [otherPrimary, err] = await this.mapper.getPrimaryValue(targetEntity, input, 'nested')
 			if (err) return [err]
@@ -42,7 +39,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 	public async create(
 		{ entity, targetEntity, relation, input }: Context & { input: MapperInput.CreateDataInput },
 	) {
-		this.updateBuilder.markPredicateCheckedElsewhere(relation.name)
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const insertResult = await this.mapper.insert(targetEntity, input, 'nested')
 			const insertPrimary = getInsertPrimary(insertResult)
@@ -59,7 +55,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 	public async connectOrCreate(
 		context: Context & { input: MapperInput.ConnectOrCreateInput },
 	) {
-		this.updateBuilder.markPredicateCheckedElsewhere(context.relation.name)
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			let [otherPrimary] = await this.mapper.getPrimaryValue(context.targetEntity, context.input.connect, 'nested')
 			if (!otherPrimary) {
@@ -76,7 +71,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 	public async update(
 		{ entity, targetEntity, relation, input: { where, data } }: Context & { input: UpdateInputProcessor.UpdateManyInput },
 	) {
-		this.updateBuilder.markPredicateCheckedElsewhere(relation.name)
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const [otherPrimary, err] = await this.mapper.getPrimaryValue(targetEntity, where, 'nested')
 			if (err) return [err]
@@ -90,7 +84,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 	public async upsert(
 		{ entity, relation, targetEntity, input: { create, update, where } }: Context & { input: UpdateInputProcessor.UpsertManyInput },
 	) {
-		this.updateBuilder.markPredicateCheckedElsewhere(relation.name)
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const [otherPrimary] = await this.mapper.getPrimaryValue(targetEntity, where, 'nested')
 			if (otherPrimary) {
@@ -113,7 +106,6 @@ export class ManyHasManyUpdateInputProcessor implements UpdateInputProcessor.Has
 	public async disconnect(
 		{ entity, targetEntity, relation, input }: Context & { input: Input.UniqueWhere },
 	) {
-		this.updateBuilder.markPredicateCheckedElsewhere(relation.name)
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const [otherPrimary, err] = await this.mapper.getPrimaryValue(targetEntity, input, 'nested')
 			if (err) return [err]

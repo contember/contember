@@ -15,12 +15,13 @@ import {
 import { UpdateBuilder } from './UpdateBuilder.js'
 import { rowDataToFieldValues } from '../ColumnValue.js'
 import { MapperInput } from '../types.js'
-import { AclScope, ROW_LOOKUP_SCOPE } from '../../acl/index.js'
+import { AclScope, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../../acl/index.js'
 
 export class Updater {
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly updateBuilderFactory: UpdateBuilderFactory,
+		private readonly predicatesInjector: PredicatesInjector,
 	) {}
 
 	public async update(
@@ -36,7 +37,7 @@ export class Updater {
 		const predicateFields = Object.keys(data)
 		updateBuilder.addPredicates(predicateFields)
 		if (filter && Object.keys(filter).length > 0) {
-			updateBuilder.addOldWhere(filter)
+			updateBuilder.addOldWhere(this.predicatesInjector.inject(entity, filter, ROW_LOOKUP_SCOPE))
 		}
 
 		const visitor = new UpdateInputVisitor<SqlUpdateInputProcessorResult>(

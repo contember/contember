@@ -20,7 +20,6 @@ export class UpdateBuilder {
 	private newWhere: { and: Input.OptionalWhere[] } = { and: [] }
 	private oldWhere: { and: Input.OptionalWhere[] } = { and: [] }
 	private predicateFields: string[] = []
-	private fieldsCheckedElsewhere = new Set<string>()
 
 	constructor(
 		private readonly schema: Model.Schema,
@@ -61,26 +60,14 @@ export class UpdateBuilder {
 	}
 
 	/**
-	 * Declares that another statement of this mutation resolves this field's update predicate. A m:n
-	 * write does exactly that: `JunctionTableManager` builds the same predicate for the side it was
-	 * called about, so re-checking it here would only cost a query.
-	 */
-	public markPredicateCheckedElsewhere(field: string): void {
-		this.fieldsCheckedElsewhere.add(field)
-	}
-
-	/**
-	 * Checks the row against the predicates of the fields nothing else covers. {@link execute} skips
-	 * the statement when there is no column to set, so with relation-only data the predicates never
-	 * reach the database on their own - which used to let a mutation write through a relation the
-	 * role may not update at this scope.
+	 * Checks the row against the predicates of the written fields. {@link execute} skips the statement when there is no
+	 * column to set. It has to run before any relation is written: a relation write may change what the predicates read.
 	 */
 	public async verifyPredicates(mapper: Mapper): Promise<boolean> {
-		const fields = this.predicateFields.filter(it => !this.fieldsCheckedElsewhere.has(it))
-		if (fields.length === 0) {
+		if (this.predicateFields.length === 0) {
 			return true
 		}
-		const predicate = this.predicateFactory.create(this.entity, Acl.Operation.update, this.scope, fields)
+		const predicate = this.predicateFactory.create(this.entity, Acl.Operation.update, this.scope, this.predicateFields)
 		if (Object.keys(predicate).length === 0) {
 			return true
 		}

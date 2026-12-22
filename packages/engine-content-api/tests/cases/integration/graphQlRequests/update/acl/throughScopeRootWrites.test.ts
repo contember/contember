@@ -97,35 +97,10 @@ test('root m:n connect is denied when the owning grant is through-only', async (
 					response: { rows: [{ id: contentId }] },
 				},
 				{
-					sql: SQL`select "root_"."id" from "public"."category" as "root_" where "root_"."id" = ?`,
-					parameters: [categoryId],
-					response: { rows: [{ id: categoryId }] },
-				},
-				{
-					// `false` is the owning predicate resolved at the root: the only grant for `categories` is through-only
-					sql: SQL`with "data" as
-            (select
-               "owning"."id" as "content_id",
-               "inverse"."id" as "category_id",
-               true as "selected"
-             from (values (null)) as "t" inner join "public"."content" as "owning" on true
-               inner join "public"."category" as "inverse" on true
-             where false and "inverse"."id" = ?),
-                "insert" as
-              (insert into "public"."content_categories" ("content_id", "category_id")
-                select
-                  "data"."content_id",
-                  "data"."category_id"
-                from "data"
-              on conflict do nothing
-              returning true as inserted)
-            select
-              coalesce(data.selected, false) as "selected",
-              coalesce(insert.inserted, false) as "inserted"
-            from (values (null)) as "t" left join "data" as "data" on true
-              left join "insert" as "insert" on true`,
-					parameters: [categoryId],
-					response: { rows: [{ selected: false, inserted: false }] },
+					// `false` is the predicate resolved at the root: the only grant for `categories` is through-only
+					sql: SQL`select "root_"."id" from "public"."content" as "root_" where false`,
+					parameters: [],
+					response: { rows: [] },
 				},
 			]),
 		],
@@ -133,7 +108,7 @@ test('root m:n connect is denied when the owning grant is through-only', async (
 			data: {
 				updateContent: {
 					ok: false,
-					errorMessage: `Execution has failed:\ncategories.0: NotFoundOrDenied (for input {"id":"${contentId}","categories":{"id":"${categoryId}"}})`,
+					errorMessage: `Execution has failed:\nunknown field: NotFoundOrDenied (for input {"id":"${contentId}"})`,
 				},
 			},
 		},
@@ -211,32 +186,10 @@ test('root m:n disconnect is denied when the owning grant is through-only', asyn
 					response: { rows: [{ id: contentId }] },
 				},
 				{
-					sql: SQL`select "root_"."id" from "public"."category" as "root_" where "root_"."id" = ?`,
-					parameters: [categoryId],
-					response: { rows: [{ id: categoryId }] },
-				},
-				{
-					// same owning predicate, so the junction delete is guarded by `false` instead of running unconditionally
-					sql: SQL`with "data" as
-            (select
-               "owning"."id" as "content_id",
-               "inverse"."id" as "category_id",
-               true as "selected"
-             from (values (null)) as "t" inner join "public"."content" as "owning" on true
-               inner join "public"."category" as "inverse" on true
-             where false and "inverse"."id" = ?),
-                "delete" as
-              (delete from "public"."content_categories"
-              using "data" as "data"
-              where "content_categories"."content_id" = "data"."content_id" and "content_categories"."category_id" = "data"."category_id"
-              returning true as deleted)
-            select
-              coalesce(data.selected, false) as "selected",
-              coalesce(delete.deleted, false) as "deleted"
-            from (values (null)) as "t" left join "data" as "data" on true
-              left join "delete" as "delete" on true`,
-					parameters: [categoryId],
-					response: { rows: [{ selected: false, deleted: false }] },
+					// `false` is the predicate resolved at the root: the only grant for `categories` is through-only
+					sql: SQL`select "root_"."id" from "public"."content" as "root_" where false`,
+					parameters: [],
+					response: { rows: [] },
 				},
 			]),
 		],
@@ -321,7 +274,7 @@ test('root 1:N nested update is denied when the relation grant is through-only',
 					response: { rows: [{ id: postId }] },
 				},
 				{
-					// nothing else checks `locales` at the root, so the update predicate is verified on its own - and it is `false`
+					// there is no column to set, so the update predicate is verified on its own - and it is `false`
 					sql: SQL`select "root_"."id" from "public"."post" as "root_" where false`,
 					parameters: [],
 					response: { rows: [] },

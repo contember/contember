@@ -33,7 +33,7 @@ export class SqlUpdateInputProcessor implements UpdateInputProcessor<SqlUpdateIn
 		this.oneHasOneOwningUpdateInputProcessor = new OneHasOneOwningUpdateInputProcessor(this.primaryValue, this.mapper, this.updateBuilder)
 		this.oneHasManyUpdateInputProcessor = new OneHasManyUpdateInputProcessor(this.mapper)
 		this.manyHasOneUpdateInputProcessor = new ManyHasOneUpdateInputProcessor(this.mapper, this.updateBuilder, this.primaryValue)
-		this.manyHasManyUpdateInputProcessor = new ManyHasManyUpdateInputProcessor(this.mapper, this.scope, this.updateBuilder)
+		this.manyHasManyUpdateInputProcessor = new ManyHasManyUpdateInputProcessor(this.mapper, this.scope)
 	}
 
 	public column({ entity, column }: Model.ColumnContext) {

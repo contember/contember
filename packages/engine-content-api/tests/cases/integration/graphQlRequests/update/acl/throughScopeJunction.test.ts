@@ -80,6 +80,11 @@ test('nested m:n connect resolves both junction predicates in the nested scope',
 					response: { rows: [{ content_id: testUuid(2) }] },
 				},
 				{
+					sql: SQL`select "root_"."id" from "public"."content" as "root_" where "root_"."published" = ? and "root_"."id" = ?`,
+					parameters: [true, testUuid(2)],
+					response: { rows: [{ id: testUuid(2) }] },
+				},
+				{
 					sql: SQL`select "root_"."id" from "public"."category" as "root_" where "root_"."id" = ?`,
 					parameters: [testUuid(3)],
 					response: { rows: [{ id: testUuid(3) }] },
@@ -146,6 +151,11 @@ test('nested m:n disconnect resolves both junction predicates in the nested scop
 					sql: SQL`select "root_"."content_id" from "public"."article" as "root_" where "root_"."id" = ?`,
 					parameters: [testUuid(1)],
 					response: { rows: [{ content_id: testUuid(2) }] },
+				},
+				{
+					sql: SQL`select "root_"."id" from "public"."content" as "root_" where "root_"."published" = ? and "root_"."id" = ?`,
+					parameters: [true, testUuid(2)],
+					response: { rows: [{ id: testUuid(2) }] },
 				},
 				{
 					sql: SQL`select "root_"."id" from "public"."category" as "root_" where "root_"."id" = ?`,

@@ -1,4 +1,4 @@
-import { Acl, Model, Schema, Validation } from '@contember/schema'
+import { Acl, Model, Schema, Settings, Validation } from '@contember/schema'
 import { Authorizator, GraphQlSchemaBuilderFactory, ExecutionContainerFactory } from '../../src'
 import { AllowAllPermissionFactory, emptySchema } from '@contember/schema-utils'
 import { executeGraphQlTest } from './testGraphql'
@@ -15,6 +15,7 @@ export interface SqlQuery {
 export interface Test {
 	schema: Model.Schema
 	validation?: Validation.Schema
+	settings?: Settings.Schema
 	permissions?: Acl.Permissions
 	variables?: Acl.VariablesMap
 	query: string
@@ -82,7 +83,7 @@ export const execute = async (test: Test) => {
 	const connection = createConnectionMock(test.executes)
 
 	const db = new Client(connection, 'public', {})
-	const schema: Schema = { ...emptySchema, model: test.schema, validation: test.validation || {} }
+	const schema: Schema = { ...emptySchema, model: test.schema, validation: test.validation || {}, settings: test.settings || emptySchema.settings }
 	const providers = {
 		uuid: createUuidGenerator('a456', 0),
 		now: () => new Date('2019-09-04 12:00'),

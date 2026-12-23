@@ -98,7 +98,7 @@ test('single-field NOT over a guarded cell keeps the guard inside the negation',
 	})
 })
 
-test('isNull on a guarded cell matches a masked cell like a NULL', async () => {
+test('isNull on a guarded cell does not match a masked cell', async () => {
 	await execute({
 		schema,
 		permissions,
@@ -114,7 +114,7 @@ test('isNull on a guarded cell matches a masked cell like a NULL', async () => {
 				sql: SQL`
 					select "root_"."id" as "root_id"
 					from "public"."author" as "root_"
-					where ("root_"."secret_a" is null or not coalesce("root_"."visible_a" = ?, false))
+					where "root_"."secret_a" is null and "root_"."visible_a" = ?
 				`,
 				parameters: [true],
 				response: { rows: [{ root_id: testUuid(1) }] },

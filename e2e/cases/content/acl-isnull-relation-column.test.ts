@@ -3,9 +3,8 @@ import { createTester, gql } from '../../src/tester'
 import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@contember/schema-definition'
 
 // `{ children: { <col>: { isNull: true } } }` matches a childless parent (the null-extended row of the
-// has-many join has every column NULL). Children are joined through their read-guarded source, so a parent
-// whose only children are unreadable is null-extended the same way: it matches exactly like a childless one,
-// and the filter means the same thing for every role.
+// has-many join has every column NULL) only where the child's read predicate holds without a child. An ordinary
+// predicate does not, so a childless parent and one whose only children are unreadable are not told apart: neither matches.
 namespace M {
 	export const reader = acl.createRole('reader')
 	export const v = acl.createEntityVariable('company', 'Company', reader)
@@ -31,7 +30,7 @@ namespace M {
 	}
 }
 
-test('col isNull on a has-many relation treats unreadable-only children like no children, for every role', async () => {
+test('col isNull on a has-many relation matches readable children only', async () => {
 	const tester = await createTester(createSchema(M))
 	const c = (await tester(gql`mutation { createCompany(data: { name: "Co" }) { node { id } } }`).expect(200)).body.data.createCompany.node.id
 	await tester(gql`mutation ($c: UUID!) { createParent(data: { name: "childless", company: { connect: { id: $c } } }) { ok } }`, { variables: { c } })
@@ -59,9 +58,7 @@ test('col isNull on a has-many relation treats unreadable-only children like no 
 	const asReader = (await tester(q, { variables: { f: filter }, authorizationToken: key }).expect(200)).body.data.listParent
 	const asRoot = (await tester(q, { variables: { f: filter } }).expect(200)).body.data.listParent
 	const names = (rows: any[]) => rows.map(p => p.name).sort()
-	// childless: null-extended row; readableNullNote: a readable child with a null note;
-	// unreadableNullNote: its only child is unreadable, so it null-extends exactly like childless
-	expect(names(asReader)).toEqual(['childless', 'readableNullNote', 'unreadableNullNote'])
-	// the filter is not role-dependent: root reads the private child (note null) and gets the same set
-	expect(names(asRoot)).toEqual(names(asReader))
+	expect(names(asReader)).toEqual(['readableNullNote'])
+	// root has no read predicate: childless is a null-extended row and the private child has a null note
+	expect(names(asRoot)).toEqual(['childless', 'readableNullNote', 'unreadableNullNote'])
 })

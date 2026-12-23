@@ -39,13 +39,13 @@ const run = async (query: string, sql: string, parameters: unknown[]) => {
 	})
 }
 
-test('isNull on a masked has-one relation matches like a missing one', async () => {
+test('isNull on a masked has-one relation does not match', async () => {
 	await run(
 		GQL`query { listPost(filter: { author: { id: { isNull: true } } }) { id } }`,
 		SQL`
 			select "root_"."id" as "root_id" from "public"."post" as "root_"
-			left join "public"."author" as "root_author$$" on "root_"."author_id" = "root_author$$"."id" and coalesce("root_"."rank" > ?, false)
-			where "root_author$$"."id" is null
+			left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
+			where ("root_author$0"."id" is null and coalesce(coalesce("root_"."rank" > ?, false), false))
 		`,
 		[0],
 	)
@@ -63,18 +63,15 @@ test('a filter through a masked has-many relation reads it empty', async () => {
 	)
 })
 
-test('a column isNull through a masked has-many relation sees only the null-extended row', async () => {
+test('a column isNull through a masked has-many relation does not match', async () => {
 	await run(
 		GQL`query { listAuthor(filter: { posts: { title: { isNull: true } } }) { id } }`,
 		SQL`
 			select "root_"."id" as "root_id" from "public"."author" as "root_"
-			where case when coalesce("root_"."is_public" = ?, false)
-				then exists (select 1 from (select "root_"."id") as "root_posts$$_tmp_"
+			where coalesce("root_"."is_public" = ?, false)
+				and exists (select 1 from (select "root_"."id") as "root_posts$$_tmp_"
 					left join "public"."post" as "root_posts$$" on "root_posts$$_tmp_"."id" = "root_posts$$"."author_id"
 					where "root_posts$$"."title" is null)
-				else exists (select 1 from (select "root_"."id") as "root_posts$$_tmp_"
-					left join "public"."post" as "root_posts$$" on false
-					where "root_posts$$"."title" is null) end
 		`,
 		[true],
 	)

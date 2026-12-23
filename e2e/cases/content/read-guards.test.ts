@@ -45,6 +45,7 @@ namespace ReadGuardsModel {
 	export class Note {
 		article = def.manyHasOne(Article, 'notes')
 		text = def.stringColumn()
+		kind = def.stringColumn()
 		visible = def.stringColumn()
 	}
 
@@ -136,6 +137,63 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 				expect(await filterBySibling('m')).toEqual([{ articles: [{ slug: 's1' }, { slug: 's2' }] }])
 			})
 
+			test('a text condition through a relation leading back holds only on readable values', async () => {
+				const response = await tester(`mutation {
+			createSection(data: { name: "text", articles: [
+				{ create: { slug: "text", status: "open", secret: "readable", notes: [{ create: { text: "readable", visible: "yes" } }, { create: { text: "hidden" } }] } }
+				{ create: { slug: "text-hidden", secret: "hidden", detail: { create: { visible: "yes" } } } }
+				{ create: { slug: "text-open", status: "open", secret: "readable", detail: { create: { visible: "yes" } } } }
+			] }) { ok }
+		}`).expect(200)
+				expect(response.body.data.createSection).toEqual({ ok: true })
+				const queries = [
+					(condition: string) => `listNote(filter: { article: { slug: { eq: "text" }, notes: { text: { ${condition} } } } }) { id }`,
+					(condition: string) => `listArticle(filter: { slug: { eq: "text" }, section: { articles: { secret: { ${condition} } } } }) { id }`,
+					(condition: string) =>
+						`listArticle(filter: { slug: { in: ["text-hidden", "text-open"] }, detail: { article: { secret: { ${condition} } } } }) { id }`,
+				]
+				for (const query of queries) {
+					expect(await read(query('startsWith: "read"'))).toHaveLength(1)
+					for (const condition of ['startsWith: "hid"', 'contains: "idde"', 'endsWith: "den"', 'startsWithCI: "HID"', 'lt: "i"', 'isNull: true']) {
+						expect(await read(query(condition))).toEqual([])
+					}
+				}
+			})
+
+			test('conditions on readable rows of one relation match the same rows as without a permission', async () => {
+				// The section leads to two notes of its article and to two more articles of that article's author. `x` and the text are on one row or on two.
+				const create = (name: string, first: string, second: string) =>
+					`createAuthor(data: { articles: [
+				{ create: { slug: "${name}-x", title: "x", status: "open", secret: ${first} } }
+				{ create: { slug: "${name}-y", title: "y", status: "open", secret: ${second} } }
+				{ create: {
+					slug: "${name}", status: "open", section: { create: { name: "${name}" } }
+					notes: [{ create: { kind: "x", text: ${first}, visible: "yes" } }, { create: { kind: "y", text: ${second}, visible: "yes" } }]
+				} }
+			] }) { ok }`
+				const response = await tester(`mutation {
+			crossed: ${create('rows-crossed', 'null', '"t"')}
+			same: ${create('rows-same', '"t"', 'null')}
+		}`).expect(200)
+				expect(response.body.data).toEqual({ crossed: { ok: true }, same: { ok: true } })
+				for (const text of ['eq: "t"', 'isNull: false', 'isNull: true']) {
+					for (
+						const [first, second] of [
+							['notes: { kind: { eq: "x" } }', `notes: { text: { ${text} } }`],
+							['author: { articles: { title: { eq: "x" } } }', `author: { articles: { secret: { ${text} } } }`],
+						]
+					) {
+						const query = `query { listSection(
+					filter: { name: { startsWith: "rows-" }, articles: { and: [{ ${first} }, { ${second} }] } }
+					orderBy: [{ name: asc }]
+				) { name } }`
+						const all = (await tester(query).expect(200)).body.data
+						expect(all.listSection).toContainEqual({ name: text === 'isNull: true' ? 'rows-crossed' : 'rows-same' })
+						expect((await tester(query, { authorizationToken }).expect(200)).body.data).toEqual(all)
+					}
+				}
+			})
+
 			test('a negation over a nested relation does not reveal an unreadable sibling', async () => {
 				const createSection = (name: string, tags: string) =>
 					`createSection(data: { name: "${name}", articles: [{ create: { slug: "${name}", tags: [${tags}] } }] }) { ok }`
@@ -195,7 +253,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 	},
 )
 
-// An unreadable related row must read as a missing one, and must not change what the readable rows match.
+// No condition holds on an unreadable related row, also not `isNull`, and it must not change what the readable rows match.
 namespace MissingRowModel {
 	export const softDelete = acl.createRole('softDelete')
 	export const kind = acl.createRole('kind')
@@ -294,10 +352,10 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			['softDelete', '{ not: { author: { name: { eq: "q" } } } }', ['visible']],
 			['softDelete', '{ author: { not: { name: { eq: "q" } } } }', ['visible']],
 			['softDelete', '{ not: { author: { id: { isNull: true } } } }', ['visible']],
-			['softDelete', '{ author: { id: { isNull: true } } }', ['absent', 'hidden']],
+			['softDelete', '{ author: { id: { isNull: true } } }', ['absent']],
 			['softDelete', '{ notes: { } }', ['visible']],
 			['softDelete', '{ not: { notes: { } } }', ['absent', 'hidden']],
-			['softDelete', '{ notes: { text: { isNull: true } } }', ['absent', 'hidden']],
+			['softDelete', '{ notes: { text: { isNull: true } } }', ['absent']],
 			['kind', '{ not: { author: { name: { eq: "q" } } } }', ['visible']],
 			['kind', '{ not: { author: { id: { isNull: true } } } }', ['visible']],
 			['inherited', '{ notes: { } }', ['hidden', 'visible']],

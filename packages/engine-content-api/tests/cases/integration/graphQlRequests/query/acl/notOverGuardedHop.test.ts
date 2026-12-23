@@ -289,7 +289,7 @@ test('relation absence without a read predicate keeps the FK shortcut', async ()
 	})
 })
 
-test('relation absence with a read predicate is a null-extended row of the guarded join', async () => {
+test('relation absence is evaluated together with the read predicate of the target', async () => {
 	await execute({
 		schema,
 		permissions,
@@ -304,10 +304,107 @@ test('relation absence with a read predicate is a null-extended row of the guard
 			{
 				sql: SQL`
 					select "root_"."id" as "root_id"
-					from "public"."article" as "root_" ${guardedAuthorJoin}
-					where "root_author$"."id" is null
+					from "public"."article" as "root_"
+					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
+					where ("root_author$0"."id" is null and coalesce("root_author$0"."is_public" = ?, false))
 				`,
 				parameters: [true],
+				response: { rows: [{ root_id: testUuid(1) }] },
+			},
+		],
+		return: {
+			data: {
+				listArticle: [{ id: testUuid(1) }],
+			},
+		},
+	})
+})
+
+test('a negated isNull is evaluated under the read predicate of the target', async () => {
+	await execute({
+		schema,
+		permissions,
+		variables: {},
+		query: GQL`
+        query {
+          listArticle(filter: { not: { author: { or: [{ id: { isNull: true } }, { name: { eq: "x" } }] } } }) {
+            id
+          }
+        }`,
+		executes: [
+			{
+				sql: SQL`
+					select "root_"."id" as "root_id"
+					from "public"."article" as "root_"
+					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
+					where not(case when coalesce("root_author$0"."is_public" = ?, false) then ("root_author$0"."id" is null or "root_author$0"."name" = ?) end)
+				`,
+				parameters: [true, 'x'],
+				response: { rows: [{ root_id: testUuid(1) }] },
+			},
+		],
+		return: {
+			data: {
+				listArticle: [{ id: testUuid(1) }],
+			},
+		},
+	})
+})
+
+test('the deprecated null operator is evaluated together with the read predicate of the target', async () => {
+	await execute({
+		schema,
+		permissions,
+		variables: {},
+		query: GQL`
+        query {
+          listArticle(filter: { author: { and: [{ not: { name: { null: true } } }] } }) {
+            id
+          }
+        }`,
+		executes: [
+			{
+				sql: SQL`
+					select "root_"."id" as "root_id"
+					from "public"."article" as "root_"
+					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
+					where (not("root_author$0"."name" is null) and coalesce("root_author$0"."is_public" = ?, false))
+				`,
+				parameters: [true],
+				response: { rows: [{ root_id: testUuid(1) }] },
+			},
+		],
+		return: {
+			data: {
+				listArticle: [{ id: testUuid(1) }],
+			},
+		},
+	})
+})
+
+test('a read predicate without any condition does not restrict isNull', async () => {
+	await execute({
+		schema,
+		permissions: {
+			...permissions,
+			Author: { ...permissions.Author, predicates: { pub: { name: {} } } },
+		},
+		variables: {},
+		query: GQL`
+        query {
+          listArticle(filter: { author: { name: { isNull: true } } }) {
+            id
+          }
+        }`,
+		executes: [
+			{
+				sql: SQL`
+					select "root_"."id" as "root_id"
+					from "public"."article" as "root_"
+					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
+					where "root_author$0"."name" is null
+				`,
+				parameters: [],
 				response: { rows: [{ root_id: testUuid(1) }] },
 			},
 		],

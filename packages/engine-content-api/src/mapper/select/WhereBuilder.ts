@@ -1,7 +1,7 @@
 import { isIt } from '../../utils'
 import { acceptFieldVisitor, isColumn } from '@contember/schema-utils'
 import { Input, Model } from '@contember/schema'
-import { hopPathSegment, Path, PathFactory } from './Path'
+import { guardedConditionPathSegment, hopPathSegment, Path, PathFactory } from './Path'
 import { JoinBuilder } from './JoinBuilder'
 import { ConditionBuilder } from './ConditionBuilder'
 import {
@@ -18,8 +18,8 @@ import { MASKED_CELL_KEY, MaskedCell, parseMaskedCells, splitReadGuard } from '.
 
 /**
  * A user-authored relation hop: the remaining condition on the target rows and the target's row-level read
- * guard (see `READ_GUARD_KEY`). The guard is compiled into the hop's table source, never into its condition,
- * so an unreadable target row behaves exactly like an absent one under any boolean shape.
+ * guard (see `READ_GUARD_KEY`). The guard is compiled into the hop's table source, so an unreadable target row is
+ * absent. Where to-many relations are joined, and for a condition that decides on an absent row (`isNull`), both are evaluated together instead.
  */
 type RelationHop = { where: Input.OptionalWhere; guard: Input.OptionalWhere; fieldGuard: Input.OptionalWhere; path: Path }
 
@@ -255,7 +255,7 @@ export class WhereBuilder {
 				const guards = { row: Object.keys(guard).length > 0, field: Object.keys(fieldGuard).length > 0 }
 				return { guard, fieldGuard, where: relationWhere, path: guards.row || guards.field ? path.for(hopPathSegment(fieldName, guards)) : targetPath }
 			}
-			// A masked relation field reads empty: the hop sees no related row where its field guard does not hold.
+			// No related row is readable through a masked relation field: no condition on the hop holds where its field guard does not.
 			const fieldGuardCondition = (fieldGuard: Input.OptionalWhere): Literal | undefined => {
 				if (Object.keys(fieldGuard).length === 0) {
 					return undefined
@@ -288,6 +288,34 @@ export class WhereBuilder {
 							primaryCondition,
 						)
 					}
+				}
+
+				const isGuarded = Object.keys(guard).length > 0 || Object.keys(fieldGuard).length > 0
+				const joinsMany = allowManyJoin && !this.useExistsInHasManyFilter
+				if (isGuarded && (joinsMany || mayDecideOnNull(relationWhere))) {
+					// The guards decide next to the condition here, not in the join: a hidden row must not match as an absent one would.
+					// Where to-many relations are joined, all hops take this form, so hops of one relation share the join and test the same row.
+					const plainPath = path.for(guardedConditionPathSegment(fieldName))
+					joinList.push({ path: plainPath, entity, relationName: relation.name })
+					const compile = (where: Input.OptionalWhere, allowManyJoin: boolean) =>
+						SqlConditionBuilder.process(clause =>
+							this.buildRecursive({ conditionBuilder: clause, entity: targetEntity, path: plainPath, where, joinList, allowManyJoin, negated })
+						).getSql()
+					const condition = compile(relationWhere, allowManyJoin)
+					if (condition === null) {
+						return conditionBuilder
+					}
+					const guards = [compile(guard, false), fieldGuardCondition(fieldGuard) ?? null].filter(it => it !== null)
+					if (guards.length === 0) {
+						return conditionBuilder.with(condition)
+					}
+					const readable = `coalesce(${guards.map(it => it.sql).join(' and ')}, false)`
+					const guardParameters = guards.flatMap(it => it.parameters)
+					return conditionBuilder.with(
+						negated
+							? new Literal(`case when ${readable} then ${condition.sql} end`, [...guardParameters, ...condition.parameters])
+							: new Literal(`(${condition.sql} and ${readable})`, [...condition.parameters, ...guardParameters]),
+					)
 				}
 
 				joinList.push({
@@ -361,41 +389,25 @@ export class WhereBuilder {
 					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
 
 					if (this.hasRootIsNull(relationWhere, context.targetEntity)) {
-						// The null-extended row of the LEFT JOIN makes a parent without (readable) children match a
-						// column `isNull`; the guarded source keeps unreadable children out of the join.
-						const subquery = (joinsChildren: boolean) => {
-							const qb = SelectBuilder.create()
-								.select(it => it.raw('1'))
-								.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.for('tmp_').alias)
-								.leftJoin(
-									this.createGuardedSource(context.targetEntity, targetPath, guard) ?? context.targetEntity.tableName,
-									targetPath.alias,
-									it =>
-										joinsChildren
-											? it.columnsEq([targetPath.for('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName])
-											: it.raw('false'),
-								)
-							return this.buildInternal({
+						// The null-extended row of the LEFT JOIN makes a parent without children match a column `isNull`.
+						const qb = SelectBuilder.create()
+							.select(it => it.raw('1'))
+							.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.for('tmp_').alias)
+							.leftJoin(
+								context.targetEntity.tableName,
+								targetPath.alias,
+								it => it.columnsEq([targetPath.for('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName]),
+							)
+						return existsIfReadable(
+							fieldGuard,
+							this.buildInternal({
 								entity: context.targetEntity,
 								path: targetPath,
 								where: relationWhere,
+								guard,
 								callback: cb => qb.where(clause => cb(clause)),
 								allowManyJoin: true,
-							})
-						}
-						const readable = fieldGuardCondition(fieldGuard)
-						if (readable === undefined) {
-							return conditionBuilder.exists(subquery(true))
-						}
-						// A masked relation is evaluated on the null-extended row alone, like a parent without children.
-						const withChildren = subquery(true).createQuery(new Compiler.Context(Compiler.SCHEMA_PLACEHOLDER, new Set()))
-						const withoutChildren = subquery(false).createQuery(new Compiler.Context(Compiler.SCHEMA_PLACEHOLDER, new Set()))
-						return conditionBuilder.with(
-							new Literal(`case when ${readable.sql} then exists (${withChildren.sql}) else exists (${withoutChildren.sql}) end`, [
-								...readable.parameters,
-								...withChildren.parameters,
-								...withoutChildren.parameters,
-							]),
+							}),
 						)
 					}
 					const qb = SelectBuilder.create()
@@ -421,9 +433,8 @@ export class WhereBuilder {
 	}
 
 	/**
-	 * A condition over a cell-level column holds on a masked cell iff it holds on NULL. Outside a negation FALSE and
-	 * NULL drop the row alike, so only a condition that is TRUE on NULL needs more than `cond AND guard`; under a
-	 * negation the masked cell must also keep NULL as NULL.
+	 * On a masked cell neither a condition nor its negation holds, also not `isNull`. Outside a negation FALSE and NULL
+	 * drop the row alike, so `cond AND guard` is enough there.
 	 */
 	private buildMaskedCell(
 		conditionBuilder: SqlConditionBuilder,
@@ -445,69 +456,13 @@ export class WhereBuilder {
 		if (guardCondition === null) {
 			return conditionBuilder.with(condition)
 		}
-		const onNull = this.evaluateWhereOnNull(where, entity)
 		const crispGuard = `coalesce(${guardCondition.sql}, false)`
-		if (onNull === 'true') {
-			return conditionBuilder.with(new Literal(`(${condition.sql} or not ${crispGuard})`, [...condition.parameters, ...guardCondition.parameters]))
-		}
 		if (!negated) {
 			return conditionBuilder.with(condition).with(guardCondition)
-		}
-		if (onNull === 'false') {
-			return conditionBuilder.with(new Literal(`${condition.sql} and ${crispGuard}`, [...condition.parameters, ...guardCondition.parameters]))
 		}
 		return conditionBuilder.with(
 			new Literal(`case when ${crispGuard} then ${condition.sql} end`, [...guardCondition.parameters, ...condition.parameters]),
 		)
-	}
-
-	/** The three-valued result of a column where on a NULL cell, mirroring how `ConditionBuilder` compiles it. */
-	private evaluateWhereOnNull(where: Input.OptionalWhere, entity: Model.Entity): NullCellValue {
-		const operands: NullCellValue[] = []
-		for (const [key, value] of Object.entries(where)) {
-			if (value === null || value === undefined) {
-				continue
-			}
-			if (!isColumn(entity.fields[key]) || !this.isInputCondition(value)) {
-				throw new Error(`WhereBuilder: ${MASKED_CELL_KEY} expects a column condition, got ${entity.name}::${key}`)
-			}
-			operands.push(this.evaluateConditionOnNull(value))
-		}
-		return combineNullCellValues(operands, 'and')
-	}
-
-	private evaluateConditionOnNull(condition: Input.Condition): NullCellValue {
-		const isSet = <T>(value: T | null | undefined): value is T => value !== null && value !== undefined
-		if (!Object.values(condition).some(isSet)) {
-			return 'empty'
-		}
-		if (isSet(condition.and)) {
-			return combineNullCellValues(condition.and.map(it => this.evaluateConditionOnNull(it)), 'and')
-		}
-		if (isSet(condition.or)) {
-			return combineNullCellValues(condition.or.map(it => this.evaluateConditionOnNull(it)), 'or')
-		}
-		if (isSet(condition.not)) {
-			const operand = this.evaluateConditionOnNull(condition.not)
-			return operand === 'true' ? 'false' : operand === 'false' ? 'true' : operand
-		}
-		const isNull = condition.isNull ?? condition.null
-		if (isSet(isNull)) {
-			return isNull ? 'true' : 'false'
-		}
-		if (isSet(condition.always)) {
-			return 'true'
-		}
-		if (isSet(condition.never)) {
-			return 'false'
-		}
-		if (isSet(condition.in)) {
-			return condition.in.some(it => it !== undefined) ? 'unknown' : 'false'
-		}
-		if (isSet(condition.notIn)) {
-			return condition.notIn.some(it => it !== undefined) ? 'unknown' : 'true'
-		}
-		return 'unknown'
 	}
 
 	private createGuardedSource(entity: Model.Entity, path: Path, guard: Input.OptionalWhere): Literal | undefined {
@@ -638,19 +593,23 @@ export class WhereBuilder {
 	}
 }
 
-/** `empty` is a condition that compiles to nothing, so it neither holds nor fails. */
-type NullCellValue = 'true' | 'false' | 'unknown' | 'empty'
-
-const combineNullCellValues = (operands: readonly NullCellValue[], operator: 'and' | 'or'): NullCellValue => {
-	const present = operands.filter(it => it !== 'empty')
-	if (present.length === 0) {
-		return 'empty'
-	}
-	const dominant = operator === 'and' ? 'false' : 'true'
-	if (present.includes(dominant)) {
-		return dominant
-	}
-	return present.includes('unknown') ? 'unknown' : operator === 'and' ? 'true' : 'false'
-}
+/**
+ * Whether a column condition may be TRUE or FALSE, not just NULL, on the null-extended row of a LEFT JOIN. A to-many
+ * relation in it is not looked for: it has no rows there, for a hidden row as for an absent one. A field that shares its
+ * name with an operator only costs the other join shape.
+ */
+const mayDecideOnNull = (where: object): boolean =>
+	Object.entries(where).some(([key, value]) => {
+		if (value === null || value === undefined) {
+			return false
+		}
+		if (['isNull', 'null', 'always', 'never'].includes(key)) {
+			return true
+		}
+		if ((key === 'in' || key === 'notIn') && Array.isArray(value) && !value.some(it => it !== undefined)) {
+			return true
+		}
+		return typeof value === 'object' && mayDecideOnNull(value)
+	})
 
 export type WhereJoinDefinition = { path: Path; entity: Model.Entity; relationName: string; targetSource?: Literal; joinCondition?: Literal }

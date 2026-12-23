@@ -5,18 +5,17 @@ import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@co
 // Relation filters must operate on the role's READABLE view of the relation (rows it cannot read are
 // invisible, so they look absent). For each relation kind × predicate depth we create three parents whose
 // child is {absent, present-readable, present-unreadable} and assert that, for the role:
-//   • { rel: { id: { isNull: true } } }  matches exactly the parents whose relation reads empty,
+//   • { rel: { id: { isNull: true } } }  matches nobody: the read predicate of the child does not hold without a child,
 //   • { rel: { id: { isNull: false } } } and a positive filter match exactly the parents with a readable row,
-//   • not(isNull) == isNull:false (excluded middle holds — no row falls through both),
-// so a present-but-unreadable row never leaks its existence. Regression for the isNull-relation ACL fix.
+//   • not(isNull) == isNull:false through a to-one relation,
+// so a present-but-unreadable row is never told apart from an absent one.
 
 const names = (rows: any[]) => rows.map(r => r.name).sort()
 
-// A many-has-many `id: { isNull: true }` keeps its pre-existing meaning for every role: it tests the joined target
-// row, which never has a NULL id, so it never matches ('never'). Only the other relation kinds read absence.
-type RunArgs = { label: string; relField: string; schema: any; setup: (t: any) => Promise<{ company: string }>; absence?: 'readableView' | 'never' }
+// A to-many relation is tested by a subquery, so a negation around it holds on every parent without a matching row.
+type RunArgs = { label: string; relField: string; schema: any; setup: (t: any) => Promise<{ company: string }>; isToMany?: boolean }
 
-async function runMatrix({ label, relField, schema, setup, absence = 'readableView' }: RunArgs) {
+async function runMatrix({ label, relField, schema, setup, isToMany = false }: RunArgs) {
 	const tester = await createTester(schema)
 	const { company } = await setup(tester)
 	const email = `reader${label.replace(/[^a-z0-9]/gi, '')}${Date.now()}@doe.com`
@@ -27,10 +26,6 @@ async function runMatrix({ label, relField, schema, setup, absence = 'readableVi
 	const readRes =
 		(await tester(gql`query { listParent(orderBy: [{ name: asc }]) { name child { id } } }`, { authorizationToken: authKey }).expect(200)).body.data
 			.listParent
-	const readsEmpty = readRes.filter((p: any) => {
-		const v = p[relField]
-		return v == null || (Array.isArray(v) && v.length === 0)
-	}).map((p: any) => p.name).sort()
 	const hasReadable = readRes.filter((p: any) => {
 		const v = p[relField]
 		return v != null && !(Array.isArray(v) && v.length === 0)
@@ -50,7 +45,7 @@ async function runMatrix({ label, relField, schema, setup, absence = 'readableVi
 	const notAbsenceOrPositive = await match({ [relField]: { not: { or: [{ id: { isNull: true } }, { label: { eq: 'x' } }] } } })
 	const notAbsenceAndPositive = await match({ [relField]: { not: { and: [{ id: { isNull: true } }, { label: { eq: 'x' } }] } } })
 
-	console.log(`\n${label}: readsEmpty=[${readsEmpty}] hasReadable=[${hasReadable}]`)
+	console.log(`\n${label}: hasReadable=[${hasReadable}]`)
 	console.log(`  isNull:true=[${isNullTrue}]  isNull:false=[${isNullFalse}]  not(isNull)=[${notIsNull}]  label=x=[${positive}]`)
 
 	// Semantic 2: relation filters operate on the readable view of the relation.
@@ -58,19 +53,10 @@ async function runMatrix({ label, relField, schema, setup, absence = 'readableVi
 	expect(positive, `${label} label=x must equal hasReadable`).toEqual(hasReadable)
 	expect(notAbsenceAndPositive, `${label} NOT(absence AND positive) must equal hasReadable`).toEqual(hasReadable)
 	expect(notAbsenceOrPositive, `${label} NOT(absence OR positive) must be empty`).toEqual([])
-	if (absence === 'never') {
-		expect(isNullTrue, `${label} isNull:true never matches`).toEqual([])
-		expect(notIsNull, `${label} not(isNull) matches every parent`).toEqual(allParentNames)
-		expect(absenceOrPositive, `${label} absence OR positive must equal hasReadable`).toEqual(hasReadable)
-		expect(absenceOrNoMatch, `${label} absence OR no-match never matches`).toEqual([])
-		return
-	}
-	expect(isNullTrue, `${label} isNull:true must equal readsEmpty`).toEqual(readsEmpty)
-	expect(notIsNull, `${label} not(isNull) must equal hasReadable`).toEqual(hasReadable)
-	expect(absenceOrPositive, `${label} absence OR positive must cover the readable view`).toEqual(allParentNames)
-	expect(absenceOrNoMatch, `${label} absence OR no-match must equal readsEmpty`).toEqual(readsEmpty)
-	// excluded middle: isNull:true and isNull:false partition all parents
-	expect([...isNullTrue, ...isNullFalse].sort(), `${label} isNull true/false must partition`).toEqual(allParentNames)
+	expect(isNullTrue, `${label} isNull:true never matches`).toEqual([])
+	expect(notIsNull, `${label} not(isNull)`).toEqual(isToMany ? allParentNames : hasReadable)
+	expect(absenceOrPositive, `${label} absence OR positive must equal hasReadable`).toEqual(hasReadable)
+	expect(absenceOrNoMatch, `${label} absence OR no-match never matches`).toEqual([])
 }
 
 const mkCompany = async (t: any, name: string) =>
@@ -301,6 +287,7 @@ test('MATRIX: to-one multi-level', async () => {
 test('MATRIX: oneHasMany self-contained', async () => {
 	await runMatrix({
 		label: 'oneHasMany/self',
+		isToMany: true,
 		relField: 'child',
 		schema: createSchema(ManySelf),
 		setup: async t => {
@@ -323,6 +310,7 @@ test('MATRIX: oneHasMany self-contained', async () => {
 test('MATRIX: oneHasMany multi-level', async () => {
 	await runMatrix({
 		label: 'oneHasMany/deep',
+		isToMany: true,
 		relField: 'child',
 		schema: createSchema(ManyDeep),
 		setup: async t => {
@@ -348,7 +336,7 @@ test('MATRIX: manyHasMany self-contained', async () => {
 		label: 'm2m/self',
 		relField: 'child',
 		schema: createSchema(M2M),
-		absence: 'never',
+		isToMany: true,
 		setup: async t => {
 			const company = await mkCompany(t, 'Co')
 			await t(gql`mutation ($c: UUID!) { createParent(data: { name: "absent", company: { connect: { id: $c } } }) { ok } }`, {
@@ -393,10 +381,16 @@ test('MATRIX: oneHasOne inverse', async () => {
 	await runMatrix({ label: 'oneHasOne/inverse', relField: 'child', schema: createSchema(OneHasOneInverse), setup: stdVisibilitySetup })
 })
 test('MATRIX: manyHasMany inverse', async () => {
-	await runMatrix({ label: 'm2m/inverse', relField: 'child', schema: createSchema(ManyHasManyInverse), setup: stdVisibilitySetup, absence: 'never' })
+	await runMatrix({ label: 'm2m/inverse', relField: 'child', schema: createSchema(ManyHasManyInverse), setup: stdVisibilitySetup, isToMany: true })
 })
 test('MATRIX: oneHasMany self (useExistsInHasManyFilter=true)', async () => {
-	await runMatrix({ label: 'oneHasMany/self/exists', relField: 'child', schema: withExistsMode(createSchema(ManySelf)), setup: stdVisibilitySetup })
+	await runMatrix({
+		label: 'oneHasMany/self/exists',
+		relField: 'child',
+		schema: withExistsMode(createSchema(ManySelf)),
+		setup: stdVisibilitySetup,
+		isToMany: true,
+	})
 })
 test('MATRIX: manyHasMany self (useExistsInHasManyFilter=true)', async () => {
 	await runMatrix({
@@ -404,6 +398,6 @@ test('MATRIX: manyHasMany self (useExistsInHasManyFilter=true)', async () => {
 		relField: 'child',
 		schema: withExistsMode(createSchema(M2M)),
 		setup: stdVisibilitySetup,
-		absence: 'never',
+		isToMany: true,
 	})
 })

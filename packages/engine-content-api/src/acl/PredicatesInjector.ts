@@ -5,23 +5,21 @@ import { PredicateFactory } from './PredicateFactory'
 /**
  * Internal where key carrying the row-level read predicate of a relation target. The injector attaches it
  * to every user-authored relation hop; the WhereBuilder compiles it into the hop's table source (a guarded
- * join / subquery), so an unreadable related row null-extends exactly like an absent one under any boolean
- * shape. `$` cannot appear in a GraphQL name, so the key can never arrive from user input.
+ * join / subquery), so no condition holds on an unreadable related row, also not `isNull`. `$` cannot appear in a GraphQL name, so the key can never arrive from user input.
  */
 export const READ_GUARD_KEY = '$readGuard'
 
 /**
  * Internal where key on a relation hop carrying the read predicate of the relation FIELD when it is stricter than
- * the source row's (a cell-level relation). It is a where over the SOURCE entity. The WhereBuilder makes the hop
- * read empty where the predicate does not hold, so a masked relation behaves exactly like an empty one.
+ * the source row's (a cell-level relation). It is a where over the SOURCE entity. Where it does not hold, the
+ * WhereBuilder lets no related row match, and no column condition or its negation holds, also not `isNull`.
  */
 export const FIELD_GUARD_KEY = '$fieldGuard'
 
 /**
  * Internal where key carrying, for each cell-level column of a where level, its condition (`where`, a single-field
- * where) together with the column's read predicate (`guard`). The WhereBuilder compiles each so that a masked cell
- * behaves exactly like a NULL value: the condition holds on a masked cell iff it holds on NULL. The cells sit next
- * to the other keys of the level, so the level keeps the shape the user wrote.
+ * where) together with the column's read predicate (`guard`). The WhereBuilder compiles each so that neither the
+ * condition nor its negation holds on a masked cell, also not `isNull`. The cells sit next to the other keys of the level, so the level keeps the shape the user wrote.
  */
 export const MASKED_CELL_KEY = '$maskedCell'
 

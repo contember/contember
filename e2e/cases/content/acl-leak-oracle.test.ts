@@ -322,7 +322,7 @@ test('CLASS 3 — order-by on a many-has-many junction fetch: masked target colu
 })
 
 // =============================================================================================
-// CLASS 4: isNull-absence on a relation — a present-but-unreadable related row must look absent
+// CLASS 4: isNull-absence on a relation — a present-but-unreadable related row must not look different from no row
 // =============================================================================================
 namespace C4 {
 	export const reader = acl.createRole('reader')
@@ -344,12 +344,12 @@ namespace C4 {
 	}
 }
 
-test('CLASS 4 — isNull-absence on a relation: present-but-unreadable child looks absent', async () => {
+test('CLASS 4 — isNull-absence on a relation: present-but-unreadable child is not told apart from no child', async () => {
 	const { restrictedA, teethA, teethB } = await assertLeakOracle({
 		schema: createSchema(C4),
 		role: 'reader',
 		setupA: async t => {
-			const acme = await create(t, 'Company', { name: 'Acme' }) // no readable article → matches isNull:true
+			const acme = await create(t, 'Company', { name: 'Acme' }) // no readable article
 			const beta = await create(t, 'Company', { name: 'Beta' })
 			await create(t, 'Article', { title: 'pub', visible: 'yes', owner: connect(beta) }) // Beta has a readable article
 			return { variables: [{ name: 'company', values: [acme, beta] }], ctx: { acme } }
@@ -361,8 +361,8 @@ test('CLASS 4 — isNull-absence on a relation: present-but-unreadable child loo
 		restrictedQueries: [{ query: gql`query { listCompany(filter: { articles: { id: { isNull: true } } }, orderBy: [{ name: asc }]) { name } }` }],
 		teethQueries: [{ query: gql`query { listCompany(filter: { articles: { id: { isNull: true } } }, orderBy: [{ name: asc }]) { name } }` }],
 	})
-	// role: Acme always matches (no readable article); Beta never (has a readable one)
-	expect(restrictedA[0].listCompany).toStrictEqual([{ name: 'Acme' }])
+	// role: the read predicate cannot hold without an article, so `isNull: true` matches nobody
+	expect(restrictedA[0].listCompany).toStrictEqual([])
 	// teeth: root sees the hidden article appear on Acme → Acme drops out of isNull:true
 	expect(teethA[0].listCompany).toStrictEqual([{ name: 'Acme' }])
 	expect(teethB[0].listCompany).toStrictEqual([])
@@ -562,7 +562,7 @@ test('CLASS 7 — NOT over a to-one hop: present-but-unreadable author looks abs
 	expect(titles(3)).toStrictEqual(['a1'])
 	expect(titles(4)).toStrictEqual(['a1', 'a3'])
 	// an unreadable author is indistinguishable from no author
-	expect(titles(5)).toStrictEqual(['a2', 'a3'])
+	expect(titles(5)).toStrictEqual([])
 	expect(teethA[0].listArticle.map((a: any) => a.title)).toStrictEqual(['a2'])
 	expect(teethB[0].listArticle).toStrictEqual([])
 })

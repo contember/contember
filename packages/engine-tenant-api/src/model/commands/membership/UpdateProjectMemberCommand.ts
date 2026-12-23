@@ -33,10 +33,6 @@ export class UpdateProjectMemberCommand implements Command<UpdateProjectMemberRe
 					await this.removeMembership(bus, membershipUpdate, storedVariables)
 					continue
 				}
-				if (storedVariables.some(it => it.values.length === 0)) {
-					// Emptied by an older version and listed to nobody; appending to it would bring back its other values.
-					await bus.execute(new RemoveProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate.role))
-				}
 				await bus.execute(
 					new CreateOrUpdateProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate),
 				)

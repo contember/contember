@@ -1,9 +1,14 @@
 import { isDeepStrictEqual } from 'node:util'
 import { Acl, Input, Model } from '@contember/schema'
+import { getEntity, isRelation } from '@contember/schema-utils'
 import { VariableInjector } from './VariableInjector'
 import { EvaluatedPredicateReplacer } from './EvaluatedPredicateReplacer'
+import { hasEmptyPart } from '../mapper/select/optimizer/WhereReplacer'
+import { isWhere } from './PredicatesInjector'
 
 const getRowLevelPredicatePseudoField = (entity: Model.Entity) => entity.primary
+
+const isToMany = (relation: Model.AnyRelation) => relation.type === Model.RelationType.OneHasMany || relation.type === Model.RelationType.ManyHasMany
 
 export interface FieldRequiredPredicate {
 	predicate: Acl.Predicate
@@ -16,6 +21,7 @@ export class PredicateFactory {
 		private readonly model: Model.Schema,
 		private readonly variableInjector: VariableInjector,
 		private readonly allPermissions?: Acl.Permissions,
+		private readonly useExistsInHasManyFilter = false,
 	) {}
 
 	/**
@@ -176,11 +182,39 @@ export class PredicateFactory {
 			return where
 		}
 		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, [relationContext.relation.name], undefined, isRoot)
-		if (Object.keys(sourcePredicate).length === 0) {
+		// An empty part compiles to no SQL, so as an operand of an `or` it is left out, not true.
+		if (hasEmptyPart(sourcePredicate)) {
+			return where
+		}
+		// A joined to-many filter tests several nested to-many conditions, or a negated one, on one joined row, so it may
+		// reject what holds for the source row.
+		if (
+			!this.useExistsInHasManyFilter && isToMany(relationContext.targetRelation)
+			&& this.countToManyConditions(relationContext.entity, sourcePredicate) > 1
+		) {
 			return where
 		}
 
 		const replacer = new EvaluatedPredicateReplacer(sourcePredicate, relationContext.entity, relationContext.targetRelation)
 		return replacer.replace(where)
+	}
+
+	/** A negated condition counts twice. */
+	private countToManyConditions(entity: Model.Entity, where: Input.OptionalWhere): number {
+		return Object.entries(where).reduce((count, [key, value]) => {
+			if (Array.isArray(value)) {
+				return value.reduce((sum, it) => sum + this.countToManyConditions(entity, it), count)
+			}
+			if (!isWhere(value)) {
+				return count
+			}
+			if (key === 'not') {
+				return count + 2 * this.countToManyConditions(entity, value)
+			}
+			const field = entity.fields[key]
+			return isRelation(field)
+				? count + (isToMany(field) ? 1 : 0) + this.countToManyConditions(getEntity(this.model, field.target), value)
+				: count
+		}, 0)
 	}
 }

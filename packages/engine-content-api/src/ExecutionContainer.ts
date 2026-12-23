@@ -37,6 +37,9 @@ import {
 } from './input-validation'
 import { RefreshViewResolver } from './resolvers/RefreshViewResolver'
 
+const usesExistsInHasManyFilter = (schema: Schema): boolean =>
+	(schema.settings.content?.useExistsInHasManyFilter ?? schema.settings.useExistsInHasManyFilter) === true
+
 export interface TriggeredActionEvent {
 	id: string
 	trigger: string
@@ -136,7 +139,8 @@ export class ExecutionContainerFactory {
 			.addService('variableInjector', ({ schema }) => new VariableInjector(schema.model, identityVariables))
 			.addService(
 				'predicateFactory',
-				({ variableInjector, schema }) => new PredicateFactory(permissions, schema.model, variableInjector, allPermissions),
+				({ variableInjector, schema }) =>
+					new PredicateFactory(permissions, schema.model, variableInjector, allPermissions, usesExistsInHasManyFilter(schema)),
 			)
 			.addService('predicatesInjector', ({ predicateFactory, schema }) => new PredicatesInjector(schema.model, predicateFactory))
 			.addService('joinBuilder', ({ schema }) => new JoinBuilder(schema.model))
@@ -150,7 +154,7 @@ export class ExecutionContainerFactory {
 					conditionBuilder,
 					pathFactory,
 					whereOptimized,
-					(schema.settings.content?.useExistsInHasManyFilter ?? schema.settings.useExistsInHasManyFilter) === true,
+					usesExistsInHasManyFilter(schema),
 				))
 			.addService(
 				'orderByBuilder',

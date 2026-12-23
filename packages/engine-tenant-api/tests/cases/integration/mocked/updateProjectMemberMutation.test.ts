@@ -5,7 +5,6 @@ import { selectMembershipsSql } from './sql/selectMembershipsSql.js'
 import { patchVariablesSql } from './sql/patchVariablesSql.js'
 import { getProjectBySlugSql } from './sql/getProjectBySlugSql.js'
 import { sqlTransaction } from './sql/sqlTransaction.js'
-import { getProjectMembershipSql } from './sql/getProjectMembershipSql.js'
 import { createMembershipSql } from './sql/createMembershipSql.js'
 import { getPersonsByIdentitySql } from './sql/getPersonsByIdentitySql.js'
 import { updateProjectMemberMutation } from './gql/updateProjectMember.js'
@@ -45,7 +44,11 @@ test('update project member', async () => {
 				membershipsResponse: [{ role, variables: [{ name: variableName, values: [languageId2] }] }],
 			}),
 			...sqlTransaction(
-				getProjectMembershipSql({ projectId, identityId }, true),
+				selectMembershipsSql({
+					identityId: identityId,
+					projectId: projectId,
+					membershipsResponse: [{ role, variables: [{ name: variableName, values: [languageId2] }] }],
+				}),
 				createMembershipSql({ identityId, projectId, membershipId, role }),
 				patchVariablesSql({
 					membershipId,

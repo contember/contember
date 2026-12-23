@@ -18,7 +18,8 @@ export type MembershipInput = {
 
 export type MembershipUpdateInput = {
 	role: string
-	operation: 'update' | 'create' | 'remove'
+	/** `none` is checked by the ACL, but writes nothing. */
+	operation: 'update' | 'create' | 'remove' | 'none'
 	/** Never a `set`: the caller may not see every stored value, and a `set` would drop the hidden ones. */
 	variables: VariablePatchInput[]
 }

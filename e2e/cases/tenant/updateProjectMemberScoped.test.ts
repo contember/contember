@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { Acl } from '@contember/schema'
 import { c, createSchema } from '@contember/schema-definition'
-import { createTester, executeGraphql, rand } from '../../src/tester.js'
+import { consumeMails, createTester, executeGraphql, rand } from '../../src/tester.js'
 
 namespace Model {
 	export class Company {
@@ -89,7 +89,10 @@ const setup = async ({ adminRole = 'companyAdmin', adminCompanies, memberships }
 	}
 	const admin = await createMember([createMembership(adminRole)({ company: adminCompanies })])
 	const adminToken = await tester.tenant.signIn(admin.email)
-	const { identityId } = await createMember(memberships)
+	const { email, identityId } = await createMember(memberships)
+
+	const update = async (memberships: Membership[], authorizationToken?: string) =>
+		(await executeGraphql('/tenant', updateMember, { variables: { slug, identityId, memberships }, authorizationToken })).body
 
 	const fetchMemberships = async (authorizationToken?: string): Promise<Membership[]> => {
 		const response = await executeGraphql('/tenant', listMembers, { variables: { slug }, authorizationToken })
@@ -105,8 +108,12 @@ const setup = async ({ adminRole = 'companyAdmin', adminCompanies, memberships }
 	}
 
 	return {
-		updateAsAdmin: async (memberships: Membership[]) =>
-			(await executeGraphql('/tenant', updateMember, { variables: { slug, identityId, memberships }, authorizationToken: adminToken })).body,
+		updateAsAdmin: (memberships: Membership[]) => update(memberships, adminToken),
+		updateAsRoot: (memberships: Membership[]) => update(memberships),
+		inviteAsRoot: async (memberships: Membership[]) => {
+			await tester.tenant.invite({ email, projectSlug: slug, memberships })
+			await consumeMails()
+		},
 		fetchStored: () => fetchMemberships(),
 		fetchVisibleToAdmin: () => fetchMemberships(adminToken),
 	}
@@ -157,15 +164,57 @@ test('changing a visible role replaces the visible values and keeps the hidden o
 	expect(await fetchStored()).toEqual([editor({ company: [companyB, companyC] })])
 })
 
-test('leaving a variable out removes only its visible values', async () => {
-	const { updateAsAdmin, fetchStored } = await setup({
-		adminCompanies: [companyA],
-		memberships: [regionalEditor({ company: [companyA, companyB], region: [north] })],
+const seen = { company: [companyA], region: [north] }
+for (
+	const { name, input } of [
+		{ name: 'leaving out the variable with a hidden value', input: { region: [north] } },
+		{ name: 'leaving out a variable without a hidden value', input: { company: [companyA] } },
+		{ name: 'emptying a variable without a hidden value', input: { company: [companyA], region: [] } },
+	]
+) {
+	test(`${name} keeps the values hidden from the caller`, async () => {
+		const { updateAsAdmin, fetchStored, fetchVisibleToAdmin } = await setup({
+			adminCompanies: [companyA],
+			memberships: [regionalEditor({ company: [companyA, companyB], region: [north] })],
+		})
+		expect(await fetchVisibleToAdmin()).toEqual([regionalEditor(seen)])
+
+		expect(await updateAsAdmin([regionalEditor(input)])).toEqual(updated)
+
+		expect(await fetchStored()).toEqual([regionalEditor({ company: [companyB], region: [north] })])
 	})
 
-	expect(await updateAsAdmin([regionalEditor({ region: [north] })])).toEqual(updated)
+	test(`${name} deletes a role the caller sees whole`, async () => {
+		const { updateAsAdmin, fetchStored } = await setup({ adminCompanies: [companyA], memberships: [regionalEditor(seen)] })
 
-	expect(await fetchStored()).toEqual([regionalEditor({ company: [companyB], region: [north] })])
+		expect(await updateAsAdmin([regionalEditor(input)])).toEqual(updated)
+
+		expect(await fetchStored()).toEqual([])
+	})
+}
+
+test('emptying a variable a hidden role does not have leaves the role as it is', async () => {
+	const { updateAsAdmin, updateAsRoot, fetchStored } = await setup({
+		adminCompanies: [companyA],
+		memberships: [editor({ company: [companyB] })],
+	})
+	const hidden = [editor({ company: [companyB] }), regionalEditor({ company: [companyB] })]
+	expect(await updateAsRoot(hidden)).toEqual(updated)
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual(hidden)
+})
+
+test('adding a role does not bring back values of an emptied membership', async () => {
+	const { updateAsAdmin, inviteAsRoot, fetchStored } = await setup({ adminCompanies: [companyC], memberships: [editor({ company: [companyB] })] })
+	// An invite still stores an empty variable, like the updates of older versions did.
+	await inviteAsRoot([regionalEditor({ company: [companyA], region: [] })])
+	expect(await fetchStored()).toEqual([editor({ company: [companyB] })])
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyC], region: [north] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([editor({ company: [companyB] }), regionalEditor({ company: [companyC], region: [north] })])
 })
 
 test('removing a role keeps the values hidden from the caller', async () => {

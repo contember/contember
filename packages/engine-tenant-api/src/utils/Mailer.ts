@@ -85,7 +85,7 @@ export class WebhookMailer implements Mailer {
 			await response.text()
 			return {}
 		}
-		// A refusal resolves with `error`, as in NodeMailer: callers mail only existing accounts, so a rejection would reveal one.
+		// A failure resolves with `error`, as in NodeMailer.
 		try {
 			// The egress guard has no timeout of its own, and a tenant request (password reset, invite) waits for the mail.
 			const response = await this.guardedFetch(this.url, { ...init, signal: AbortSignal.timeout(this.guardedTimeoutMs) })

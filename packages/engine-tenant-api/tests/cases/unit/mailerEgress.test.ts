@@ -6,7 +6,7 @@ import { createMailer, Mailer, MailMessage, SentInfo, WebhookMailer } from '../.
 
 const message: MailMessage = { to: 'john@example.com', subject: 'Password reset', html: '<p>Reset</p>' }
 
-// A refusal resolves like any failed delivery, so a caller cannot tell it from a sent mail.
+// A refusal resolves with an error, like any failed delivery.
 const expectRefused = (result: SentInfo) => {
 	expect(result.error).toBeInstanceOf(EgressError)
 	expect(result.error.message).toContain('non-public address')

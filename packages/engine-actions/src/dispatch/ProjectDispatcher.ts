@@ -71,6 +71,7 @@ export class ProjectDispatcher implements Runnable {
 								db,
 								contentSchemaResolver: this.contentSchemaResolver,
 								logger,
+								project: { slug: this.projectSlug },
 							})
 							succeedTotal += succeed
 							failedTotal += failed

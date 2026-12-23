@@ -96,7 +96,8 @@ describe('webhook delivery and the egress guard', () => {
 		await dispatcher.processBatch({
 			db: new DatabaseContextFactory('system', { uuid: () => testUuid(1) }).create(connection),
 			contentSchemaResolver,
-			logger: createLogger(batchLog).child({ project: 'blog' }),
+			logger: createLogger(batchLog),
+			project: { slug: 'blog' },
 		})
 		const refusals = batchLog.messages.filter(it => it.message === 'Egress guard refused a request')
 		expect(guardLog.messages).toEqual([])

@@ -10,6 +10,7 @@ type ProcessBatchArgs = {
 	db: DatabaseContext
 	contentSchemaResolver: ContentSchemaResolver
 	logger: Logger
+	project: { slug: string }
 }
 
 type ProcessBatchResult = {
@@ -26,7 +27,7 @@ export class EventDispatcher {
 	) {
 	}
 
-	async processBatch({ db, contentSchemaResolver, logger }: ProcessBatchArgs): Promise<ProcessBatchResult> {
+	async processBatch({ db, contentSchemaResolver, logger, project }: ProcessBatchArgs): Promise<ProcessBatchResult> {
 		const schema = (await contentSchemaResolver.getSchema({ db, normalize: true })).schema
 		const batchId = Math.random().toString().substring(2)
 		const batchLogger = logger.child({ loc: 'Actions.EventDispatcher', batchId })
@@ -45,7 +46,8 @@ export class EventDispatcher {
 			})
 			const variables = await this.variablesManager.fetchVariables(db)
 			// Scoped, so whatever logs through the current logger (the egress guard) names the project and batch.
-			const handledEvents = await withLogger(batchLogger, () => handler.handle({ target, events, logger: batchLogger, variables }))
+			const scopedLogger = batchLogger.child({ project: project.slug })
+			const handledEvents = await withLogger(scopedLogger, () => handler.handle({ target, events, logger: batchLogger, variables }))
 			const [succeed, failed] = await this.eventsRepository.persistProcessed(db.client, handledEvents, batchLogger)
 			batchLogger.debug('Processing done', { succeed, failed })
 			return { succeed, failed, backoffMs: 0 }

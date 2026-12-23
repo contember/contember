@@ -21,12 +21,17 @@ export const createMembershipModification = (
 	const input: MembershipUpdateInput[] = []
 	for (const membership of newMemberships) {
 		const old = oldMemberships.find(it => it.role === membership.role)
+		// A membership with an emptied variable grants nothing, so it is the same as leaving the role out.
+		const isEmptied = membership.variables.some(it => it.values.length === 0)
+			|| old?.variables.some(({ name }) => !membership.variables.some(it => it.name === name))
 		if (!old) {
 			input.push({
 				role: membership.role,
-				operation: 'create',
+				operation: isEmptied ? 'none' : 'create',
 				variables: createMembershipVariablePatch([], membership.variables),
 			})
+		} else if (isEmptied) {
+			input.push(createMembershipRemoval(old))
 		} else {
 			input.push({
 				role: membership.role,
@@ -38,22 +43,25 @@ export const createMembershipModification = (
 	for (const old of oldMemberships) {
 		const newMembership = newMemberships.find(it => it.role === old.role)
 		if (!newMembership) {
-			input.push({
-				role: old.role,
-				operation: 'remove',
-				variables: createMembershipVariablePatch(old.variables, []), // what the caller sees, for the ACL check and the removal
-			})
+			input.push(createMembershipRemoval(old))
 		}
 	}
 
 	return input
 }
 
+/** Lists every value the caller sees: the ACL checks them, and the values it does not list are kept. */
+const createMembershipRemoval = ({ role, variables }: Acl.Membership): MembershipUpdateInput => ({
+	role,
+	operation: 'remove',
+	variables: variables.map(({ name, values }) => ({ name, append: [], remove: values })),
+})
+
 const createMembershipVariablePatch = (
 	oldVariables: readonly Acl.MembershipVariable[],
 	newVariables: readonly Acl.MembershipVariable[],
-): VariablePatchInput[] => {
-	const update = newVariables.map(({ name, values }): VariablePatchInput => {
+): VariablePatchInput[] =>
+	newVariables.map(({ name, values }) => {
 		const oldValues = oldVariables.find(it => it.name === name)?.values ?? []
 		return {
 			name,
@@ -61,9 +69,3 @@ const createMembershipVariablePatch = (
 			remove: oldValues.filter(it => !values.includes(it)),
 		}
 	})
-	const newNames = newVariables.map(it => it.name)
-	const omitted = oldVariables
-		.filter(it => !newNames.includes(it.name))
-		.map((it): VariablePatchInput => ({ name: it.name, append: [], remove: it.values }))
-	return [...update, ...omitted]
-}

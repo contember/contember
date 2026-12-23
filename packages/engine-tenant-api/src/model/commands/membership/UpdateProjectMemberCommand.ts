@@ -1,7 +1,8 @@
 import { Command } from '../Command.js'
+import { CommandBus } from '../CommandBus.js'
 import { UpdateProjectMemberErrorCode } from '../../../schema/index.js'
 import { CreateOrUpdateProjectMembershipCommand } from './CreateOrUpdateProjectMembershipCommand.js'
-import { SelectBuilder } from '@contember/database'
+import { Acl } from '@contember/schema'
 import { MembershipUpdateInput } from './types.js'
 import { RemoveProjectMembershipCommand } from './RemoveProjectMembershipCommand.js'
 import { ProjectMembershipByIdentityQuery } from '../../queries/membership/ProjectMembershipByIdentityQuery.js'
@@ -14,28 +15,31 @@ export class UpdateProjectMemberCommand implements Command<UpdateProjectMemberRe
 		private readonly memberships: readonly MembershipUpdateInput[],
 	) {}
 
-	async execute({ db, bus, providers }: Command.Args): Promise<UpdateProjectMemberResponse> {
-		const result = await SelectBuilder.create()
-			.select('id')
-			.from('project_membership')
-			.where({
-				project_id: this.projectId,
-				identity_id: this.identityId,
-			})
-			.getResult(db)
-		if (result.length === 0) {
+	async execute({ db, bus }: Command.Args): Promise<UpdateProjectMemberResponse> {
+		const stored = await db.createQueryHandler().fetch(
+			new ProjectMembershipByIdentityQuery({ id: this.projectId }, [this.identityId]),
+		)
+		if (stored.length === 0) {
 			return new ResponseError('NOT_MEMBER', 'Not a project member')
 		}
 
 		try {
 			for (const membershipUpdate of this.memberships) {
-				if (membershipUpdate.operation === 'remove') {
-					await this.removeMembership({ db, bus, providers }, membershipUpdate)
-				} else {
-					await bus.execute(
-						new CreateOrUpdateProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate),
-					)
+				if (membershipUpdate.operation === 'none') {
+					continue
 				}
+				const storedVariables = stored.find(it => it.role === membershipUpdate.role)?.variables ?? []
+				if (membershipUpdate.operation === 'remove') {
+					await this.removeMembership(bus, membershipUpdate, storedVariables)
+					continue
+				}
+				if (storedVariables.some(it => it.values.length === 0)) {
+					// Emptied by an older version and listed to nobody; appending to it would bring back its other values.
+					await bus.execute(new RemoveProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate.role))
+				}
+				await bus.execute(
+					new CreateOrUpdateProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate),
+				)
 			}
 
 			return new ResponseOk(null)
@@ -53,11 +57,11 @@ export class UpdateProjectMemberCommand implements Command<UpdateProjectMemberRe
 	}
 
 	/** Deletes the membership, unless it holds values the caller did not see: then only the seen values of those variables go. */
-	private async removeMembership({ db, bus }: Command.Args, { role, variables }: MembershipUpdateInput): Promise<void> {
-		const memberships = await db.createQueryHandler().fetch(
-			new ProjectMembershipByIdentityQuery({ id: this.projectId }, [this.identityId]),
-		)
-		const storedVariables = memberships.find(it => it.role === role)?.variables ?? []
+	private async removeMembership(
+		bus: CommandBus,
+		{ role, variables }: MembershipUpdateInput,
+		storedVariables: readonly Acl.MembershipVariable[],
+	): Promise<void> {
 		const partlyHidden = storedVariables.filter(({ name, values }) => {
 			const seen = variables.find(it => it.name === name)?.remove ?? []
 			return values.some(it => !seen.includes(it))

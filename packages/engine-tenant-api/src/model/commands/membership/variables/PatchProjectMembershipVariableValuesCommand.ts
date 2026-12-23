@@ -39,6 +39,6 @@ export class PatchProjectMembershipVariableValuesCommand implements Command<stri
 			})
 			.returning('value')
 			.execute(db)
-		return result.map(it => it.value) as string[]
+		return result.flatMap(it => it.value as string[])
 	}
 }

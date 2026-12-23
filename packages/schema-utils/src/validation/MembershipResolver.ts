@@ -99,7 +99,8 @@ export class MembershipResolver {
 					const conditions = inputVariable.values.map(it => conditionSchema()(JSON.parse(it)))
 					parsedVariables.push({
 						name,
-						condition: conditions.length === 1 ? conditions[0] : { or: conditions },
+						// an empty `or` matches every row
+						condition: conditions.length === 0 ? { never: true } : conditions.length === 1 ? conditions[0] : { or: conditions },
 					})
 				} catch {
 					errors.push(new MembershipValidationError(membership.role, MembershipValidationErrorType.VARIABLE_INVALID, name))

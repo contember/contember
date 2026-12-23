@@ -3,6 +3,7 @@ import * as SMTPTransport from 'nodemailer/lib/smtp-transport'
 import * as SMTPPool from 'nodemailer/lib/smtp-pool'
 import * as SendmailTransport from 'nodemailer/lib/sendmail-transport'
 import * as SESTransport from 'nodemailer/lib/ses-transport'
+import { EgressError, EgressFetch, EgressGuard } from '@contember/engine-common'
 import { logger } from '@contember/logger'
 import { MailTemplateIdentifier } from '../model'
 
@@ -58,21 +59,38 @@ export class NodeMailer implements Mailer {
 
 export class WebhookMailer implements Mailer {
 	constructor(
+		private readonly guardedFetch: EgressFetch | null,
 		private readonly from: string | undefined,
 		private readonly url: string,
 		private readonly headers: Record<string, string> = {},
+		private readonly guardedTimeoutMs: number = 30_000,
 	) {
 	}
 
 	public async send(message: MailMessage): Promise<SentInfo> {
-		const response = await fetch(this.url, {
+		const init = {
 			method: 'POST',
 			body: JSON.stringify({ ...message, from: message.from || this.from }),
 			headers: {
 				...this.headers,
 				'Content-Type': 'application/json',
 			},
-		})
+		}
+		if (this.guardedFetch === null) {
+			return await this.readResponse(message, await fetch(this.url, init))
+		}
+		// A refusal resolves with `error`, as in NodeMailer: callers mail only existing accounts, so a rejection would reveal one.
+		try {
+			// The egress guard has no timeout of its own, and a tenant request (password reset, invite) waits for the mail.
+			const response = await this.guardedFetch(this.url, { ...init, signal: AbortSignal.timeout(this.guardedTimeoutMs) })
+			return await this.readResponse(message, response)
+		} catch (e) {
+			logger.error('Mail sending failed', { webhookHost: this.getHost(), error: describeFetchError(e) })
+			return { error: e }
+		}
+	}
+
+	private async readResponse(message: MailMessage, response: Response): Promise<SentInfo> {
 		if (!response.ok) {
 			logger.error('Mail sending failed', { mail: message, response })
 			return { error: response.statusText }
@@ -80,13 +98,39 @@ export class WebhookMailer implements Mailer {
 		await response.text()
 		return {}
 	}
+
+	private getHost(): string | undefined {
+		try {
+			return new URL(this.url).host
+		} catch {
+			return undefined
+		}
+	}
 }
 
-export const createMailer = (options: MailerOptions): Mailer => {
+/**
+ * A fetch error as it may be logged. A runtime may put the request URL (credentials and query included) or a bad header value
+ * into the message or `path`; only an egress refusal keeps its message, which names a host, origin or address, never more.
+ */
+const describeFetchError = (e: unknown): Record<string, unknown> => {
+	if (e instanceof EgressError) {
+		return { name: e.name, message: e.message, reason: e.refusal.reason }
+	}
+	if (!(e instanceof Error)) {
+		return { type: typeof e }
+	}
+	return { name: e.name, code: readCode(e), causeCode: readCode(e.cause) }
+}
+
+const readCode = (value: unknown): string | undefined =>
+	typeof value === 'object' && value !== null && 'code' in value && typeof value.code === 'string' ? value.code : undefined
+
+/** A webhook mailer goes through the egress guard when the operator enabled it, otherwise through the global `fetch`. */
+export const createMailer = (options: MailerOptions, egressGuard: EgressGuard | null): Mailer => {
 	const { from, ...transportOptions } = options
 	if ('webhook' in transportOptions) {
 		const config = typeof transportOptions.webhook === 'string' ? { url: transportOptions.webhook } : transportOptions.webhook
-		return new WebhookMailer(from, config.url, config.headers)
+		return new WebhookMailer(egressGuard?.fetchFor('mailer') ?? null, from, config.url, config.headers)
 	}
 
 	return new NodeMailer(from, createTransport(transportOptions as any))

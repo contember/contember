@@ -1,7 +1,7 @@
 import { EventsRepository } from './EventsRepository'
 import { TargetHandlerResolver } from './TargetHandlerResolver'
 import { HandledEvent } from './types'
-import { Logger } from '@contember/logger'
+import { Logger, withLogger } from '@contember/logger'
 import { ContentSchemaResolver } from '@contember/engine-http'
 import { DatabaseContext } from '@contember/engine-system-api'
 import { VariablesManager } from '../model/VariablesManager'
@@ -46,7 +46,8 @@ export class EventDispatcher {
 				events: batch.events.map(it => it.id),
 			})
 			const variables = await this.variablesManager.fetchVariables(db)
-			const handledEvents = await handler.handle({ target, events, logger: batchLogger, variables })
+			// Scoped, so whatever logs through the current logger (the egress guard) names the project and batch.
+			const handledEvents = await withLogger(batchLogger, () => handler.handle({ target, events, logger: batchLogger, variables }))
 			const [succeed, failed] = await this.eventsRepository.persistProcessed(db.client, handledEvents)
 			batchLogger.debug('Processing done', { succeed, failed })
 			return { succeed, failed, backoffMs: 0 }

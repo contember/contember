@@ -76,11 +76,18 @@ namespace UndecidedConditionsModel {
 		terms = def.oneHasOne(Terms, 'contract')
 	}
 
-	@acl.allow(reader, { read: true, when: { not: { contract: { status: { eq: 'open' } }, kind: {} } } })
+	@acl.allow(reader, { read: true, when: { or: [{ not: { contract: { status: { eq: 'open' } } } }, { kind: {} }] } })
 	export class Terms {
 		kind = def.stringColumn()
 		secret = def.stringColumn()
 		contract = def.oneHasOneInverse(Contract, 'terms')
+	}
+
+	@acl.allow(reader, { read: true, when: { not: { score: { gte: 10, lte: 20 }, kind: statusVariable } } })
+	export class Test {
+		slug = def.stringColumn().notNull().unique()
+		score = def.intColumn()
+		kind = def.stringColumn()
 	}
 
 	@acl.allow(reader, { read: true, when: { detail: { status: { eq: 'open' } } } })
@@ -120,6 +127,8 @@ beforeAll(async () => {
 			draft: createReport(data: { slug: "draft", status: "draft", secret: "x" }) { ok }
 			letter: createLetter(data: { slug: "a", status: "open", kind: "k", secret: "x" }) { ok }
 			contract: createContract(data: { slug: "a", status: "open", terms: { create: { kind: "k", secret: "x" } } }) { ok }
+			low: createTest(data: { slug: "low", score: 1, kind: "k" }) { ok }
+			middle: createTest(data: { slug: "middle", score: 15, kind: "k" }) { ok }
 			parcel: createParcel(data: { slug: "a", detail: { create: { status: "open", kind: "k", secret: "x" } } }) { ok }
 			ok
 		}
@@ -175,4 +184,9 @@ test('a negated permission with an empty condition stays closed when its other p
 	expect(await read('listTerms { secret }')).toEqual([])
 	expect(await read('listContract { slug terms { secret } }')).toEqual([{ slug: 'a', terms: null }])
 	expect(await read('listContract(filter: { terms: { secret: { startsWith: "x" } } }) { slug }')).toEqual([])
+})
+
+test('a range next to an empty condition below a negation is evaluated', async () => {
+	expect(await read('listTest { slug }')).toEqual([{ slug: 'low' }])
+	expect(await read('listTest(filter: { not: { score: { gte: 0, lte: 5 }, kind: {} } }) { slug }')).toEqual([])
 })

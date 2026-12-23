@@ -377,8 +377,18 @@ describe('where optimized', () => {
 		it('is not all that is left of a NOT around a constant', () => {
 			for (const it of empty) {
 				const where = { not: { and: [{ isPublic: { always: true } }, it] } }
-				assert.deepStrictEqual(whereOptimizer.optimize(where, model.entities.Author), where)
+				assert.deepStrictEqual(
+					whereOptimizer.optimize(where, model.entities.Author),
+					{ not: { and: [{ id: { always: true } }, it] } },
+				)
 			}
+		})
+
+		it('does not keep the other parts of a NOT unoptimized', () => {
+			assert.deepStrictEqual(
+				whereOptimizer.optimize({ not: { name: { gte: 'A', lte: 'B' }, articles: {} } }, model.entities.Author),
+				{ not: { and: [{ name: { and: [{ gte: 'A' }, { lte: 'B' }] } }, { articles: {} }] } },
+			)
 		})
 
 		it('does not replace the disproved part of an OR', () => {

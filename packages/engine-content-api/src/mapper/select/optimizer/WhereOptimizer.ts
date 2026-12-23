@@ -304,10 +304,7 @@ export class WhereOptimizer {
 					operand = this.optimizeOr(innerOperands, entity, relationPath)
 				}
 			} else if (key === 'not') {
-				const negated = value as Input.OptionalWhere
-				const inner = this.optimizeWhere(negated, entity, relationPath)
-				// `TRUE and <empty>` is optimized to `<empty>`, which compiles to no SQL, so its negation would be lost.
-				operand = hasEmptyPart(inner) ? { not: negated } : optimizeNot(inner)
+				operand = optimizeNot(this.optimizeWhere(value as Input.OptionalWhere, entity, relationPath))
 			} else if (key === MASKED_CELL_KEY) {
 				operand = this.optimizeAnd(parseMaskedCells(value).map(cell => this.optimizeMaskedCell(cell, entity, relationPath)), entity, relationPath)
 			} else {
@@ -459,7 +456,7 @@ export class WhereOptimizer {
 		entity: Model.Entity,
 		relationPath: ExtendedRelationContext[],
 	): Input.OptionalWhere | boolean {
-		const optimized = optimizeAnd(operands)
+		const optimized = this.keepTrue(optimizeAnd(operands), operands, entity)
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.and)) {
 			return optimized
 		}
@@ -467,7 +464,20 @@ export class WhereOptimizer {
 		if (result === optimized.and) {
 			return optimized
 		}
-		return optimizeAnd(result)
+		return this.keepTrue(optimizeAnd(result), result, entity)
+	}
+
+	/** `TRUE and <empty>` is TRUE. With the TRUE left out, no SQL would be left, and a `not` around it would be lost. */
+	private keepTrue(
+		optimized: Input.OptionalWhere | boolean,
+		operands: readonly OptimizedOperand[],
+		entity: Model.Entity,
+	): Input.OptionalWhere | boolean {
+		if (typeof optimized === 'boolean' || !operands.includes(true) || !hasEmptyPart(optimized)) {
+			return optimized
+		}
+		const rest = Array.isArray(optimized.and) ? optimized.and : [optimized]
+		return { and: [{ [entity.primary]: { always: true } }, ...rest] }
 	}
 
 	private crossOptimize(

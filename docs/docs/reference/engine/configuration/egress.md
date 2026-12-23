@@ -8,9 +8,7 @@ The engine sends HTTP requests to URLs that are not part of its own configuratio
 - [Actions](../actions/definition.md) webhooks, whose URL comes from the project schema;
 - [OIDC identity providers](../tenant/idp.md): discovery, token, userinfo and JWKS requests to the configured `url` and the endpoints its discovery document names.
 
-On a shared deployment, whoever can deploy a schema or configure an identity provider chooses where these requests go, including addresses that are only reachable from inside the engine's network. The outgoing request guard limits them to public HTTPS endpoints.
-
-The guard is **off by default**: requests go wherever the URL points, as in earlier versions.
+The outgoing request guard limits these requests to public HTTPS endpoints. It is **off by default**: requests go wherever the URL points.
 
 ## Configuration
 
@@ -35,11 +33,11 @@ server:
 
 | Option | Env variable | Meaning |
 |---|---|---|
-| `guard` | `CONTEMBER_EGRESS_GUARD` | Enables the guard. Without it, the other options have no effect. |
+| `guard` | `CONTEMBER_EGRESS_GUARD` | Enables the guard. Without it, the other options restrict nothing. |
 | `allowHttp` | `CONTEMBER_EGRESS_ALLOW_HTTP` | Also allows `http://` URLs. Off by default: only `https://` is allowed. |
 | `allowlist` | `CONTEMBER_EGRESS_ALLOWLIST` | Host names, IP addresses and CIDR ranges (comma-separated in the env variable) that are exempt from the address check. A host name entry matches the URL host exactly. |
 
-An invalid allowlist entry stops the engine at startup.
+An invalid allowlist entry stops the engine at startup, even with the guard off.
 
 The guard needs Node.js, which the default images (`<version>`, `<version>-node-alpine`, `<version>-node-debian`) run, or Bun 1.4 and newer. The `-bun-alpine` and `-bun-debian` images of this release line run Bun 1.2, which cannot send the guarded requests: there the engine does not start with the guard on.
 

@@ -168,6 +168,17 @@ test('leaving a variable out removes only its visible values', async () => {
 	expect(await fetchStored()).toEqual([regionalEditor({ company: [companyB], region: [north] })])
 })
 
+test('removing a role keeps the values hidden from the caller', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({
+		adminCompanies: [companyA],
+		memberships: [regionalEditor({ company: [companyA, companyB], region: [north, south] })],
+	})
+
+	expect(await updateAsAdmin([])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([regionalEditor({ company: [companyB], region: [north, south] })])
+})
+
 test('removing a role the caller sees whole deletes it', async () => {
 	const { updateAsAdmin, fetchStored } = await setup({
 		adminCompanies: [companyA],

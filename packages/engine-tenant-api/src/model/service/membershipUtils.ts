@@ -21,7 +21,7 @@ export const createMembershipModification = (
 	const input: MembershipUpdateInput[] = []
 	for (const membership of newMemberships) {
 		const old = oldMemberships.find(it => it.role === membership.role)
-		// A membership with an emptied variable grants nothing, so it is the same as leaving the role out.
+		// An emptied variable means the caller takes the role away, the same as leaving the role out.
 		const isEmptied = membership.variables.some(it => it.values.length === 0)
 			|| old?.variables.some(({ name }) => !membership.variables.some(it => it.name === name))
 		if (!old) {

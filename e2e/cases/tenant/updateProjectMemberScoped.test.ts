@@ -206,15 +206,18 @@ test('emptying a variable a hidden role does not have leaves the role as it is',
 	expect(await fetchStored()).toEqual(hidden)
 })
 
-test('adding a role does not bring back values of an emptied membership', async () => {
-	const { updateAsAdmin, inviteAsRoot, fetchStored } = await setup({ adminCompanies: [companyC], memberships: [editor({ company: [companyB] })] })
-	// An invite still stores an empty variable, like the updates of older versions did.
-	await inviteAsRoot([regionalEditor({ company: [companyA], region: [] })])
+test('adding a role keeps the values of a membership stored with an empty variable', async () => {
+	const { updateAsAdmin, inviteAsRoot, fetchStored } = await setup({ adminCompanies: [companyA], memberships: [editor({ company: [companyB] })] })
+	// Listed to nobody, but the company still applies in rules that do not use the region.
+	await inviteAsRoot([regionalEditor({ company: [companyB], region: [] })])
 	expect(await fetchStored()).toEqual([editor({ company: [companyB] })])
 
-	expect(await updateAsAdmin([regionalEditor({ company: [companyC], region: [north] })])).toEqual(updated)
+	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [north] })])).toEqual(updated)
 
-	expect(await fetchStored()).toEqual([editor({ company: [companyB] }), regionalEditor({ company: [companyC], region: [north] })])
+	expect(await fetchStored()).toEqual([
+		editor({ company: [companyB] }),
+		regionalEditor({ company: [companyA, companyB], region: [north] }),
+	])
 })
 
 test('removing a role keeps the values hidden from the caller', async () => {

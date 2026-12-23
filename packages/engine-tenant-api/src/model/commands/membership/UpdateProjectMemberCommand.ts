@@ -4,6 +4,7 @@ import { CreateOrUpdateProjectMembershipCommand } from './CreateOrUpdateProjectM
 import { SelectBuilder } from '@contember/database'
 import { MembershipUpdateInput } from './types.js'
 import { RemoveProjectMembershipCommand } from './RemoveProjectMembershipCommand.js'
+import { ProjectMembershipByIdentityQuery } from '../../queries/membership/ProjectMembershipByIdentityQuery.js'
 import { Response, ResponseError, ResponseOk } from '../../utils/Response.js'
 
 export class UpdateProjectMemberCommand implements Command<UpdateProjectMemberResponse> {
@@ -29,7 +30,7 @@ export class UpdateProjectMemberCommand implements Command<UpdateProjectMemberRe
 		try {
 			for (const membershipUpdate of this.memberships) {
 				if (membershipUpdate.operation === 'remove') {
-					await bus.execute(new RemoveProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate.role))
+					await this.removeMembership({ db, bus, providers }, membershipUpdate)
 				} else {
 					await bus.execute(
 						new CreateOrUpdateProjectMembershipCommand(this.projectId, this.identityId, membershipUpdate),
@@ -49,6 +50,28 @@ export class UpdateProjectMemberCommand implements Command<UpdateProjectMemberRe
 					throw e
 			}
 		}
+	}
+
+	/** Deletes the membership, unless it holds values the caller did not see: then only the seen values of those variables go. */
+	private async removeMembership({ db, bus }: Command.Args, { role, variables }: MembershipUpdateInput): Promise<void> {
+		const memberships = await db.createQueryHandler().fetch(
+			new ProjectMembershipByIdentityQuery({ id: this.projectId }, [this.identityId]),
+		)
+		const storedVariables = memberships.find(it => it.role === role)?.variables ?? []
+		const partlyHidden = storedVariables.filter(({ name, values }) => {
+			const seen = variables.find(it => it.name === name)?.remove ?? []
+			return values.some(it => !seen.includes(it))
+		})
+		if (partlyHidden.length === 0) {
+			await bus.execute(new RemoveProjectMembershipCommand(this.projectId, this.identityId, role))
+			return
+		}
+		await bus.execute(
+			new CreateOrUpdateProjectMembershipCommand(this.projectId, this.identityId, {
+				role,
+				variables: variables.filter(({ name }) => partlyHidden.some(it => it.name === name)),
+			}),
+		)
 	}
 }
 export type UpdateProjectMemberResponse = Response<null, UpdateProjectMemberErrorCode>

@@ -41,7 +41,7 @@ export const createMembershipModification = (
 			input.push({
 				role: old.role,
 				operation: 'remove',
-				variables: createMembershipVariablePatch(old.variables, []), // for acl check
+				variables: createMembershipVariablePatch(old.variables, []), // what the caller sees, for the ACL check and the removal
 			})
 		}
 	}

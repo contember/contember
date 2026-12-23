@@ -77,26 +77,29 @@ export class WebhookMailer implements Mailer {
 			},
 		}
 		if (this.guardedFetch === null) {
-			return await this.readResponse(message, await fetch(this.url, init))
+			const response = await fetch(this.url, init)
+			if (!response.ok) {
+				logger.error('Mail sending failed', { mail: message, response })
+				return { error: response.statusText }
+			}
+			await response.text()
+			return {}
 		}
 		// A refusal resolves with `error`, as in NodeMailer: callers mail only existing accounts, so a rejection would reveal one.
 		try {
 			// The egress guard has no timeout of its own, and a tenant request (password reset, invite) waits for the mail.
 			const response = await this.guardedFetch(this.url, { ...init, signal: AbortSignal.timeout(this.guardedTimeoutMs) })
-			return await this.readResponse(message, response)
+			if (!response.ok) {
+				logger.error('Mail sending failed', { webhookHost: this.getHost(), status: response.status })
+				await response.body?.cancel().catch(() => undefined)
+				return { error: response.statusText }
+			}
+			await response.text()
+			return {}
 		} catch (e) {
 			logger.error('Mail sending failed', { webhookHost: this.getHost(), error: describeFetchError(e) })
 			return { error: e }
 		}
-	}
-
-	private async readResponse(message: MailMessage, response: Response): Promise<SentInfo> {
-		if (!response.ok) {
-			logger.error('Mail sending failed', { mail: message, response })
-			return { error: response.statusText }
-		}
-		await response.text()
-		return {}
 	}
 
 	private getHost(): string | undefined {

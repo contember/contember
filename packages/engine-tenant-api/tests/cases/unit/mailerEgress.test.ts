@@ -89,6 +89,15 @@ describe('webhook mailer and the egress guard', () => {
 		expect(loggedText(handler)).not.toMatch(/webhook-secret|\/send/)
 	})
 
+	test('with the guard, an error response is logged with its status and without the mail', async () => {
+		const handler = new TestLoggerHandler()
+		const response = new Response('denied', { status: 503, statusText: 'Service Unavailable' })
+		const mailer = new WebhookMailer(() => Promise.resolve(response), 'engine@example.com', 'https://mail.example.com/send?key=webhook-secret')
+		expect(await send(createLogger(handler), mailer)).toEqual({ error: 'Service Unavailable' })
+		expect(handler.messages.map(it => it.ownAttributes)).toEqual([{ webhookHost: 'mail.example.com', status: 503 }])
+		expect(loggedText(handler)).not.toMatch(/webhook-secret|<p>Reset|john@example.com/)
+	})
+
 	test('with the guard, a webhook mailer at a non-public address is refused before connecting', async () => {
 		const before = target.received.length
 		const logged = new TestLoggerHandler()

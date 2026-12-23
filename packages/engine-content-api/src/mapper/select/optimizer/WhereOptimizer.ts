@@ -3,7 +3,7 @@ import { ConditionOptimizer } from './ConditionOptimizer'
 import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import deepEqual from 'fast-deep-equal'
 import { optimizeAnd, optimizeNot, optimizeOr } from './helpers'
-import { replaceWhere } from './WhereReplacer'
+import { hasEmptyPart, isReplaceable, replaceSibling, replaceWhere } from './WhereReplacer'
 import {
 	FIELD_GUARD_KEY,
 	isWhere,
@@ -225,6 +225,9 @@ export class WhereOptimizer {
 		}
 		for (const key in where) {
 			const value = where[key]
+			if (!isReplaceable(key, value)) {
+				continue
+			}
 			if ((key === 'and' || key === 'or') && Array.isArray(value)) {
 				const operands: readonly Input.OptionalWhere[] = value
 				const replaced = operands.map(it => this.replaceFacts(it, facts, entity))
@@ -301,7 +304,10 @@ export class WhereOptimizer {
 					operand = this.optimizeOr(innerOperands, entity, relationPath)
 				}
 			} else if (key === 'not') {
-				operand = optimizeNot(this.optimizeWhere(value as Input.OptionalWhere, entity, relationPath))
+				const negated = value as Input.OptionalWhere
+				const inner = this.optimizeWhere(negated, entity, relationPath)
+				// `TRUE and <empty>` is optimized to `<empty>`, which compiles to no SQL, so its negation would be lost.
+				operand = hasEmptyPart(inner) ? { not: negated } : optimizeNot(inner)
 			} else if (key === MASKED_CELL_KEY) {
 				operand = this.optimizeAnd(parseMaskedCells(value).map(cell => this.optimizeMaskedCell(cell, entity, relationPath)), entity, relationPath)
 			} else {
@@ -441,7 +447,7 @@ export class WhereOptimizer {
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.or)) {
 			return optimized
 		}
-		const result = this.crossOptimize(optimized.or, entity, { never: true }, relationPath)
+		const result = this.crossOptimize(optimized.or, entity, 'or', relationPath)
 		if (result === optimized.or) {
 			return optimized
 		}
@@ -457,7 +463,7 @@ export class WhereOptimizer {
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.and)) {
 			return optimized
 		}
-		const result = this.crossOptimize(optimized.and, entity, { always: true }, relationPath)
+		const result = this.crossOptimize(optimized.and, entity, 'and', relationPath)
 		if (result === optimized.and) {
 			return optimized
 		}
@@ -467,20 +473,19 @@ export class WhereOptimizer {
 	private crossOptimize(
 		operands: Input.OptionalWhere[],
 		entity: Model.Entity,
-		replacement: Input.Condition,
+		parent: 'and' | 'or',
 		relationPath: ExtendedRelationContext[],
 	): (Input.OptionalWhere | boolean)[] {
 		let result: (Input.OptionalWhere | boolean)[] = operands
 		let copied = false
+		const replacement: Input.OptionalWhere = { [entity.primary]: parent === 'and' ? { always: true } : { never: true } }
 		const count = Math.min(result.length, this.options?.maxCrossOptimizationInput ?? 50)
 		for (let i = 0; i < count; i++) {
 			for (let j = 0; j < count; j++) {
 				const a = result[j]
 				const b = result[i]
 				if (i !== j && typeof a !== 'boolean' && typeof b !== 'boolean') {
-					const elResult = replaceWhere(a, b, { [entity.primary]: replacement }, {
-						replaceSubOperands: true,
-					})
+					const elResult = replaceSibling(a, b, replacement, parent)
 					if (elResult !== a) {
 						if (!copied) {
 							result = [...result]
@@ -557,17 +562,6 @@ const hasGuards = (value: unknown): boolean => {
  * empty condition, e.g. `{ status: {} }`, compiles to no SQL, so nothing enforces it.
  */
 const isUsableFact = (fact: Input.OptionalWhere): boolean => !hasEmptyPart(fact) && !hasGuards(fact)
-
-const hasEmptyPart = (value: unknown): boolean => {
-	if (value === null || value === undefined) {
-		return true
-	}
-	if (typeof value !== 'object') {
-		return false
-	}
-	const parts = Object.values(value)
-	return parts.length === 0 || parts.some(hasEmptyPart)
-}
 
 /** The values an `eq` / `in` column condition admits; undefined for any other condition, which may hold on NULL. */
 const admittedValues = (condition: object): readonly unknown[] | undefined => {

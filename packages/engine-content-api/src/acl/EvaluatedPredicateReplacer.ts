@@ -1,5 +1,5 @@
 import { Input, Model, Writable } from '@contember/schema'
-import { replaceWhere } from '../mapper/select/optimizer/WhereReplacer'
+import { isReplaceable, replaceWhere } from '../mapper/select/optimizer/WhereReplacer'
 
 export class EvaluatedPredicateReplacer {
 	constructor(
@@ -12,7 +12,9 @@ export class EvaluatedPredicateReplacer {
 	public replace(where: Input.OptionalWhere): Input.OptionalWhere {
 		const result: Writable<Input.OptionalWhere> = {}
 		for (const [key, value] of Object.entries(where)) {
-			if (key === 'not') {
+			if (!isReplaceable(key, value)) {
+				result[key] = value
+			} else if (key === 'not') {
 				result['not'] = this.replace(value as Input.OptionalWhere)
 			} else if (key === 'and' || key === 'or') {
 				result[key] = (value as Input.Where[]).map(it => this.replace(it))

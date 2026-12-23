@@ -126,21 +126,25 @@ test('isNull on a guarded cell does not match a masked cell', async () => {
 })
 
 test('a guarded cell condition keeps the optimization of its sibling conditions', async () => {
-	// `{ and: [], not: { or: [] } }` optimizes to FALSE on its own; the masked atom must not change that.
+	// `visibleB` makes the first `or` operand superfluous on its own; the masked atom must not change that.
 	await execute({
 		schema,
 		permissions,
 		variables: {},
 		query: GQL`
         query {
-          listAuthor(filter: { and: [], secretA: { eq: "X" }, not: { or: [] } }) {
+          listAuthor(filter: { visibleB: { eq: true }, secretA: { eq: "X" }, or: [{ visibleB: { eq: true } }, { id: { isNull: true } }] }) {
             id
           }
         }`,
 		executes: [
 			{
-				sql: SQL`select "root_"."id" as "root_id" from "public"."author" as "root_" where false`,
-				parameters: [],
+				sql: SQL`
+					select "root_"."id" as "root_id"
+					from "public"."author" as "root_"
+					where "root_"."visible_b" = ? and "root_"."secret_a" = ? and "root_"."visible_a" = ?
+				`,
+				parameters: [true, 'X', true],
 				response: { rows: [] },
 			},
 		],

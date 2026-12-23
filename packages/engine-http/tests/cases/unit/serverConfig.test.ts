@@ -36,6 +36,8 @@ test('egress: read from CONTEMBER_EGRESS_GUARD, _ALLOW_HTTP and _ALLOWLIST', asy
 	}
 })
 
-test('egress: an invalid allowlist entry is refused at startup', () => {
-	expect(() => serverConfigSchema({ egress: { guard: true, allowlist: '10.0.0.0/40' } })).toThrow('Invalid egress allowlist entry')
+test('egress: an invalid allowlist entry is refused at startup, with the guard on or off', () => {
+	for (const guard of [true, false, undefined]) {
+		expect(() => serverConfigSchema({ egress: { guard, allowlist: '10.0.0.0/40' } })).toThrow('Invalid egress allowlist entry')
+	}
 })

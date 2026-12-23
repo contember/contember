@@ -546,8 +546,22 @@ const hasGuards = (value: unknown): boolean => {
 	return Object.entries(value).some(([key, item]) => guardKeys.has(key) || hasGuards(item))
 }
 
-/** A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there). */
-const isUsableFact = (fact: Input.OptionalWhere): boolean => Object.keys(fact).length > 0 && !hasGuards(fact)
+/**
+ * A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there), and an
+ * empty condition, e.g. `{ status: {} }`, compiles to no SQL, so nothing enforces it.
+ */
+const isUsableFact = (fact: Input.OptionalWhere): boolean => !hasEmptyPart(fact) && !hasGuards(fact)
+
+const hasEmptyPart = (value: unknown): boolean => {
+	if (value === null || value === undefined) {
+		return true
+	}
+	if (typeof value !== 'object') {
+		return false
+	}
+	const parts = Object.values(value)
+	return parts.length === 0 || parts.some(hasEmptyPart)
+}
 
 /** The values an `eq` / `in` column condition admits; undefined for any other condition, which may hold on NULL. */
 const admittedValues = (condition: object): readonly unknown[] | undefined => {

@@ -140,3 +140,37 @@ test('a read guard the row predicate does not imply keeps the guarded source', a
 		},
 	})
 })
+
+// `{ isActive: {} }` compiles to no SQL, so nothing enforces it and it implies no part of the author read guard.
+const emptyCondition: Acl.Permissions = {
+	...permissions,
+	Post: {
+		predicates: { empty: { author: { isActive: {} } } },
+		operations: { read: { id: 'empty', title: 'empty', author: 'empty' } },
+	},
+	Author: {
+		predicates: { visible: { or: [{ isActive: {} }, { name: { eq: 'John' } }] } },
+		operations: { read: { id: 'visible', name: 'visible' } },
+	},
+}
+
+test('an empty condition of the row predicate does not imply a read guard', async () => {
+	const plain = 'left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"'
+	const guarded = 'left join (select "root_author$".* from "public"."author" as "root_author$" where ("root_author$"."name" = ?)) as "root_author$"'
+		+ ' on "root_"."author_id" = "root_author$"."id"'
+	const expectSql = (args: string, sql: string, parameters: unknown[]) =>
+		execute({
+			schema,
+			permissions: emptyCondition,
+			variables: {},
+			query: GQL`query { listPost(${args}) { id } }`,
+			executes: [{
+				sql: SQL`select "root_"."id" as "root_id" from "public"."post" as "root_" ${sql}`,
+				parameters,
+				response: { rows: [{ root_id: testUuid(1) }] },
+			}],
+			return: { data: { listPost: [{ id: testUuid(1) }] } },
+		})
+	await expectSql('orderBy: [{author: {name: asc}}]', `${plain} ${guarded} order by "root_author$"."name" asc, "root_"."id" asc`, ['John'])
+	await expectSql('filter: {author: {name: {eq: "a"}}}', `${guarded} ${plain} where "root_author$"."name" = ?`, ['John', 'a'])
+})

@@ -1,0 +1,206 @@
+import { expect, test } from 'bun:test'
+import { Acl } from '@contember/schema'
+import { c, createSchema } from '@contember/schema-definition'
+import { createTester, executeGraphql, rand } from '../../src/tester.js'
+
+namespace Model {
+	export class Company {
+		name = c.stringColumn()
+	}
+}
+
+const company: Acl.Variable = { type: Acl.VariableType.entity, entityName: 'Company' }
+const region: Acl.Variable = { type: Acl.VariableType.entity, entityName: 'Company' }
+
+const schema = createSchema(Model, schema => ({
+	...schema,
+	acl: {
+		roles: {
+			companyAdmin: {
+				stages: '*',
+				entities: {},
+				tenant: {
+					manage: {
+						editor: { variables: { company: 'company' } },
+						regionalEditor: { variables: { company: 'company', region: true } },
+					},
+				},
+				variables: { company },
+			},
+			companyAdminSeeingAll: {
+				stages: '*',
+				entities: {},
+				tenant: {
+					view: { editor: true },
+					manage: { editor: { variables: { company: 'company' } } },
+				},
+				variables: { company },
+			},
+			editor: { stages: '*', entities: {}, variables: { company } },
+			regionalEditor: { stages: '*', entities: {}, variables: { company, region } },
+		},
+	},
+}))
+
+const companyA = '0c4c9a5e-6f0f-4f0b-8a51-6d1b5a3f0a01'
+const companyB = '0c4c9a5e-6f0f-4f0b-8a51-6d1b5a3f0a02'
+const companyC = '0c4c9a5e-6f0f-4f0b-8a51-6d1b5a3f0a03'
+const north = '0c4c9a5e-6f0f-4f0b-8a51-6d1b5a3f0b01'
+const south = '0c4c9a5e-6f0f-4f0b-8a51-6d1b5a3f0b02'
+
+type Membership = { role: string; variables: { name: string; values: string[] }[] }
+
+const createMembership = (role: string) => (values: Record<string, string[]>): Membership => ({
+	role,
+	variables: Object.entries(values).map(([name, values]) => ({ name, values })),
+})
+const editor = createMembership('editor')
+const regionalEditor = createMembership('regionalEditor')
+
+const addMember = `mutation($slug: String!, $identityId: String!, $memberships: [MembershipInput!]!) {
+	addProjectMember(projectSlug: $slug, identityId: $identityId, memberships: $memberships) { ok }
+}`
+
+const updateMember = `mutation($slug: String!, $identityId: String!, $memberships: [MembershipInput!]!) {
+	updateProjectMember(projectSlug: $slug, identityId: $identityId, memberships: $memberships) { ok errors { code } }
+}`
+
+const listMembers = `query($slug: String!) {
+	projectBySlug(slug: $slug) {
+		members { identity { id } memberships { role variables { name values } } }
+	}
+}`
+
+/** An admin limited to the given companies and a person with the given memberships, in one project. */
+const setup = async ({ adminRole = 'companyAdmin', adminCompanies, memberships }: {
+	adminRole?: 'companyAdmin' | 'companyAdminSeeingAll'
+	adminCompanies: string[]
+	memberships: Membership[]
+}) => {
+	const tester = await createTester(schema)
+	const slug = tester.projectSlug
+
+	const createMember = async (memberships: Membership[]) => {
+		const email = `john-${rand()}@doe.com`
+		const identityId = await tester.tenant.signUp(email)
+		const response = await executeGraphql('/tenant', addMember, { variables: { slug, identityId, memberships } })
+		expect(response.body.data).toEqual({ addProjectMember: { ok: true } })
+		return { email, identityId }
+	}
+	const admin = await createMember([createMembership(adminRole)({ company: adminCompanies })])
+	const adminToken = await tester.tenant.signIn(admin.email)
+	const { identityId } = await createMember(memberships)
+
+	const fetchMemberships = async (authorizationToken?: string): Promise<Membership[]> => {
+		const response = await executeGraphql('/tenant', listMembers, { variables: { slug }, authorizationToken })
+		const members: { identity: { id: string }; memberships: Membership[] }[] = response.body.data.projectBySlug.members
+		return (members.find(it => it.identity.id === identityId)?.memberships ?? [])
+			.map(({ role, variables }) => ({
+				role,
+				variables: variables
+					.map(({ name, values }) => ({ name, values: [...values].sort() }))
+					.sort((a, b) => a.name.localeCompare(b.name)),
+			}))
+			.sort((a, b) => a.role.localeCompare(b.role))
+	}
+
+	return {
+		updateAsAdmin: async (memberships: Membership[]) =>
+			(await executeGraphql('/tenant', updateMember, { variables: { slug, identityId, memberships }, authorizationToken: adminToken })).body,
+		fetchStored: () => fetchMemberships(),
+		fetchVisibleToAdmin: () => fetchMemberships(adminToken),
+	}
+}
+
+const updated = { data: { updateProjectMember: { ok: true, errors: [] } } }
+
+test('adding a role the person already holds in a scope hidden from the caller keeps that scope', async () => {
+	const { updateAsAdmin, fetchStored, fetchVisibleToAdmin } = await setup({
+		adminCompanies: [companyA],
+		memberships: [editor({ company: [companyB] })],
+	})
+	expect(await fetchVisibleToAdmin()).toEqual([])
+
+	expect(await updateAsAdmin([editor({ company: [companyA] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([editor({ company: [companyA, companyB] })])
+	expect(await fetchVisibleToAdmin()).toEqual([editor({ company: [companyA] })])
+})
+
+test('adding a hidden role without any value leaves it as it is', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({ adminCompanies: [companyA], memberships: [editor({ company: [companyB] })] })
+
+	expect(await updateAsAdmin([editor({ company: [] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([editor({ company: [companyB] })])
+})
+
+test('a value outside the scope of the caller is refused, whether the person has it or not', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({ adminCompanies: [companyA], memberships: [editor({ company: [companyB] })] })
+
+	const alreadyStored = await updateAsAdmin([editor({ company: [companyA, companyB] })])
+	const notStored = await updateAsAdmin([editor({ company: [companyA, companyC] })])
+
+	expect(alreadyStored.errors).toHaveLength(1)
+	expect(alreadyStored).toEqual(notStored)
+	expect(await fetchStored()).toEqual([editor({ company: [companyB] })])
+})
+
+test('changing a visible role replaces the visible values and keeps the hidden ones', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({
+		adminCompanies: [companyA, companyC],
+		memberships: [editor({ company: [companyA, companyB] })],
+	})
+
+	expect(await updateAsAdmin([editor({ company: [companyC] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([editor({ company: [companyB, companyC] })])
+})
+
+test('leaving a variable out removes only its visible values', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({
+		adminCompanies: [companyA],
+		memberships: [regionalEditor({ company: [companyA, companyB], region: [north] })],
+	})
+
+	expect(await updateAsAdmin([regionalEditor({ region: [north] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([regionalEditor({ company: [companyB], region: [north] })])
+})
+
+test('removing a role the caller sees whole deletes it', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({
+		adminCompanies: [companyA],
+		memberships: [regionalEditor({ company: [companyA], region: [north] })],
+	})
+
+	expect(await updateAsAdmin([])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([])
+})
+
+test('a visible role whose last value is removed is deleted', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({ adminCompanies: [companyA], memberships: [editor({ company: [companyA] })] })
+
+	expect(await updateAsAdmin([editor({ company: [] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([])
+
+	// NOT_MEMBER proves the row is gone: a membership left with an empty variable is not listed either.
+	expect(await updateAsAdmin([editor({ company: [companyA] })])).toEqual({
+		data: { updateProjectMember: { ok: false, errors: [{ code: 'NOT_MEMBER' }] } },
+	})
+})
+
+test('removing a role is refused when the caller sees a value it may not manage', async () => {
+	const { updateAsAdmin, fetchStored } = await setup({
+		adminRole: 'companyAdminSeeingAll',
+		adminCompanies: [companyA],
+		memberships: [editor({ company: [companyA, companyB] })],
+	})
+
+	expect((await updateAsAdmin([])).errors).toHaveLength(1)
+	expect(await fetchStored()).toEqual([editor({ company: [companyA, companyB] })])
+
+	expect(await updateAsAdmin([editor({ company: [companyB] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([editor({ company: [companyB] })])
+})

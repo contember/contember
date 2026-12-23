@@ -39,6 +39,6 @@ export const patchVariablesSql = (args: {
 		args.variableName,
 	],
 	response: {
-		rows: [args.values],
+		rows: [{ value: args.values }],
 	},
 })

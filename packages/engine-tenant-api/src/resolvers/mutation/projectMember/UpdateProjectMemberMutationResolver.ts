@@ -48,7 +48,7 @@ export class UpdateProjectMemberMutationResolver implements MutationResolvers {
 			role: it.role,
 			variables: it.variables.map(it => ({
 				name: it.name,
-				values: 'set' in it ? it.set : [...it.remove, ...it.append],
+				values: [...it.remove, ...it.append],
 			})),
 		}))
 

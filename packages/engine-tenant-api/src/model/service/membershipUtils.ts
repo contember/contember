@@ -1,4 +1,4 @@
-import { MembershipInput, MembershipUpdateInput, VariableUpdateInput } from '../commands/index.js'
+import { MembershipInput, MembershipUpdateInput, VariablePatchInput } from '../commands/index.js'
 import { Acl } from '@contember/schema'
 
 export const createSetMembershipVariables = (memberships: readonly Acl.Membership[]): MembershipInput[] => {
@@ -52,31 +52,18 @@ export const createMembershipModification = (
 const createMembershipVariablePatch = (
 	oldVariables: readonly Acl.MembershipVariable[],
 	newVariables: readonly Acl.MembershipVariable[],
-): VariableUpdateInput[] => {
-	const update: VariableUpdateInput[] = []
-	const varANames = newVariables.map(it => it.name)
-	for (const varA of newVariables) {
-		const varB = oldVariables.find(it => it.name === varA.name)
-		if (!varB) {
-			update.push({
-				name: varA.name,
-				set: varA.values,
-			})
-		} else {
-			update.push({
-				name: varA.name,
-				append: varA.values.filter(valA => !varB.values.includes(valA)),
-				remove: varB.values.filter(valB => !varA.values.includes(valB)),
-			})
+): VariablePatchInput[] => {
+	const update = newVariables.map(({ name, values }): VariablePatchInput => {
+		const oldValues = oldVariables.find(it => it.name === name)?.values ?? []
+		return {
+			name,
+			append: values.filter(it => !oldValues.includes(it)),
+			remove: oldValues.filter(it => !values.includes(it)),
 		}
-	}
-	update.push(
-		...oldVariables
-			.filter(varB => !varANames.includes(varB.name))
-			.map(it => ({
-				name: it.name,
-				set: [],
-			})),
-	)
-	return update
+	})
+	const newNames = newVariables.map(it => it.name)
+	const omitted = oldVariables
+		.filter(it => !newNames.includes(it.name))
+		.map((it): VariablePatchInput => ({ name: it.name, append: [], remove: it.values }))
+	return [...update, ...omitted]
 }

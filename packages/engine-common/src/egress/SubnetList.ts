@@ -2,7 +2,7 @@ export type AddressFamily = 'ipv4' | 'ipv6'
 
 /**
  * The subnet part of `net.BlockList`, with the same matching (an IPv4 address and its IPv4-mapped IPv6 form are equal).
- * Bun 1.2, which the Bun images of this release line run, ships `net.BlockList` as a stub that never matches.
+ * Bun 1.2, which runs the tests and the Bun images of this release line, ships `net.BlockList` as a stub that never matches.
  */
 export class SubnetList {
 	private readonly subnets: { network: bigint; hostBits: bigint }[] = []

@@ -40,6 +40,7 @@ export interface SystemContainer {
 
 type Args = {
 	identityFetcher: IdentityFetcher
+	projectGroup: string | undefined
 }
 
 export class SystemContainerFactory {
@@ -62,7 +63,7 @@ export class SystemContainerFactory {
 				'schemaProvider',
 			)
 	}
-	public createBuilder({ identityFetcher }: Args) {
+	public createBuilder({ identityFetcher, projectGroup }: Args) {
 		return new Builder({})
 			.addService('providers', () => this.providers)
 			.addService('modificationHandlerFactory', () => this.modificationHandlerFactory)
@@ -87,6 +88,7 @@ export class SystemContainerFactory {
 						executedMigrationsResolver,
 						migrationsDatabaseMetadataResolverStoreFactory,
 						this.contentQueryExecutor,
+						projectGroup,
 					),
 			)
 			.addService('projectTruncateExecutor', () => new ProjectTruncateExecutor())

@@ -109,6 +109,7 @@ const deploy = async (label: string, deploys: readonly (readonly SchemaMigration
 			executedMigrationsResolver,
 			new MigrationsDatabaseMetadataResolverStoreFactory(new DatabaseMetadataResolver()),
 			noContentQueries,
+			undefined,
 		)
 		const sql: string[][] = []
 		for (const migrations of deploys) {

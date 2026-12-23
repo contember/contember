@@ -199,6 +199,7 @@ export class ContentApiControllerFactory {
 								allPermissions,
 								systemSchema: projectContainer.systemDatabaseContextFactory.schemaName,
 								stage,
+								projectGroup: projectGroup.slug,
 								project,
 								userInfo: {
 									ipAddress: clientIp,

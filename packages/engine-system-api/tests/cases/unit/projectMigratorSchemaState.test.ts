@@ -12,6 +12,7 @@ const buildMigrator = () =>
 		{ getMigrations: async () => [] } as any, // ExecutedMigrationsResolver: nothing executed
 		{ create: () => ({ getMetadata: async () => ({}), invalidate: () => {} }) } as any,
 		{} as any, // contentQueryExecutor — unused
+		undefined,
 	)
 
 const migrate = (schemaState: SchemaStateInput) =>

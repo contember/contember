@@ -30,9 +30,22 @@ export class ActionsExecutionContainerHookFactory {
 				'mapperFactory',
 				(
 					mapperFactory,
-					{ whereBuilder, schema, pathFactory, systemSchema, providers, stage, project, schemaMeta, joinBuilder, userInfo, triggeredActionsCollector },
+					{
+						whereBuilder,
+						schema,
+						pathFactory,
+						systemSchema,
+						providers,
+						stage,
+						projectGroup,
+						project,
+						schemaMeta,
+						joinBuilder,
+						userInfo,
+						triggeredActionsCollector,
+					},
 				) => {
-					const projectMetrics = this.metricsProvider()?.forProject(project.slug)
+					const projectMetrics = this.metricsProvider()?.forProject(projectGroup, project.slug)
 					mapperFactory.hooks.push(mapper => {
 						const attemptCollector = triggeredActionsCollector ? collectAfterCommit(mapper, triggeredActionsCollector) : undefined
 						const triggerPayloadPersister = new TriggerPayloadPersister(

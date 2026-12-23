@@ -10,6 +10,8 @@ export interface ContentQueryExecutorContext {
 	identity: { id: string }
 	db: DatabaseContext
 	stage: Stage
+	/** Undefined on an engine without project groups. */
+	projectGroup: string | undefined
 	project: { slug: string; systemSchema: string }
 	databaseMetadata: DatabaseMetadata
 }

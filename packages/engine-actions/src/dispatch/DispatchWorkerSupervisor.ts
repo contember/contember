@@ -24,6 +24,7 @@ export class DispatchWorkerSupervisorFactory {
 }
 
 export interface DispatchWorkerProjectGroup {
+	slug: string | undefined
 	projectContainerResolver: Pick<ProjectContainerResolver, 'getProjectContainer' | 'on' | 'retain'>
 	tenantContainer: {
 		databaseContext: DatabaseContext
@@ -68,6 +69,7 @@ export class DispatchWorkerSupervisor implements Runnable {
 			const supervisedDispatcher = this.projectDispatcherFactory.create({
 				db,
 				contentSchemaResolver: container.contentSchemaResolver,
+				projectGroup: projectGroup.slug,
 				projectSlug: container.project.slug,
 				supervisorOptions: { startupMax: isReloading ? Number.MAX_VALUE : 10 },
 			})
@@ -108,7 +110,7 @@ export class DispatchWorkerSupervisor implements Runnable {
 						for (const slug of startedSlugs) {
 							if (!existingSlugs.has(slug)) {
 								startedSlugs.delete(slug)
-								this.projectDispatcherFactory.removeProjectMetrics(slug)
+								this.projectDispatcherFactory.removeProjectMetrics(projectGroup.slug, slug)
 							}
 						}
 					} catch (e) {

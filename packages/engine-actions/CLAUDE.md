@@ -74,7 +74,8 @@ panel is served, which is what makes the API reachable from the panel UI.
 ## Observability (`ActionsMetrics`)
 
 Cheap in-memory Prometheus metrics (no table polling), registered onto the engine's shared registry
-via `getMasterContainerHook`, labelled by `contember_project`:
+via `getMasterContainerHook`, labelled by `contember_project_group` (`unknown` on an engine without project groups)
+and `contember_project`; a slug is unique only within its group:
 
 - `contember_actions_events_enqueued_total` — inflow (from `TriggerPayloadPersister`, pre-commit)
 - `contember_actions_events_succeeded_total` — terminal success
@@ -85,7 +86,8 @@ via `getMasterContainerHook`, labelled by `contember_project`:
   only by the worker that wrote it last, so an ending worker keeps its replacement's series)
 - `contember_actions_worker_crashed_total` — dispatch-loop crashes (each auto-restarted by the supervisor)
 
-A project missing from the tenant after a `project_updated` reload loses all its series (`ActionsMetrics.removeProject`).
+A project missing from the tenant after a `project_updated` reload loses all its series (`ActionsMetrics.removeProject`);
+a project with the same slug in another group keeps its own.
 
 Backlog is *estimated* as a trend: `enqueued − succeeded − failed` (rate comparison; the absolute value
 drifts across restarts and ignores manual retry/stop — query `actions_event` for an exact depth).

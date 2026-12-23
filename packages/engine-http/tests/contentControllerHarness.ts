@@ -40,12 +40,13 @@ export interface ContentControllerHarnessOptions {
 	/** Roles of the identity's project memberships. */
 	roles?: string[]
 	requestLog?: ContentRequestLog
+	projectGroupSlug?: string
 }
 
 /** The content API controller over mocked primary and replica connections; resolvers query `SELECT marker`. */
 export const createContentControllerHarness = (
 	engine: ContentGraphQLEngine,
-	{ forcePrimaryHeader = true, withReplica = true, roles = [], requestLog }: ContentControllerHarnessOptions = {},
+	{ forcePrimaryHeader = true, withReplica = true, roles = [], requestLog, projectGroupSlug }: ContentControllerHarnessOptions = {},
 ) => {
 	const statements: { side: string; sql: string }[] = []
 	const membershipLookups: { forcePrimary: boolean }[] = []
@@ -135,9 +136,11 @@ export const createContentControllerHarness = (
 				}),
 			}),
 		}
+	const executionContainerFactory = new ExecutionContainerFactory(providers)
+	const createExecutionContainer = spyOn(executionContainerFactory, 'create')
 	const controller = new ContentApiControllerFactory(
 		new NotModifiedChecker(),
-		new ExecutionContainerFactory(providers),
+		executionContainerFactory,
 		new ContentQueryHandlerFactory(false),
 		createMock<ProjectContextResolver>({ resolve: async () => ({ projectContainer, project }) }),
 		createMock<GraphQlSchemaFactory>({ create: async () => ({ schema, permissions: {}, allPermissions: {} }) }),
@@ -147,7 +150,7 @@ export const createContentControllerHarness = (
 		requestLog,
 	).create()
 	const projectGroup: ProjectGroupContainer = {
-		slug: undefined,
+		slug: projectGroupSlug,
 		logger,
 		projectMembershipResolver: createMock<ProjectMembershipResolver>({
 			resolveMemberships: async ({ forcePrimary = false }) => {
@@ -184,6 +187,7 @@ export const createContentControllerHarness = (
 	return {
 		statements,
 		membershipLookups,
+		executionProjectGroups: () => createExecutionContainer.mock.calls.map(([args]) => args.projectGroup),
 		preparation,
 		primarySystem: projectContainer.systemDatabaseContext,
 		replicaSystem: projectContainer.systemReadDatabaseContext,

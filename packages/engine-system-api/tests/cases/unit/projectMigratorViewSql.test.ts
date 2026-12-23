@@ -156,6 +156,7 @@ const createMigrator = (stored: SchemaWithMeta, executedMigrations: ExecutedMigr
 		new FixedExecutedMigrationsResolver(executedMigrations),
 		new MigrationsDatabaseMetadataResolverStoreFactory(new DatabaseMetadataResolver()),
 		noContentQueries,
+		undefined,
 	)
 
 const createDb = (connection: RecordingConnection) => new DatabaseContextFactory('system', { uuid: () => crypto.randomUUID() }).create(connection)

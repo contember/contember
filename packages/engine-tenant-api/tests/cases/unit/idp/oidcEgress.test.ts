@@ -143,6 +143,16 @@ describe('OIDCProvider and the egress guard', () => {
 		})
 	})
 
+	test('with the guard, discovery on a private address is refused and logged once', async () => {
+		const { provider, refusals } = guarded([])
+		await expect(provider.initAuth({ ...configuration(), url: 'http://10.0.0.1' }, initData)).rejects.toThrow(
+			'10.0.0.1 resolves to the non-public address',
+		)
+		expect(refusals.messages.map(it => it.ownAttributes)).toMatchObject([
+			{ purpose: 'oidc', reason: 'private-address', host: '10.0.0.1', addressClass: 'private' },
+		])
+	})
+
 	test('with the guard, a redirect from the discovery endpoint is not followed', async () => {
 		redirectDiscovery = true
 		await expect(guarded(['localhost']).provider.initAuth(configuration(), initData)).rejects.toThrow('302')

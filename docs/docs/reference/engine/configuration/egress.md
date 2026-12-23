@@ -42,6 +42,8 @@ server:
 
 An invalid allowlist entry stops the engine at startup.
 
+The guard needs Node.js, which the default images (`<version>`, `<version>-node-alpine`, `<version>-node-debian`) run, or Bun 1.4 and newer. The `-bun-alpine` and `-bun-debian` images of this release line run Bun 1.3, which cannot send the guarded requests: there the engine does not start with the guard on.
+
 ## What the guard refuses
 
 With the guard on, a request is refused when:

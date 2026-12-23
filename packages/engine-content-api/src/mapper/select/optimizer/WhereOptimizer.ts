@@ -3,7 +3,7 @@ import { ConditionOptimizer } from './ConditionOptimizer.js'
 import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import { deepEqual } from '@contember/utilities'
 import { optimizeAnd, optimizeNot, optimizeOr } from './helpers.js'
-import { replaceWhere } from './WhereReplacer.js'
+import { hasEmptyPart, isReplaceable, replaceSibling, replaceWhere } from './WhereReplacer.js'
 import {
 	FIELD_GUARD_KEY,
 	isWhere,
@@ -225,6 +225,9 @@ export class WhereOptimizer {
 		}
 		for (const key in where) {
 			const value = where[key]
+			if (!isReplaceable(key, value)) {
+				continue
+			}
 			if ((key === 'and' || key === 'or') && Array.isArray(value)) {
 				const operands: readonly Input.OptionalWhere[] = value
 				const replaced = operands.map(it => this.replaceFacts(it, facts, entity))
@@ -436,7 +439,7 @@ export class WhereOptimizer {
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.or)) {
 			return optimized
 		}
-		const result = this.crossOptimize(optimized.or, entity, { never: true }, relationPath)
+		const result = this.crossOptimize(optimized.or, entity, 'or', relationPath)
 		if (result === optimized.or) {
 			return optimized
 		}
@@ -448,34 +451,46 @@ export class WhereOptimizer {
 		entity: Model.Entity,
 		relationPath: ExtendedRelationContext[],
 	): Input.OptionalWhere | boolean {
-		const optimized = optimizeAnd(operands)
+		const optimized = this.keepTrue(optimizeAnd(operands), operands, entity)
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.and)) {
 			return optimized
 		}
-		const result = this.crossOptimize(optimized.and, entity, { always: true }, relationPath)
+		const result = this.crossOptimize(optimized.and, entity, 'and', relationPath)
 		if (result === optimized.and) {
 			return optimized
 		}
-		return optimizeAnd(result)
+		return this.keepTrue(optimizeAnd(result), result, entity)
+	}
+
+	/** `TRUE and <empty>` is TRUE. With the TRUE left out, no SQL would be left, and a `not` around it would be lost. */
+	private keepTrue(
+		optimized: Input.OptionalWhere | boolean,
+		operands: readonly OptimizedOperand[],
+		entity: Model.Entity,
+	): Input.OptionalWhere | boolean {
+		if (typeof optimized === 'boolean' || !operands.includes(true) || !hasEmptyPart(optimized)) {
+			return optimized
+		}
+		const rest = Array.isArray(optimized.and) ? optimized.and : [optimized]
+		return { and: [{ [entity.primary]: { always: true } }, ...rest] }
 	}
 
 	private crossOptimize(
 		operands: Input.OptionalWhere[],
 		entity: Model.Entity,
-		replacement: Input.Condition,
+		parent: 'and' | 'or',
 		relationPath: ExtendedRelationContext[],
 	): (Input.OptionalWhere | boolean)[] {
 		let result: (Input.OptionalWhere | boolean)[] = operands
 		let copied = false
+		const replacement: Input.OptionalWhere = { [entity.primary]: parent === 'and' ? { always: true } : { never: true } }
 		const count = Math.min(result.length, this.options?.maxCrossOptimizationInput ?? 50)
 		for (let i = 0; i < count; i++) {
 			for (let j = 0; j < count; j++) {
 				const a = result[j]
 				const b = result[i]
 				if (i !== j && typeof a !== 'boolean' && typeof b !== 'boolean') {
-					const elResult = replaceWhere(a, b, { [entity.primary]: replacement }, {
-						replaceSubOperands: true,
-					})
+					const elResult = replaceSibling(a, b, replacement, parent)
 					if (elResult !== a) {
 						if (!copied) {
 							result = [...result]
@@ -546,8 +561,11 @@ const hasGuards = (value: unknown): boolean => {
 	return Object.entries(value).some(([key, item]) => guardKeys.has(key) || hasGuards(item))
 }
 
-/** A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there). */
-const isUsableFact = (fact: Input.OptionalWhere): boolean => Object.keys(fact).length > 0 && !hasGuards(fact)
+/**
+ * A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there), and an
+ * empty condition, e.g. `{ status: {} }`, compiles to no SQL, so nothing enforces it.
+ */
+const isUsableFact = (fact: Input.OptionalWhere): boolean => !hasEmptyPart(fact) && !hasGuards(fact)
 
 /** The values an `eq` / `in` column condition admits; undefined for any other condition, which may hold on NULL. */
 const admittedValues = (condition: object): readonly unknown[] | undefined => {

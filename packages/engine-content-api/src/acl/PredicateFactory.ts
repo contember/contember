@@ -3,6 +3,7 @@ import { Acl, Input, Model } from '@contember/schema'
 import { getEntity, isRelation } from '@contember/schema-utils'
 import { VariableInjector } from './VariableInjector.js'
 import { EvaluatedPredicateReplacer } from './EvaluatedPredicateReplacer.js'
+import { hasEmptyPart } from '../mapper/select/optimizer/WhereReplacer.js'
 import { AclScope, aclScopeFromPath } from './AclScope.js'
 import { isWhere } from './PredicatesInjector.js'
 
@@ -280,7 +281,8 @@ export class PredicateFactory {
 			return where
 		}
 		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, scope, [relationContext.relation.name])
-		if (this.hasEmptyPart(sourcePredicate)) {
+		// An empty part compiles to no SQL, so as an operand of an `or` it is left out, not true.
+		if (hasEmptyPart(sourcePredicate)) {
 			return where
 		}
 		// A joined to-many filter tests several nested to-many conditions, or a negated one, on one joined row, so it may
@@ -294,17 +296,6 @@ export class PredicateFactory {
 
 		const replacer = new EvaluatedPredicateReplacer(sourcePredicate, relationContext.entity, relationContext.targetRelation)
 		return replacer.replace(where)
-	}
-
-	/** An empty part compiles to no SQL, so as an operand of an `or` it is left out, not true. */
-	private hasEmptyPart(value: unknown): boolean {
-		if (Array.isArray(value)) {
-			return value.length === 0 || value.some(it => this.hasEmptyPart(it))
-		}
-		if (value === null || value === undefined) {
-			return true
-		}
-		return typeof value === 'object' && (Object.keys(value).length === 0 || Object.values(value).some(it => this.hasEmptyPart(it)))
 	}
 
 	/** A negated condition counts twice. */

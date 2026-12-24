@@ -131,6 +131,11 @@ export class PredicateFactory {
 		return permissions?.[fieldName] !== permissions?.[rowLevelField]
 	}
 
+	/** Whether the role has any read rule on the entity, also one that applies only behind relations or never holds. */
+	public hasReadRule(entity: Model.Entity): boolean {
+		return Object.values(this.permissionsFor('nested')[entity.name]?.operations.read ?? {}).some(it => it !== false)
+	}
+
 	/** Whether the role may read the field of every row in a query of its own. */
 	public isReadableOnEveryRow(entity: Model.Entity, fieldName: string): boolean {
 		return Object.keys(this.create(entity, Acl.Operation.read, 'root', [entity.primary, fieldName])).length === 0

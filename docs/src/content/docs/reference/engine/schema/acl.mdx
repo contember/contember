@@ -215,6 +215,16 @@ When you use multiple `@c.Allow` decorators on the same entity for the same role
 
 This means that if any of your rules says “OK” for a particular field or operation, it is allowed.
 
+#### Writing over a relation
+
+A nested `update`, `upsert` or `delete` changes a related row. Besides the rule of that operation, the row has to be one the role can read:
+
+- When the role has a `read` rule on the related entity and the rule does not hold for the row, the write is refused. An `upsert` is refused too, it does not create another row.
+- When the role has no `read` rule on the related entity at all, the `update` rule alone decides about a nested `update` or `upsert` over a many-has-one relation or the owning side of a one-has-one relation. Such a role can write to a row it is led to, and still can not read it. Over all other relations the role can not find the row, so the write is refused.
+- A `through` rule counts as a `read` rule here. So does a rule that never holds, for example one with a variable that has an empty list.
+- The rules of all roles of the request count together.
+- Only the row counts, not the relation: the write is allowed also when the role can not read the relation field that leads to the row.
+
 ### Examples
 
 #### 1. Simple Read-Only Access

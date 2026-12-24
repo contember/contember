@@ -251,8 +251,7 @@ export class WhereOptimizer {
 	private optimizeWhere(where: Input.OptionalWhere, entity: Model.Entity, relationPath: ExtendedRelationContext[]): Input.OptionalWhere | boolean {
 		const { guard, where: rest } = splitReadGuard(where ?? {})
 		const optimizedRest = this.optimizeWhereOperands(rest, entity, relationPath)
-		if (Object.keys(guard).length === 0 || typeof optimizedRest === 'boolean') {
-			// A hop without any remaining condition is a no-op whatever its guard (an empty relation filter).
+		if (Object.keys(guard).length === 0 || optimizedRest === false) {
 			return optimizedRest
 		}
 		// The guard is a where over the same target rows, but it is compiled into the hop's table source
@@ -262,7 +261,8 @@ export class WhereOptimizer {
 			return optimizedRest
 		}
 		const guardWhere = optimizedGuard === false ? { [entity.primary]: { never: true } } : optimizedGuard
-		return { ...optimizedRest, [READ_GUARD_KEY]: guardWhere }
+		// A condition that always holds does so on a readable row only, so it stays next to the guard.
+		return { ...(optimizedRest === true ? { [entity.primary]: { always: true } } : optimizedRest), [READ_GUARD_KEY]: guardWhere }
 	}
 
 	private optimizeWhereOperands(
@@ -421,10 +421,15 @@ export class WhereOptimizer {
 	private optimizeMaskedCell(masked: MaskedCell, entity: Model.Entity, relationPath: ExtendedRelationContext[]): Input.OptionalWhere | boolean {
 		const where = this.optimizeWhere(masked.where, entity, relationPath)
 		const guard = this.optimizeWhere(masked.guard, entity, relationPath)
-		if (typeof where === 'boolean' || guard === true || (typeof guard !== 'boolean' && Object.keys(guard).length === 0)) {
+		if (where === false || guard === true || (typeof guard !== 'boolean' && Object.keys(guard).length === 0)) {
 			return where
 		}
-		return { [MASKED_CELL_KEY]: [{ guard: guard === false ? { [entity.primary]: { never: true } } : guard, where }] }
+		return {
+			[MASKED_CELL_KEY]: [{
+				guard: guard === false ? { [entity.primary]: { never: true } } : guard,
+				where: where === true ? { [entity.primary]: { always: true } } : where,
+			}],
+		}
 	}
 
 	private optimizeOr(
@@ -521,14 +526,15 @@ export class WhereOptimizer {
 				}
 				const optimizedWhere = this.optimizeWhere(where, context.targetEntity, newRelationPath)
 
-				if (typeof optimizedWhere === 'boolean') {
-					return optimizedWhere
+				if (optimizedWhere === false) {
+					return false
 				}
 				if (fieldGuard === true || (fieldGuard !== false && Object.keys(fieldGuard).length === 0)) {
-					return { [key]: optimizedWhere }
+					return optimizedWhere === true ? true : { [key]: optimizedWhere }
 				}
 				const fieldGuardWhere = fieldGuard === false ? { [entity.primary]: { never: true } } : fieldGuard
-				return { [key]: { ...optimizedWhere, [FIELD_GUARD_KEY]: fieldGuardWhere } }
+				const guardedWhere = optimizedWhere === true ? { [context.targetEntity.primary]: { always: true } } : optimizedWhere
+				return { [key]: { ...guardedWhere, [FIELD_GUARD_KEY]: fieldGuardWhere } }
 			},
 		})
 	}

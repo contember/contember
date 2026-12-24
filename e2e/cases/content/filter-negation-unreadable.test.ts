@@ -160,6 +160,11 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 				'{ links: { or: [{ name: { isNull: false } }, { not: { owner: { name: { eq: "x" } } } }] } }',
 				[...unreadable, 'yes_m', 'yes_x'],
 			],
+			// An empty condition, or one that always holds, does so on a readable record and column only.
+			['an empty condition on a related record', '{ or: [{ detail: { name: {} } }, { slug: { eq: "missing" } }] }', ['missing', 'yes_m', 'yes_x']],
+			['an empty condition inside a relation', '{ detail: { or: [{ name: {} }, { name: { eq: "none" } }] } }', ['yes_m', 'yes_x']],
+			['an empty condition on a column', '{ or: [{ secret: {} }, { slug: { eq: "missing" } }] }', ['missing', 'yes_m', 'yes_x']],
+			['a condition that always holds', '{ detail: { name: { notIn: [] } } }', ['yes_m', 'yes_x']],
 			// A list inside a list is joined unless the setting is on. An unreadable row must not match as "a row that is not x" then.
 			[
 				'a list row without a list row',

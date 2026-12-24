@@ -105,7 +105,7 @@ describe('Predicates injector', () => {
 		})
 	})
 
-	it('adds no cell guard to an empty field condition', () => {
+	it('keeps the cell guard of an empty field condition', () => {
 		const injector = new PredicatesInjector(
 			schema,
 			new PredicateFactory(permissions, schema, new VariableInjector(schema, variables)),
@@ -114,7 +114,7 @@ describe('Predicates injector', () => {
 		const result = injector.inject(schema.entities['PostLocale'], { title: {} })
 
 		assert.deepStrictEqual(result, {
-			and: [{ title: {} }, { locale: { in: ['cs'] } }],
+			and: [{ [MASKED_CELL_KEY]: [maskedCell({ title: {} }, { locale: { in: ['cs'] } })] }, { locale: { in: ['cs'] } }],
 		})
 	})
 })

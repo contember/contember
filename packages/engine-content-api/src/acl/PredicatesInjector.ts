@@ -158,13 +158,12 @@ export class PredicatesInjector {
 		}
 		// Only cell-level fields (a read predicate stricter than the row-level one) need a guard of their own; the
 		// row-level predicate is enforced once — in the WHERE of the injection root, or in the guarded source of a
-		// relation hop. An empty column condition reads nothing, so a guard there would only filter by readability;
-		// an empty relation condition can still test presence (`EXISTS`), so a relation keeps its guard.
+		// relation hop. An empty condition (`{}`) holds where the role reads the field, so it keeps the guard as well.
 		const isCellLevel = (field: string) => this.predicateFactory.shouldApplyCellLevelPredicate(entity, Acl.Operation.read, field, isRoot)
 		const fieldGuard = (field: string) => this.predicateFactory.create(entity, Acl.Operation.read, [field], relationContext, isRoot)
 		for (let field of fields) {
 			resultWhere[field] = acceptFieldVisitor(this.schema, entity, field, {
-				visitColumn: () => where[field],
+				visitColumn: () => where[field] ?? {},
 				visitRelation: context => {
 					const relationWhere = where[field] as Input.OptionalWhere | null
 					if (relationWhere === null) {
@@ -181,7 +180,7 @@ export class PredicatesInjector {
 				},
 			})
 		}
-		const maskedColumns = fields.filter(it => isColumn(entity.fields[it]) && !this.isEmptyCondition(where[it]) && isCellLevel(it))
+		const maskedColumns = fields.filter(it => isColumn(entity.fields[it]) && isCellLevel(it))
 		if (maskedColumns.length === 0) {
 			return resultWhere
 		}
@@ -190,9 +189,5 @@ export class PredicatesInjector {
 			delete resultWhere[field]
 		}
 		return resultWhere
-	}
-
-	private isEmptyCondition(value: Input.OptionalWhere[string]): boolean {
-		return isWhere(value) && Object.keys(value).length === 0
 	}
 }

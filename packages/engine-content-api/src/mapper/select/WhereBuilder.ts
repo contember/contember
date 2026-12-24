@@ -296,7 +296,8 @@ export class WhereBuilder {
 				const { targetEntity, relation, entity } = context
 				const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
 				if (Object.keys(relationWhere).length === 0) {
-					return conditionBuilder
+					const fieldReadable = fieldGuardCondition(fieldGuard)
+					return fieldReadable === undefined ? conditionBuilder : conditionBuilder.with(fieldReadable)
 				}
 				// The FK shortcut skips the join, so it is only valid while every target row is readable. It makes one test of the
 				// whole condition, so a `not` in it has to stay outside where the source row may be unreadable.
@@ -485,7 +486,7 @@ export class WhereBuilder {
 	/**
 	 * Whether a condition on a to-one hop selects the same rows when an unreadable target row is joined as an absent
 	 * one, so its columns are NULL. It does while each test is unknown on NULL and stands outside a negation, where unknown
-	 * and FALSE drop the row alike.
+	 * and FALSE drop the row alike. An empty test compiles to nothing, so it would lose the guard.
 	 */
 	private readsHiddenAsAbsent(where: Input.OptionalWhere, entity: Model.Entity, negated: boolean): boolean {
 		return Object.entries(where).every(([key, value]): boolean => {
@@ -507,9 +508,9 @@ export class WhereBuilder {
 			const field = entity.fields[key]
 			if (isWhere(value) && isRelation(field) && (field.type === Model.RelationType.ManyHasOne || field.type === Model.RelationType.OneHasOne)) {
 				const { where: targetWhere } = splitReadGuard(value)
-				return this.readsHiddenAsAbsent(targetWhere, getEntity(this.schema, field.target), negated)
+				return Object.keys(targetWhere).length > 0 && this.readsHiddenAsAbsent(targetWhere, getEntity(this.schema, field.target), negated)
 			}
-			return !mayDecideOnNull(value)
+			return !mayDecideOnNull(value) && (!isColumn(field) || !isEmptyCondition(value))
 		})
 	}
 
@@ -682,6 +683,14 @@ const mayDecideOnNull = (where: object): boolean =>
 		}
 		return typeof value === 'object' && mayDecideOnNull(value)
 	})
+
+/** Whether a column condition compiles to no SQL. */
+const isEmptyCondition = (condition: object): boolean =>
+	Object.entries(condition).every(([key, value]) =>
+		value === null || value === undefined
+		|| ((key === 'and' || key === 'or') && Array.isArray(value) && value.every(isEmptyCondition))
+		|| (key === 'not' && isEmptyCondition(value))
+	)
 
 /** Whether a `not` stands next to the fields of the where, not inside the condition of one column. */
 const hasNegation = (where: Input.OptionalWhere): boolean =>

@@ -23,6 +23,7 @@ const schema = createSchema(Model, schema => ({
 					manage: {
 						editor: { variables: { company: 'company' } },
 						regionalEditor: { variables: { company: 'company', region: true } },
+						levelEditor: { variables: { company: 'company', level: 'company', region: true } },
 					},
 				},
 				variables: { company },
@@ -48,6 +49,7 @@ const schema = createSchema(Model, schema => ({
 			},
 			editor: { stages: '*', entities: {}, variables: { company } },
 			regionalEditor: { stages: '*', entities: {}, variables: { company, region } },
+			levelEditor: { stages: '*', entities: {}, variables: { company, level: company, region } },
 		},
 	},
 }))
@@ -66,6 +68,7 @@ const createMembership = (role: string) => (values: Record<string, string[]>): M
 })
 const editor = createMembership('editor')
 const regionalEditor = createMembership('regionalEditor')
+const levelEditor = createMembership('levelEditor')
 
 const addMember = `mutation($slug: String!, $identityId: String!, $memberships: [MembershipInput!]!) {
 	addProjectMember(projectSlug: $slug, identityId: $identityId, memberships: $memberships) { ok }
@@ -293,6 +296,16 @@ test('a limited caller removes only the values it may manage by sending an empty
 
 	expect(await updateAsAdmin([regionalEditor({ company: [companyC], region: [north] })])).toEqual(updated)
 	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyB, companyC], region: [north] })])
+})
+
+test('a hidden variable of a membership stored with an empty one does not keep the values of the others', async () => {
+	const otherRole = editor({ company: [companyB] })
+	const { updateAsAdmin, inviteAsRoot, fetchStored } = await setup({ adminCompanies: [companyA, companyC], memberships: [otherRole] })
+	await inviteAsRoot([levelEditor({ company: [companyB], level: [companyA], region: [] })])
+
+	expect(await updateAsAdmin([levelEditor({ company: [companyA], level: [companyC], region: [north] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([otherRole, levelEditor({ company: [companyA, companyB], level: [companyC], region: [north] })])
 })
 
 test('a caller managing the stored and the sent values through different roles is not refused', async () => {

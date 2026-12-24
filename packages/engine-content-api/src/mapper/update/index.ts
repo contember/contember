@@ -1,3 +1,4 @@
+export * from './RelatedRowPredicateFactory.js'
 export * from './SqlUpdateInputProcessor.js'
 export * from './UpdateBuilder.js'
 export * from './UpdateBuilderFactory.js'

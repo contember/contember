@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Acl, Input, Model } from '@contember/schema'
 import { VariableInjector } from './VariableInjector.js'
 import { EvaluatedPredicateReplacer } from './EvaluatedPredicateReplacer.js'
@@ -122,6 +123,15 @@ export class PredicateFactory {
 		const rowLevelField = getRowLevelPredicatePseudoField(entity)
 		const permissions = perms[entity.name]?.operations?.[operation]
 		return permissions?.[fieldName] !== permissions?.[rowLevelField]
+	}
+
+	/** Whether the fields have the same permission in a mutation of its own as over a relation. */
+	public isSameInBothScopes(entity: Model.Entity, operation: Acl.Operation.update | Acl.Operation.create, fields: string[]): boolean {
+		return isDeepStrictEqual(this.create(entity, operation, 'root', fields), this.create(entity, operation, 'nested', fields))
+	}
+
+	public isDeleteSameInBothScopes(entity: Model.Entity): boolean {
+		return isDeepStrictEqual(this.createDeletePredicate(entity, 'root'), this.createDeletePredicate(entity, 'nested'))
 	}
 
 	public createDeletePredicate(entity: Model.Entity, scope: AclScope) {

@@ -549,7 +549,7 @@ export class WhereOptimizer {
 						// Another row than the one the path came from, or none: the row turned back from may be missing.
 						// So the rest of the path says nothing about it.
 						newRelationPath.length = 0
-					} else if (item.canEliminate) {
+					} else if (item.canEliminate && !context.targetEntity.view) {
 						where = replaceWhere(where, { [context.targetEntity.primary]: { isNull: true } }, { [context.targetEntity.primary]: { never: true } })
 						where = replaceWhere(where, { [context.targetEntity.primary]: { isNull: false } }, { [context.targetEntity.primary]: { always: true } })
 					}
@@ -574,12 +574,16 @@ export class WhereOptimizer {
 				if (fieldGuard === true || (fieldGuard !== false && Object.keys(fieldGuard).length === 0)) {
 					// The row the path came from is among the related ones, so one exists wherever this row does.
 					const isMet = deepEqual(optimizedWhere, { [context.targetEntity.primary]: { isNull: false } })
+						|| (holdsOnEveryRow && deepEqual(optimizedWhere, { [context.targetEntity.primary]: { always: true } }))
 					if (isWayBack && !toManyRelations.has(relationPath[length - 1].context.type)) {
 						const { isGuard } = relationPath[length - 1]
-						if ((leadsToSameRow || holdsOnEveryRow) && isMet) {
+						// A row of a view may have no id, so whether it is there does not decide a condition on its id, or the other way round.
+						const isDecided = isGuard || !entity.view
+						const isSameRowDecided = isDecided && leadsToSameRow && !context.targetEntity.view
+						if ((isSameRowDecided || (isDecided && holdsOnEveryRow)) && isMet) {
 							return isGuard ? true : { [entity.primary]: { isNull: false } }
 						}
-						if (leadsToSameRow && deepEqual(optimizedWhere, { [context.targetEntity.primary]: { isNull: true } })) {
+						if (isSameRowDecided && deepEqual(optimizedWhere, { [context.targetEntity.primary]: { isNull: true } })) {
 							return isGuard ? false : { [entity.primary]: { isNull: true } }
 						}
 					} else if (isWayBack && holdsOnEveryRow && isMet) {
@@ -624,7 +628,13 @@ export class WhereOptimizer {
 		relationPath: ExtendedRelationContext[],
 	): Input.OptionalWhere | boolean {
 		const { guard } = splitReadGuard(where)
-		return this.optimizeWhere({ [targetEntity.primary]: { isNull: false }, [READ_GUARD_KEY]: guard }, targetEntity, relationPath)
+		if (!targetEntity.view) {
+			return this.optimizeWhere({ [targetEntity.primary]: { isNull: false }, [READ_GUARD_KEY]: guard }, targetEntity, relationPath)
+		}
+		// a row of a view may have no id
+		const anyRow: Input.OptionalWhere = { [targetEntity.primary]: { always: true } }
+		const optimized = this.optimizeWhere({ ...anyRow, [READ_GUARD_KEY]: guard }, targetEntity, relationPath)
+		return optimized === true ? anyRow : optimized
 	}
 }
 

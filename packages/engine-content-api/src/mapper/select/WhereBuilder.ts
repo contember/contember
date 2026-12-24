@@ -504,7 +504,9 @@ export class WhereBuilder {
 			return conditionBuilder.with(condition).with(guardCondition)
 		}
 		// the guard may hold on the null-extended row of an unreadable related row, where the condition is NULL
-		const crispCondition = guardedRow === undefined ? condition.sql : `coalesce(${condition.sql}, ${falseWhen([`${formatRow(guardedRow)} is null`])})`
+		const crispCondition = guardedRow === undefined
+			? condition.sql
+			: `coalesce(${condition.sql}, ${falseWhen([`${formatRow(guardedRow)} is null`, ...isListRow(listRow)])})`
 		return conditionBuilder.with(new Literal(`${crispCondition} and ${crispGuard}`, [...condition.parameters, ...guardCondition.parameters]))
 	}
 

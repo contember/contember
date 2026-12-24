@@ -12,6 +12,7 @@ import { Mapper } from '../../Mapper'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor'
 import { UpdateBuilder } from '../UpdateBuilder'
 import { CheckedPrimary } from '../../CheckedPrimary'
+import { RelatedRowWhere } from '../../RelatedRowWhere'
 import { MapperInput } from '../../types'
 
 type Context = Model.ManyHasOneContext
@@ -117,7 +118,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 				{ [entity.primary]: primary },
 				relation.name,
 			)
-			return await this.mapper.delete(targetEntity, { [targetEntity.primary]: inversePrimary })
+			return await this.mapper.delete(targetEntity, new RelatedRowWhere({ [targetEntity.primary]: inversePrimary }, {}))
 		}
 	}
 }

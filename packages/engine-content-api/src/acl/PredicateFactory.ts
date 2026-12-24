@@ -71,6 +71,11 @@ export class PredicateFactory {
 		return permissions?.[fieldName] !== permissions?.[rowLevelField]
 	}
 
+	/** Whether the role may read the field of every row in a query of its own. */
+	public isReadableOnEveryRow(entity: Model.Entity, fieldName: string): boolean {
+		return Object.keys(this.create(entity, Acl.Operation.read, [entity.primary, fieldName], undefined, true)).length === 0
+	}
+
 	/** Whether the role may run the operation in a mutation of its own, not only over a relation. */
 	public isAllowedAtRoot(entity: Model.Entity, operation: Acl.Operation): boolean {
 		return !this.permissions[entity.name]?.operations.noRoot?.includes(operation)

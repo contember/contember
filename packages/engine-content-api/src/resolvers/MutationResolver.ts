@@ -17,6 +17,7 @@ import { ValidationResolver } from './ValidationResolver'
 import { GraphQLResolveInfo } from 'graphql'
 import { GraphQlQueryAstFactory } from './GraphQlQueryAstFactory'
 import { ImplementationException } from '../exception'
+import { PredicateFactory } from '../acl'
 import { DatabaseMetadata, retryTransaction } from '@contember/database'
 import { Operation, readOperationMeta } from '../schema'
 import { assertNever } from '../utils'
@@ -39,6 +40,7 @@ export class MutationResolver {
 		private readonly inputValidator: InputPreValidator,
 		private readonly graphqlQueryAstFactory: GraphQlQueryAstFactory,
 		private readonly schemaDatabaseMetadata: DatabaseMetadata,
+		private readonly predicateFactory: PredicateFactory,
 	) {}
 
 	public async resolveTransaction(info: GraphQLResolveInfo, options: TransactionOptions): Promise<Result.TransactionResult> {
@@ -485,7 +487,7 @@ export class MutationResolver {
 							try {
 								await mapper.db.connection.rollback()
 							} catch {}
-							const err = convertError(this.schema, this.schemaDatabaseMetadata, e)
+							const err = convertError(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, e)
 							const errorResponse = this.createErrorResponse([err])
 							if (!errorResponse) {
 								throw new ImplementationException()

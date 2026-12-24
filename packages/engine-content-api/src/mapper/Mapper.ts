@@ -11,7 +11,7 @@ import {
 	WhereBuilder,
 } from './select'
 import { Client, Connection, ConstraintHelper, DatabaseMetadata, SelectBuilder } from '@contember/database'
-import { PredicatesInjector } from '../acl'
+import { PredicateFactory, PredicatesInjector } from '../acl'
 import { JunctionTableManager } from './JunctionTableManager'
 import { DeletedEntitiesStorage, DeleteExecutor } from './delete'
 import { MutationEntryNotFoundError, MutationResultList } from './Result'
@@ -21,6 +21,7 @@ import { tryMutation } from './ErrorUtils'
 import { ObjectNode, UniqueWhereExpander } from '../inputProcessing'
 import { Mutex } from '../utils'
 import { CheckedPrimary } from './CheckedPrimary'
+import { RelatedRowWhere } from './RelatedRowWhere'
 import { ImplementationException } from '../exception'
 import { EventManager } from './EventManager'
 import { MapperInput } from './types'
@@ -39,6 +40,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		public readonly transactionId: string,
 		private readonly schema: Model.Schema,
 		private readonly schemaDatabaseMetadata: DatabaseMetadata,
+		private readonly predicateFactory: PredicateFactory,
 		private readonly predicatesInjector: PredicatesInjector,
 		private readonly selectBuilderFactory: SelectBuilderFactory,
 		private readonly uniqueWhereExpander: UniqueWhereExpander,
@@ -193,12 +195,12 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, () => this.insertInternal(entity, data, builderCb))
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, () => this.insertInternal(entity, data, builderCb))
 	}
 
 	public async update(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		data: MapperInput.UpdateDataInput,
 		isRoot: boolean,
 		filter?: Input.OptionalWhere,
@@ -207,7 +209,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, async () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by)
 			if (err) return [err]
 
@@ -217,14 +219,14 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 
 	public async updateInternal(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		builderCb: (builder: UpdateBuilder) => void,
 	): Promise<MutationResultList> {
 		if (entity.view) {
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, async () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by)
 			if (err) return [err]
 
@@ -233,7 +235,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 	}
 	public async upsert(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		update: MapperInput.UpdateDataInput,
 		create: MapperInput.CreateDataInput,
 		isRoot: boolean,
@@ -243,7 +245,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, async () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue] = await this.getPrimaryValue(entity, by)
 			if (primaryValue === undefined) {
 				return await this.insertInternal(entity, create)
@@ -259,14 +261,14 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 
 	public async delete(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
 		if (entity.view) {
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, () => {
 			return this.deleteExecutor.execute(this, entity, by, filter)
 		})
 	}
@@ -323,13 +325,14 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 
 	public async getPrimaryValue(
 		entity: Model.Entity,
-		where: Input.UniqueWhere | CheckedPrimary,
+		where: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 	): Promise<[Input.PrimaryValue, undefined] | [undefined, MutationEntryNotFoundError]> {
 		if (where instanceof CheckedPrimary) {
 			return [where.primaryValue, undefined]
 		}
-		const result = await this.selectField(entity, where, entity.primary)
-		return result ? [result, undefined] : [undefined, new MutationEntryNotFoundError([], where)]
+		const isRelated = where instanceof RelatedRowWhere
+		const result = await this.selectField(entity, isRelated ? where.where : where, entity.primary)
+		return result ? [result, undefined] : [undefined, new MutationEntryNotFoundError([], isRelated ? where.input : where)]
 	}
 
 	private async setupSystemVariables() {

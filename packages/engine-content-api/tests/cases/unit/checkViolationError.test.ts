@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { c, createSchema } from '@contember/schema-definition'
 import { CheckViolationError, emptyDatabaseMetadata } from '@contember/database'
 import { createLogger, LogEntry, LoggerHandler, withLogger } from '@contember/logger'
+import { PredicateFactory, VariableInjector } from '../../../src/acl/index.js'
 import { ConstraintType, convertError, MutationConstraintViolationError, MutationResult } from '../../../src/mapper/index.js'
 
 namespace CheckModel {
@@ -12,6 +13,7 @@ namespace CheckModel {
 }
 
 const model = createSchema(CheckModel).model
+const predicateFactory = new PredicateFactory({}, model, new VariableInjector(model, {}))
 
 const createError = (fields: { table?: string; constraint?: string }) =>
 	new CheckViolationError('INSERT ...', [], { code: '23514', message: 'new row violates check constraint', ...fields })
@@ -23,7 +25,7 @@ const convert = (error: CheckViolationError): { result: MutationResult; logs: Lo
 		handle: entry => logs.push(entry),
 		close: () => {},
 	}
-	const result = withLogger(createLogger(handler), () => convertError(model, emptyDatabaseMetadata, error))
+	const result = withLogger(createLogger(handler), () => convertError(model, emptyDatabaseMetadata, predicateFactory, error))
 	return { result, logs }
 }
 

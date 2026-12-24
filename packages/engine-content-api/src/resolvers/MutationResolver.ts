@@ -24,6 +24,7 @@ import { InputPreValidator } from '../input-validation/index.js'
 import { ObjectNode } from '../inputProcessing/index.js'
 import { executeReadOperations } from './ReadHelpers.js'
 import { logger } from '@contember/logger'
+import { PredicateFactory } from '../acl/index.js'
 
 type WithoutNode<T extends { node: any }> = Pick<T, Exclude<keyof T, 'node'>>
 
@@ -60,6 +61,7 @@ export class MutationResolver {
 		private readonly mapperFactory: MapperFactory,
 		private readonly inputValidator: InputPreValidator,
 		private readonly schemaDatabaseMetadata: DatabaseMetadata,
+		private readonly predicateFactory: PredicateFactory,
 	) {}
 
 	/** `queryAst` must be created with `transactionQueryAstFilter`. */
@@ -487,7 +489,7 @@ export class MutationResolver {
 								try {
 									await mapper.db.connection.rollback()
 								} catch {}
-								const err = convertError(this.schema, this.schemaDatabaseMetadata, e)
+								const err = convertError(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, e)
 								const errorResponse = this.createErrorResponse([err])
 								if (!errorResponse) {
 									throw new ImplementationException()

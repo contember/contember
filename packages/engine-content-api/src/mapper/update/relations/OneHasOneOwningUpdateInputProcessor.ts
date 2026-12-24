@@ -13,6 +13,7 @@ import {
 import { Mapper } from '../../Mapper.js'
 import { UpdateBuilder } from '../../update/UpdateBuilder.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
+import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor.js'
 import { MapperInput } from '../../types.js'
 
@@ -210,7 +211,7 @@ export class OneHasOneOwningUpdateInputProcessor
 		currentInverseSide: Input.PrimaryValue | undefined,
 	) {
 		if (relation.orphanRemoval && currentInverseSide) {
-			return await this.mapper.delete(targetEntity, { [targetEntity.primary]: currentInverseSide }, 'nested')
+			return await this.mapper.delete(targetEntity, new RelatedRowWhere({ [targetEntity.primary]: currentInverseSide }, {}), 'nested')
 		}
 		return []
 	}

@@ -136,7 +136,8 @@ export class JunctionTableManager {
 
 		const okResultFactory = () => new MutationJunctionUpdateOk([], owningEntity, relation, owningPrimary, inversePrimary)
 		const junctionInput = { [owningEntity.primary]: owningPrimary, [relation.name]: { [inverseEntity.primary]: inversePrimary } }
-		const noResultFactory = () => new MutationNoResultError([], 'for input ' + JSON.stringify(junctionInput))
+		const isInputReadable = [owningEntity, inverseEntity].every(it => this.predicateFactory.isReadableOnEveryRow(it, it.primary))
+		const noResultFactory = () => new MutationNoResultError([], isInputReadable ? 'for input ' + JSON.stringify(junctionInput) : undefined)
 		if (hasNoPredicates) {
 			return await handler.executeSimple({ db, joiningTable, owningPrimary, inversePrimary, okResultFactory })
 		} else {

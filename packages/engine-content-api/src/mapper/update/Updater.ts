@@ -33,6 +33,8 @@ export class Updater {
 		data: MapperInput.UpdateDataInput,
 		scope: AclScope,
 		filter?: Input.OptionalWhere,
+		/** What the request has sent to find the row. An error names only that, the role may not know the id. */
+		input: Input.UniqueWhere = {},
 	): Promise<MutationResultList> {
 		const updateBuilder = this.updateBuilderFactory.create(entity, primaryValue, scope)
 
@@ -72,13 +74,15 @@ export class Updater {
 		}
 
 		const result = await updateBuilder.execute(mapper)
+		// One message for both cases: a role could tell from the difference whether a related row it may not read exists.
+		const refusal = new MutationNoResultError([], 'for input ' + JSON.stringify(input))
 
 		if (!result.executed) {
 			// direct update was not invoked, so its predicates never reached the database
 			if (!(await updateBuilder.verifyPredicates(mapper))) {
 				const predicate = this.relatedRowPredicateFactory.create(entity, data, scope)
 				if (predicate === undefined || !(await updateBuilder.verifyRow(mapper, predicate))) {
-					return [new MutationNoResultError([], 'for input ' + JSON.stringify({ [entity.primary]: primaryValue }))]
+					return [refusal]
 				}
 			}
 			if (filter && Object.keys(filter).length > 0) {
@@ -98,7 +102,7 @@ export class Updater {
 			}
 			resultList.unshift(new MutationNothingToDo([], NothingToDoReason.noData))
 		} else if (result.affectedRows !== 1) {
-			return [new MutationNoResultError([])]
+			return [refusal]
 		} else {
 			const okResult = new MutationUpdateOk([], entity, primaryValue, data, rowDataToFieldValues(result.values))
 			resultList.unshift(okResult)

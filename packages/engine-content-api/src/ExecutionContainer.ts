@@ -256,6 +256,7 @@ export class ExecutionContainerFactory {
 			.addService(
 				'mapperFactory',
 				({
+					predicateFactory,
 					predicatesInjector,
 					selectBuilderFactory,
 					uniqueWhereExpander,
@@ -275,6 +276,7 @@ export class ExecutionContainerFactory {
 						identityId,
 						schema.model,
 						schemaDatabaseMetadata,
+						predicateFactory,
 						predicatesInjector,
 						selectBuilderFactory,
 						uniqueWhereExpander,
@@ -303,8 +305,8 @@ export class ExecutionContainerFactory {
 			)
 			.addService(
 				'mutationResolver',
-				({ mapperFactory, inputPreValidator, schema, schemaDatabaseMetadata }) =>
-					new MutationResolver(schema.model, mapperFactory, inputPreValidator, schemaDatabaseMetadata),
+				({ mapperFactory, inputPreValidator, schema, schemaDatabaseMetadata, predicateFactory }) =>
+					new MutationResolver(schema.model, mapperFactory, inputPreValidator, schemaDatabaseMetadata, predicateFactory),
 			)
 			.addService('validationResolver', ({ inputPreValidator, mapperFactory }) => new ValidationResolver(mapperFactory, inputPreValidator))
 			.addService('refreshViewResolver', ({ schema, mapperFactory }) => new RefreshViewResolver(schema, mapperFactory))

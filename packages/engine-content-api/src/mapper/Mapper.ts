@@ -11,7 +11,7 @@ import {
 	WhereBuilder,
 } from './select/index.js'
 import { Client, Connection, ConstraintHelper, DatabaseMetadata, Operator, RequestMemoryBudget, SelectBuilder } from '@contember/database'
-import { AclScope, aclScopeFromPath, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../acl/index.js'
+import { AclScope, aclScopeFromPath, PredicateFactory, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../acl/index.js'
 import { JunctionTableManager } from './JunctionTableManager.js'
 import { DeletedEntitiesStorage, DeleteExecutor } from './delete/index.js'
 import { MutationEntryNotFoundError, MutationResultList } from './Result.js'
@@ -21,9 +21,14 @@ import { tryMutation } from './ErrorUtils.js'
 import { ObjectNode, UniqueWhereExpander } from '../inputProcessing/index.js'
 import { Mutex } from '../utils/index.js'
 import { CheckedPrimary } from './CheckedPrimary.js'
+import { RelatedRowWhere } from './RelatedRowWhere.js'
 import { ImplementationException } from '../exception.js'
 import { EventManager } from './EventManager.js'
 import { MapperInput } from './types.js'
+
+/** The part of the where the request has sent, without the id of a row the mutation has reached over a relation. */
+const getSentWhere = (by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere): Input.UniqueWhere =>
+	by instanceof CheckedPrimary ? {} : by instanceof RelatedRowWhere ? by.input : by
 
 export class Mapper<ConnectionType extends Connection.ConnectionLike = Connection.ConnectionLike> {
 	private systemVariablesSetupDone: Promise<void> | undefined
@@ -41,6 +46,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		public readonly transactionId: string,
 		private readonly schema: Model.Schema,
 		private readonly schemaDatabaseMetadata: DatabaseMetadata,
+		private readonly predicateFactory: PredicateFactory,
 		private readonly predicatesInjector: PredicatesInjector,
 		private readonly selectBuilderFactory: SelectBuilderFactory,
 		private readonly uniqueWhereExpander: UniqueWhereExpander,
@@ -205,12 +211,12 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, () => this.insertInternal(entity, data, scope, builderCb))
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, () => this.insertInternal(entity, data, scope, builderCb))
 	}
 
 	public async update(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		data: MapperInput.UpdateDataInput,
 		scope: AclScope,
 		filter?: Input.OptionalWhere,
@@ -219,17 +225,17 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, async () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by, ROW_LOOKUP_SCOPE)
 			if (err) return [err]
 
-			return await this.updater.update(this, entity, primaryValue, data, scope, filter)
+			return await this.updater.update(this, entity, primaryValue, data, scope, filter, getSentWhere(by))
 		})
 	}
 
 	public async updateInternal(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		builderCb: (builder: UpdateBuilder) => void,
 		scope: AclScope,
 	): Promise<MutationResultList> {
@@ -237,7 +243,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, async () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by, ROW_LOOKUP_SCOPE)
 			if (err) return [err]
 
@@ -246,7 +252,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 	}
 	public async upsert(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		update: MapperInput.UpdateDataInput,
 		create: MapperInput.CreateDataInput,
 		scope: AclScope,
@@ -256,12 +262,12 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, async () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue] = await this.getPrimaryValue(entity, by, ROW_LOOKUP_SCOPE)
 			if (primaryValue === undefined) {
 				return await this.insertInternal(entity, create, scope)
 			}
-			return await this.updater.update(this, entity, primaryValue, update, scope, filter)
+			return await this.updater.update(this, entity, primaryValue, update, scope, filter, getSentWhere(by))
 		})
 	}
 
@@ -284,7 +290,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 
 	public async delete(
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		scope: AclScope,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
@@ -292,7 +298,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 			throw new ImplementationException()
 		}
 		await this.setupSystemVariables()
-		return tryMutation(this.schema, this.schemaDatabaseMetadata, () => {
+		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, () => {
 			return this.deleteExecutor.execute(this, entity, by, scope, filter)
 		})
 	}
@@ -428,14 +434,15 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 
 	public async getPrimaryValue(
 		entity: Model.Entity,
-		where: Input.UniqueWhere | CheckedPrimary,
+		where: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		scope: AclScope,
 	): Promise<[Input.PrimaryValue, undefined] | [undefined, MutationEntryNotFoundError]> {
 		if (where instanceof CheckedPrimary) {
 			return [where.primaryValue, undefined]
 		}
-		const result = await this.selectField(entity, where, entity.primary, scope)
-		return result ? [result, undefined] : [undefined, new MutationEntryNotFoundError([], where)]
+		const isRelated = where instanceof RelatedRowWhere
+		const result = await this.selectField(entity, isRelated ? where.where : where, entity.primary, scope)
+		return result ? [result, undefined] : [undefined, new MutationEntryNotFoundError([], getSentWhere(where))]
 	}
 
 	private async setupSystemVariables() {

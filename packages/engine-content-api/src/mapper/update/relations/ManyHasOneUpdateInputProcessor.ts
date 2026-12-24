@@ -12,6 +12,7 @@ import { Mapper } from '../../Mapper.js'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor.js'
 import { UpdateBuilder } from '../UpdateBuilder.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
+import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { MapperInput } from '../../types.js'
 
 type Context = Model.ManyHasOneContext
@@ -119,7 +120,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 				relation.name,
 				'nested',
 			)
-			return await this.mapper.delete(targetEntity, { [targetEntity.primary]: inversePrimary }, 'nested')
+			return await this.mapper.delete(targetEntity, new RelatedRowWhere({ [targetEntity.primary]: inversePrimary }, {}), 'nested')
 		}
 	}
 }

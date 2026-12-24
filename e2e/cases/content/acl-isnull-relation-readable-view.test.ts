@@ -36,6 +36,7 @@ async function runMatrix({ label, relField, schema, setup, absence = 'readableVi
 		return v != null && !(Array.isArray(v) && v.length === 0)
 	}).map((p: any) => p.name).sort()
 	const allParentNames = names(readRes)
+	const isToMany = readRes.some((p: any) => Array.isArray(p[relField]))
 
 	const q = gql`query ($filter: ParentWhere) { listParent(filter: $filter, orderBy: [{ name: asc }]) { name } }`
 	const match = async (filter: any) =>
@@ -56,7 +57,8 @@ async function runMatrix({ label, relField, schema, setup, absence = 'readableVi
 	// Semantic 2: relation filters operate on the readable view of the relation.
 	expect(isNullFalse, `${label} isNull:false must equal hasReadable`).toEqual(hasReadable)
 	expect(positive, `${label} label=x must equal hasReadable`).toEqual(hasReadable)
-	expect(notAbsenceAndPositive, `${label} NOT(absence AND positive) must equal hasReadable`).toEqual(hasReadable)
+	// Without a readable row the positive condition does not hold, so its negation does; a to-many relation is about its rows.
+	expect(notAbsenceAndPositive, `${label} NOT(absence AND positive)`).toEqual(isToMany ? hasReadable : allParentNames)
 	expect(notAbsenceOrPositive, `${label} NOT(absence OR positive) must be empty`).toEqual([])
 	if (absence === 'never') {
 		expect(isNullTrue, `${label} isNull:true never matches`).toEqual([])

@@ -91,10 +91,11 @@ test('through-only target inside a not branch of a root filter resolves at neste
         }`,
 		executes: [
 			{
-				sql: SQL`select "root_"."title" as "root_title", "root_"."id" as "root_id" 
-from "public"."article" as "root_" left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id" 
-where not(case when coalesce("root_author"."disclosed" = ?, false) then "root_author"."secret" = ? end)`,
-				parameters: [true, 'shh'],
+				sql: SQL`
+select "root_"."title" as "root_title", "root_"."id" as "root_id" from "public"."article" as "root_"
+left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"
+where not("root_author"."secret" = ? and coalesce("root_author"."disclosed" = ?, false))`,
+				parameters: ['shh', true],
 				response: {
 					rows: [
 						{ root_id: testUuid(1), root_title: 'Article A' },

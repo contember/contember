@@ -10,16 +10,18 @@ namespace CardModel {
 	export const cardWithId = acl.createRole('cardWithId')
 	export const ownerOfAnyStamp = acl.createRole('ownerOfAnyStamp')
 	export const someStamps = acl.createRole('someStamps')
+	export const maskedRemark = acl.createRole('maskedRemark')
 	export const groupOfAnyStamp = acl.createRole('groupOfAnyStamp')
-	const all = [ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp, someStamps]
+	const all = [ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp, someStamps, maskedRemark]
 
-	@acl.allow([cardOfOwner, cardWithId, someStamps, groupOfAnyStamp], { read: true })
+	@acl.allow([cardOfOwner, cardWithId, someStamps, groupOfAnyStamp, maskedRemark], { read: true })
 	@acl.allow(ownerOfCard, { when: { card: { id: { isNull: false } } }, read: true })
 	@acl.allow(ownerOfAnyStamp, { when: { stamps: { id: { notIn: [] } } }, read: true })
 	export class Owner {
 		name = def.stringColumn().notNull().unique()
 		card = def.oneHasOneInverse(Card, 'owner')
 		stamps = def.oneHasMany(Stamp, 'owner')
+		remarks = def.oneHasMany(Remark, 'owner')
 		notes = def.oneHasMany(Note, 'owner')
 		group = def.manyHasOne(Group, 'owners')
 	}
@@ -54,6 +56,15 @@ namespace CardModel {
 		text = def.stringColumn()
 		owner = def.manyHasOne(Owner, 'stamps')
 	}
+
+	@def.View(`SELECT NULL::uuid AS id, name AS text, NULL::text AS state, id AS owner_id FROM owner WHERE name <> 'nothing'`)
+	@acl.allow(maskedRemark, { read: ['id', 'state', 'owner'] })
+	@acl.allow(maskedRemark, { when: { state: { eq: 'ok' } }, read: ['text'] })
+	export class Remark {
+		text = def.stringColumn()
+		state = def.stringColumn()
+		owner = def.manyHasOne(Owner, 'remarks')
+	}
 }
 
 describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: false }])(
@@ -64,7 +75,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 
 		beforeAll(async () => {
 			tester = await createTester({ ...createSchema(CardModel), settings: { content: { useExistsInHasManyFilter } } })
-			for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp', 'someStamps', 'groupOfAnyStamp']) {
+			for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp', 'someStamps', 'groupOfAnyStamp', 'maskedRemark']) {
 				const email = `view-${role.toLowerCase()}-${useExistsInHasManyFilter}-${Date.now()}@example.com`
 				const identityId = await tester.tenant.signUp(email)
 				tokens.set(role, await tester.tenant.signIn(email))
@@ -163,6 +174,21 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 				stamps: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: { name: 'without id' } }],
 				notes: [{ text: 'with id' }, { text: 'without id' }],
 			})
+		})
+
+		test('a value the role may not read is not told by a row without an id', async () => {
+			const answers = async (text: string) =>
+				await read(
+					'maskedRemark',
+					`{
+					near: listOwner(filter: { remarks: { not: { text: { eq: "${text}" } } } }, orderBy: [{ name: asc }]) { name }
+					filled: listOwner(filter: { remarks: { not: { or: [{ text: { eq: "${text}" } }, { text: { isNull: true } }] } } }, orderBy: [{ name: asc }]) { name }
+					far: listOwner(filter: { notes: { owner: { not: { remarks: { text: { eq: "${text}" } } } } } }, orderBy: [{ name: asc }]) { name }
+				}`,
+				)
+			const other = await answers('nobody')
+			expect(await answers('with id')).toEqual(other)
+			expect(await answers('without id')).toEqual(other)
 		})
 	},
 )

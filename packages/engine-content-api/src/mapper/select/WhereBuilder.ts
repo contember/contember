@@ -346,7 +346,7 @@ export class WhereBuilder {
 					joinCondition: fieldGuardCondition(fieldGuard),
 				})
 
-				const targetRow: RowIdentifier = [targetPath.alias, targetEntity.primaryColumn]
+				const targetRow: RowIdentifier = [targetPath.alias, joinedColumn(context)]
 				const hopArgs = { entity: targetEntity, path: targetPath, where: relationWhere, joinList, allowManyJoin, negated }
 				if (context.type === 'oneHasMany' || context.type === 'manyHasManyOwning' || context.type === 'manyHasManyInverse') {
 					return holdsOnReadable(clause => this.buildRecursive({ ...hopArgs, conditionBuilder: clause, listRow: targetRow }))
@@ -432,7 +432,7 @@ export class WhereBuilder {
 								where: relationWhere,
 								callback: cb => qb.where(clause => cb(clause)),
 								allowManyJoin: true,
-								listRow: [targetPath.alias, context.targetEntity.primaryColumn],
+								listRow: [targetPath.alias, joinedColumn(context)],
 							})
 						}
 						const readable = fieldGuardCondition(fieldGuard)
@@ -707,6 +707,12 @@ const combineNullCellValues = (operands: readonly NullCellValue[], operator: 'an
 
 /** The primary column of a joined row. */
 type RowIdentifier = readonly [alias: string, column: string]
+
+/** The column of the related row that is never null where a row was joined. A row of a view may have no id. */
+const joinedColumn = (context: Model.AnyRelationContext): string =>
+	context.targetEntity.view && (context.type === 'oneHasMany' || context.type === 'oneHasOneInverse')
+		? context.targetRelation.joiningColumn.columnName
+		: context.targetEntity.primaryColumn
 
 const formatRow = (row: RowIdentifier): string => row.map(wrapIdentifier).join('.')
 

@@ -24,19 +24,23 @@ export class RemoveProjectMemberMutationResolver implements MutationResolvers {
 		if (!project) {
 			return createProjectNotFoundResponse('PROJECT_NOT_FOUND', projectSlug)
 		}
-		const memberships = await this.projectMemberManager.getStoredProjectsMemberships(
-			context.db,
-			{ id: project.id },
-			{ id: identityId },
-			context.permissionContext.createAccessVerifier(projectScope),
-		)
-		await context.requireAccess({
-			scope: projectScope,
-			action: PermissionActions.PROJECT_REMOVE_MEMBER(memberships),
-			message: 'You are not allowed to remove a project member',
-		})
-
-		const result = await this.projectMemberManager.removeProjectMember(context.db, project.id, identityId)
+		// Authorized per stored membership: a manager limited to some roles removes only those and leaves the rest.
+		const memberships = await this.projectMemberManager.getStoredProjectsMemberships(context.db, { id: project.id }, { id: identityId }, undefined)
+		const removableRoles: string[] = []
+		for (const membership of memberships) {
+			if (await context.isAllowed({ scope: projectScope, action: PermissionActions.PROJECT_REMOVE_MEMBER([membership]) })) {
+				removableRoles.push(membership.role)
+			}
+		}
+		if (memberships.length > 0 && removableRoles.length === 0) {
+			await context.requireAccess({
+				scope: projectScope,
+				action: PermissionActions.PROJECT_REMOVE_MEMBER(memberships),
+				message: 'You are not allowed to remove a project member',
+			})
+		}
+		// Always scoped to the checked roles, so a membership added concurrently is not removed unchecked.
+		const result = await this.projectMemberManager.removeProjectMember(context.db, project.id, identityId, removableRoles)
 
 		if (!result.ok) {
 			return createErrorResponse(result.error, result.errorMessage)

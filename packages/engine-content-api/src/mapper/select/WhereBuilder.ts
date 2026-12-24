@@ -1,6 +1,7 @@
 import { isIt } from '../../utils'
 import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import { Input, Model } from '@contember/schema'
+import deepEqual from 'fast-deep-equal'
 import { guardedConditionPathSegment, hopPathSegment, Path, PathFactory } from './Path'
 import { JoinBuilder } from './JoinBuilder'
 import { ConditionBuilder } from './ConditionBuilder'
@@ -21,7 +22,14 @@ import { isWhere, MASKED_CELL_KEY, MaskedCell, parseMaskedCells, splitReadGuard 
  * guard (see `READ_GUARD_KEY`). The guard is compiled into the hop's table source, so an unreadable target row is
  * absent. Where that would not read the same (see `readsHiddenAsAbsent`), the guard is tested next to the conditions instead.
  */
-type RelationHop = { where: Input.OptionalWhere; guard: Input.OptionalWhere; fieldGuard: Input.OptionalWhere; path: Path }
+type RelationHop = {
+	where: Input.OptionalWhere
+	guard: Input.OptionalWhere
+	/** The guard as a restriction of the target rows, empty where it holds on every row there is. */
+	rowGuard: Input.OptionalWhere
+	fieldGuard: Input.OptionalWhere
+	path: Path
+}
 
 type RecursiveArgs = {
 	conditionBuilder: SqlConditionBuilder
@@ -266,13 +274,20 @@ export class WhereBuilder {
 
 			let testsThisRow = true
 			const targetPath = path.for(fieldName)
-			const hop = (): RelationHop => {
+			const hop = (targetEntity: Model.Entity): RelationHop => {
 				if (!this.isOptionalWhere(fieldWhere)) {
 					throw new Error(`WhereBuilder: ${entity.name}::${fieldName} expects a relation where`)
 				}
 				const { guard, fieldGuard, where: relationWhere } = splitReadGuard(fieldWhere)
-				const guards = { row: Object.keys(guard).length > 0, field: Object.keys(fieldGuard).length > 0 }
-				return { guard, fieldGuard, where: relationWhere, path: guards.row || guards.field ? path.for(hopPathSegment(fieldName, guards)) : targetPath }
+				const rowGuard = holdsOnEveryRow(guard, targetEntity) ? {} : guard
+				const guards = { row: Object.keys(rowGuard).length > 0, field: Object.keys(fieldGuard).length > 0 }
+				return {
+					guard,
+					rowGuard,
+					fieldGuard,
+					where: relationWhere,
+					path: guards.row || guards.field ? path.for(hopPathSegment(fieldName, guards)) : targetPath,
+				}
 			}
 			// No related row is readable through a masked relation field: no condition on the hop holds where its field guard does not.
 			const fieldGuardCondition = (fieldGuard: Input.OptionalWhere): Literal | undefined =>
@@ -294,7 +309,7 @@ export class WhereBuilder {
 
 			const joinedWhere = (context: Model.AnyRelationContext): SqlConditionBuilder => {
 				const { targetEntity, relation, entity } = context
-				const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+				const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(targetEntity)
 				if (Object.keys(relationWhere).length === 0) {
 					const fieldReadable = fieldGuardCondition(fieldGuard)
 					return fieldReadable === undefined ? conditionBuilder : conditionBuilder.with(fieldReadable)
@@ -342,7 +357,7 @@ export class WhereBuilder {
 					path: targetPath,
 					entity,
 					relationName: relation.name,
-					targetSource: this.createGuardedSource(targetEntity, targetPath, guard),
+					targetSource: this.createGuardedSource(targetEntity, targetPath, rowGuard),
 					joinCondition: fieldGuardCondition(fieldGuard),
 				})
 
@@ -369,14 +384,14 @@ export class WhereBuilder {
 					if (allowManyJoin && !this.useExistsInHasManyFilter) {
 						return joinedWhere(context)
 					}
-					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
 					return existsIfReadable(
 						fieldGuard,
 						this.createManyHasManySubquery(
 							[tableName, entity.primaryColumn],
 							relationWhere,
-							guard,
+							rowGuard,
 							context.targetEntity,
 							context.targetRelation.joiningTable,
 							'inverse',
@@ -388,14 +403,14 @@ export class WhereBuilder {
 					if (allowManyJoin && !this.useExistsInHasManyFilter) {
 						return joinedWhere(context)
 					}
-					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
 					return existsIfReadable(
 						fieldGuard,
 						this.createManyHasManySubquery(
 							[tableName, entity.primaryColumn],
 							relationWhere,
-							guard,
+							rowGuard,
 							context.targetEntity,
 							context.relation.joiningTable,
 							'owning',
@@ -407,7 +422,7 @@ export class WhereBuilder {
 					if (allowManyJoin && !this.useExistsInHasManyFilter) {
 						return joinedWhere(context)
 					}
-					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+					const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
 					if (this.hasRootIsNull(relationWhere, context.targetEntity)) {
 						// The null-extended row of the LEFT JOIN makes a parent without children match a column `isNull`.
@@ -443,7 +458,7 @@ export class WhereBuilder {
 							entity: context.targetEntity,
 							path: targetPath,
 							where: relationWhere,
-							guard,
+							guard: rowGuard,
 							callback: cb => qb.where(clause => cb(clause)),
 							allowManyJoin: true,
 						}),
@@ -695,6 +710,11 @@ const isEmptyCondition = (condition: object): boolean =>
 /** Whether a `not` stands next to the fields of the where, not inside the condition of one column. */
 const hasNegation = (where: Input.OptionalWhere): boolean =>
 	!!where.not || [...where.and ?? [], ...where.or ?? []].some(it => !!it && hasNegation(it))
+
+/** Whether a rule holds on every row there is: it does where it only needs one, or offers that as an alternative. */
+const holdsOnEveryRow = (rule: Input.OptionalWhere, entity: Model.Entity): boolean =>
+	deepEqual(rule, { [entity.primary]: { isNull: false } })
+	|| (rule.or ?? []).some(it => !!it && Object.keys(rule).length === 1 && holdsOnEveryRow(it, entity))
 
 export type WhereJoinDefinition = { path: Path; entity: Model.Entity; relationName: string; targetSource?: Literal; joinCondition?: Literal }
 

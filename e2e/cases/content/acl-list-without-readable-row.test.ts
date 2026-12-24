@@ -18,6 +18,13 @@ namespace TagModel {
 	export class Post {
 		tag = def.manyHasOne(Tag, 'posts')
 		comments = def.oneHasMany(Comment, 'post')
+		likes = def.manyHasMany(Like, 'posts')
+	}
+
+	@acl.allow([reader, maskedReader], { when: { state: { eq: 'ok' } }, read: true })
+	export class Like {
+		state = def.stringColumn().notNull()
+		posts = def.manyHasManyInverse(Post, 'likes')
 	}
 
 	@acl.allow(reader, { when: { state: { eq: 'ok' } }, read: true })
@@ -54,11 +61,15 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			}
 			for (const states of [[], ['ok'], ['hidden'], ['ok', 'hidden']]) {
 				const comments = states.map(state => `{ create: { state: "${state}", text: "a", author: { create: { state: "ok", name: "b" } } } }`).join(', ')
+				const likes = states.map(state => `{ create: { state: "${state}" } }`).join(', ')
 				const response = await tester(
-					`mutation { createTag(data: { label: "${states.join('+') || 'none'}", posts: [{ create: { comments: [${comments}] } }] }) { ok } }`,
+					`mutation { createTag(data: { label: "${
+						states.join('+') || 'none'
+					}", posts: [{ create: { comments: [${comments}], likes: [${likes}] } }] }) { ok } }`,
 				).expect(200)
 				expect(response.body.data.createTag.ok).toBe(true)
 			}
+			await tester('mutation { createTag(data: { label: "empty" }) { ok } }').expect(200)
 		})
 
 		const labels = async (role: string, filter: string) => {
@@ -68,8 +79,22 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 		}
 
 		test('a post without a readable comment', async () => {
-			expect(await labels('reader', '{ posts: { not: { comments: { id: { isNull: false } } } } }')).toEqual(['hidden', 'none'])
-			expect(await labels('reader', '{ posts: { comments: { id: { isNull: false } } } }')).toEqual(['ok', 'ok+hidden'])
+			const withPost = (filter: string) => `{ and: [{ posts: { id: { isNull: false } } }, { posts: ${filter} }] }`
+			expect(await labels('reader', withPost('{ not: { comments: { id: { isNull: false } } } }'))).toEqual(['hidden', 'none'])
+			expect(await labels('reader', withPost('{ comments: { id: { isNull: false } } }'))).toEqual(['ok', 'ok+hidden'])
+		})
+
+		test.if(useExistsInHasManyFilter)('a post without a readable comment of a value', async () => {
+			expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "a" } } } } }')).toEqual(['hidden', 'none'])
+			expect(await labels('reader', '{ posts: { not: { comments: { text: { startsWith: "a" } } } } }')).toEqual(['hidden', 'none'])
+			expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "b" } } } } }')).toEqual(['hidden', 'none', 'ok', 'ok+hidden'])
+			expect(await labels('reader', '{ posts: { not: { not: { comments: { text: { eq: "a" } } } } } }')).toEqual(['ok', 'ok+hidden'])
+			expect(await labels('reader', '{ posts: { not: { comments: { author: { name: { eq: "b" } } } } } }')).toEqual(['hidden', 'none'])
+		})
+
+		test.if(useExistsInHasManyFilter)('the same over a many-to-many list', async () => {
+			expect(await labels('reader', '{ posts: { not: { likes: { state: { eq: "ok" } } } } }')).toEqual(['hidden', 'none'])
+			expect(await labels('reader', '{ posts: { not: { likes: { id: { isNull: false } } } } }')).toEqual(['hidden', 'none'])
 		})
 
 		test('a missing comment is not a comment by somebody else', async () => {
@@ -78,7 +103,9 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 		})
 
 		test('a post without any comment, for a role that reads them all but not their text', async () => {
-			expect(await labels('maskedReader', '{ posts: { not: { comments: { id: { isNull: false } } } } }')).toEqual(['none'])
+			expect(
+				await labels('maskedReader', '{ and: [{ posts: { id: { isNull: false } } }, { posts: { not: { comments: { id: { isNull: false } } } } }] }'),
+			).toEqual(['none'])
 		})
 	},
 )

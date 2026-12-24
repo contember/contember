@@ -7,14 +7,15 @@ import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@co
 namespace TagModel {
 	export const reader = acl.createRole('reader')
 	export const maskedReader = acl.createRole('maskedReader')
+	export const liveReader = acl.createRole('liveReader')
 
-	@acl.allow([reader, maskedReader], { read: true })
+	@acl.allow([reader, maskedReader, liveReader], { read: true })
 	export class Tag {
 		label = def.stringColumn().notNull().unique()
 		posts = def.oneHasMany(Post, 'tag')
 	}
 
-	@acl.allow([reader, maskedReader], { read: true })
+	@acl.allow([reader, maskedReader, liveReader], { read: true })
 	export class Post {
 		tag = def.manyHasOne(Tag, 'posts')
 		comments = def.oneHasMany(Comment, 'post')
@@ -28,11 +29,14 @@ namespace TagModel {
 	}
 
 	@acl.allow(reader, { when: { state: { eq: 'ok' } }, read: true })
+	@acl.allow(liveReader, { when: { deletedBy: { isNull: true } }, read: true })
 	@acl.allow(maskedReader, { read: ['id', 'state', 'post'] })
 	@acl.allow(maskedReader, { when: { state: { eq: 'ok' } }, read: ['text'] })
 	export class Comment {
 		state = def.stringColumn().notNull()
 		text = def.stringColumn().notNull()
+		note = def.stringColumn()
+		deletedBy = def.stringColumn()
 		post = def.manyHasOne(Post, 'comments')
 		author = def.manyHasOne(Author)
 	}
@@ -53,14 +57,18 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 
 		beforeAll(async () => {
 			tester = await createTester({ ...createSchema(TagModel), settings: { content: { useExistsInHasManyFilter } } })
-			for (const role of ['reader', 'maskedReader']) {
+			for (const role of ['reader', 'maskedReader', 'liveReader']) {
 				const email = `lists-${role.toLowerCase()}-${useExistsInHasManyFilter}-${Date.now()}@example.com`
 				const identityId = await tester.tenant.signUp(email)
 				tokens.set(role, await tester.tenant.signIn(email))
 				await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role, variables: [] })
 			}
 			for (const states of [[], ['ok'], ['hidden'], ['ok', 'hidden']]) {
-				const comments = states.map(state => `{ create: { state: "${state}", text: "a", author: { create: { state: "ok", name: "b" } } } }`).join(', ')
+				const comments = states.map(state =>
+					`{ create: { state: "${state}", text: "a", note: "n", ${
+						state === 'hidden' ? 'deletedBy: "x", ' : ''
+					}author: { create: { state: "ok", name: "b" } } } }`
+				).join(', ')
 				const likes = states.map(state => `{ create: { state: "${state}" } }`).join(', ')
 				const response = await tester(
 					`mutation { createTag(data: { label: "${
@@ -90,6 +98,14 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "b" } } } } }')).toEqual(['hidden', 'none', 'ok', 'ok+hidden'])
 			expect(await labels('reader', '{ posts: { not: { not: { comments: { text: { eq: "a" } } } } } }')).toEqual(['ok', 'ok+hidden'])
 			expect(await labels('reader', '{ posts: { not: { comments: { author: { name: { eq: "b" } } } } } }')).toEqual(['hidden', 'none'])
+		})
+
+		test.if(useExistsInHasManyFilter)('a rule that holds without a comment too', async () => {
+			// a missing value is met by a post without a readable comment, so its negation is not
+			expect(await labels('liveReader', '{ posts: { comments: { note: { isNull: true } } } }')).toEqual(['hidden', 'none'])
+			expect(await labels('liveReader', '{ posts: { not: { comments: { note: { isNull: true } } } } }')).toEqual(['ok', 'ok+hidden'])
+			expect(await labels('liveReader', '{ not: { posts: { not: { comments: { note: { isNull: true } } } } } }')).toEqual(['empty', 'hidden', 'none'])
+			expect(await labels('liveReader', '{ posts: { not: { comments: { text: { eq: "a" } } } } }')).toEqual(['hidden', 'none'])
 		})
 
 		test.if(useExistsInHasManyFilter)('the same over a many-to-many list', async () => {

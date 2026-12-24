@@ -113,6 +113,12 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(await labels('reader', '{ posts: { not: { likes: { id: { isNull: false } } } } }')).toEqual(['hidden', 'none'])
 		})
 
+		test('a post whose every comment has a value: a hidden comment answers like none', async () => {
+			const found = await labels('reader', '{ posts: { not: { comments: { not: { text: { eq: "a" } } } } } }')
+			expect(found).toContain('ok')
+			expect(found.includes('hidden')).toBe(found.includes('none'))
+		})
+
 		test('a missing comment is not a comment by somebody else', async () => {
 			expect(await labels('reader', '{ posts: { comments: { not: { author: { name: { eq: "a" } } } } } }')).toEqual(['ok', 'ok+hidden'])
 			expect(await labels('reader', '{ posts: { comments: { not: { author: { name: { eq: "b" } } } } } }')).toEqual([])

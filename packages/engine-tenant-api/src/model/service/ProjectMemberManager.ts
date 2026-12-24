@@ -15,6 +15,8 @@ import { Acl, ProjectRole } from '@contember/schema'
 import { Response } from '../utils/Response.js'
 import { DatabaseContext } from '../utils/index.js'
 
+type MembershipAction = typeof PermissionActions.PROJECT_VIEW_MEMBER | typeof PermissionActions.PROJECT_UPDATE_MEMBER
+
 export class ProjectMemberManager {
 	async addProjectMember(
 		dbContext: DatabaseContext,
@@ -90,6 +92,26 @@ export class ProjectMemberManager {
 		return await this.filterMemberships(memberships, verifier)
 	}
 
+	/**
+	 * `unlisted` are the memberships stored with an empty variable: listed to nobody, but still in effect.
+	 * They come without that variable and with the values the caller may manage, not view, as the caller cannot know what to send back.
+	 */
+	async getMembershipsForUpdate(
+		dbContext: DatabaseContext,
+		project: { id: string },
+		identity: { id: string },
+		verifier: AccessVerifier,
+	): Promise<{ visible: readonly Acl.Membership[]; unlisted: readonly Acl.Membership[] }> {
+		const stored = await this.getStoredProjectsMemberships(dbContext, project, identity, undefined)
+		const unlisted = stored
+			.filter(it => it.variables.some(it => it.values.length === 0))
+			.map(it => ({ ...it, variables: it.variables.filter(it => it.values.length > 0) }))
+		return {
+			visible: await this.filterMemberships(stored, verifier),
+			unlisted: await this.filterMemberships(unlisted, verifier, PermissionActions.PROJECT_UPDATE_MEMBER),
+		}
+	}
+
 	private getImplicitProjectMemberships(identity: { id: string; roles?: readonly string[] }): readonly Acl.Membership[] {
 		if (identity.roles?.includes(TenantRole.SUPER_ADMIN) || identity.roles?.includes(TenantRole.PROJECT_ADMIN)) {
 			return [{ role: ProjectRole.ADMIN, variables: [] }]
@@ -122,15 +144,16 @@ export class ProjectMemberManager {
 	private async filterMemberships<T extends Acl.Membership>(
 		memberships: readonly T[],
 		verifier: AccessVerifier,
+		createAction: MembershipAction = PermissionActions.PROJECT_VIEW_MEMBER,
 	): Promise<T[]> {
 		const filteredMemberships: T[] = []
 		nextMembership: for (const membership of memberships) {
-			if (!(await verifier(PermissionActions.PROJECT_VIEW_MEMBER([{ role: membership.role, variables: [] }])))) {
+			if (!(await verifier(createAction([{ role: membership.role, variables: [] }])))) {
 				continue
 			}
 			const variables: { values: Acl.MembershipVariable['values']; name: string }[] = []
 			for (const variable of membership.variables) {
-				const values = await this.filterProjectMembershipVariableValues(membership, variable, verifier)
+				const values = await this.filterProjectMembershipVariableValues(membership, variable, verifier, createAction)
 				if (values.length === 0) {
 					continue nextMembership
 				}
@@ -146,6 +169,7 @@ export class ProjectMemberManager {
 		membership: Acl.Membership,
 		variable: Acl.MembershipVariable,
 		verifier: AccessVerifier,
+		createAction: MembershipAction,
 	): Promise<Acl.MembershipVariable['values']> {
 		const values = await Promise.all(
 			variable.values.map(async (value): Promise<string | null> => {
@@ -159,7 +183,7 @@ export class ProjectMemberManager {
 					],
 				}
 
-				if (!(await verifier(PermissionActions.PROJECT_VIEW_MEMBER([subMembership])))) {
+				if (!(await verifier(createAction([subMembership])))) {
 					return null
 				}
 				return value

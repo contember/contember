@@ -14,16 +14,20 @@ export const createAppendMembershipVariables = (memberships: readonly Acl.Member
 	}))
 }
 
+/** The caller cannot know what an unlisted membership holds, so leaving out its role or its variable is not a removal. */
 export const createMembershipModification = (
 	oldMemberships: readonly Acl.Membership[],
+	unlistedMemberships: readonly Acl.Membership[],
 	newMemberships: readonly Acl.Membership[],
 ): MembershipUpdateInput[] => {
 	const input: MembershipUpdateInput[] = []
 	for (const membership of newMemberships) {
-		const old = oldMemberships.find(it => it.role === membership.role)
+		const visible = oldMemberships.find(it => it.role === membership.role)
+		const old = visible ?? unlistedMemberships.find(it => it.role === membership.role)
 		// An emptied variable means the caller takes the role away, the same as leaving the role out.
-		const isEmptied = membership.variables.some(it => it.values.length === 0)
-			|| old?.variables.some(({ name }) => !membership.variables.some(it => it.name === name))
+		const emptied = membership.variables.filter(it => it.values.length === 0)
+		const isEmptied = emptied.length > 0
+			|| visible?.variables.some(({ name }) => !membership.variables.some(it => it.name === name))
 		if (!old) {
 			input.push({
 				role: membership.role,
@@ -31,7 +35,10 @@ export const createMembershipModification = (
 				variables: createMembershipVariablePatch([], membership.variables),
 			})
 		} else if (isEmptied) {
-			input.push(createMembershipRemoval(old))
+			const removal = createMembershipRemoval(old)
+			// An emptied variable that `old` does not have is still checked by the ACL.
+			const others = emptied.filter(({ name }) => !old.variables.some(it => it.name === name))
+			input.push({ ...removal, variables: [...removal.variables, ...createMembershipVariablePatch([], others)] })
 		} else {
 			input.push({
 				role: membership.role,

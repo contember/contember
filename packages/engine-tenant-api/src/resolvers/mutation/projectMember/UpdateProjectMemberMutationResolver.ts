@@ -36,13 +36,13 @@ export class UpdateProjectMemberMutationResolver implements MutationResolvers {
 		if (!project) {
 			return createProjectNotFoundResponse('PROJECT_NOT_FOUND', projectSlug)
 		}
-		const visibleMemberships = await this.projectMemberManager.getStoredProjectsMemberships(
+		const { visible, unlisted } = await this.projectMemberManager.getMembershipsForUpdate(
 			context.db,
 			{ id: project.id },
 			{ id: identityId },
 			context.permissionContext.createAccessVerifier(projectScope),
 		)
-		const membershipPatch = createMembershipModification(visibleMemberships, memberships)
+		const membershipPatch = createMembershipModification(visible, unlisted, memberships)
 
 		const aclMemberships: Acl.Membership[] = membershipPatch.map(it => ({
 			role: it.role,

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Acl, Input, Model } from '@contember/schema'
 import { VariableInjector } from './VariableInjector'
 import { EvaluatedPredicateReplacer } from './EvaluatedPredicateReplacer'
@@ -62,6 +63,19 @@ export class PredicateFactory {
 		const rowLevelField = getRowLevelPredicatePseudoField(entity)
 		const permissions = perms[entity.name]?.operations?.[operation]
 		return permissions?.[fieldName] !== permissions?.[rowLevelField]
+	}
+
+	/** Whether the role may run the operation in a mutation of its own, not only over a relation. */
+	public isAllowedAtRoot(entity: Model.Entity, operation: Acl.Operation): boolean {
+		return !this.permissions[entity.name]?.operations.noRoot?.includes(operation)
+	}
+
+	/** Whether the fields have the same permission in a mutation of its own as over a relation. */
+	public isSameAtRoot(entity: Model.Entity, operation: Acl.Operation.update | Acl.Operation.create, fields: string[]): boolean {
+		return isDeepStrictEqual(
+			this.create(entity, operation, fields, undefined, true),
+			this.create(entity, operation, fields, undefined, false),
+		)
 	}
 
 	/** Delete predicates are not context-aware — through-permission support is scoped to read operations only. */

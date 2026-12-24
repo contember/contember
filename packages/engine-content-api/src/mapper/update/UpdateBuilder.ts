@@ -67,7 +67,10 @@ export class UpdateBuilder {
 		if (this.predicateFields.length === 0) {
 			return true
 		}
-		const predicate = this.predicateFactory.create(this.entity, Acl.Operation.update, this.predicateFields, undefined, isRoot)
+		return await this.verifyRow(mapper, this.predicateFactory.create(this.entity, Acl.Operation.update, this.predicateFields, undefined, isRoot))
+	}
+
+	public async verifyRow(mapper: Mapper, predicate: Input.OptionalWhere): Promise<boolean> {
 		if (Object.keys(predicate).length === 0) {
 			return true
 		}

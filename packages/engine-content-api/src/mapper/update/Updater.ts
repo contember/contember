@@ -16,12 +16,14 @@ import { UpdateBuilder } from './UpdateBuilder'
 import { rowDataToFieldValues } from '../ColumnValue'
 import { MapperInput } from '../types'
 import { PredicatesInjector } from '../../acl'
+import { RelatedRowPredicateFactory } from './RelatedRowPredicateFactory'
 
 export class Updater {
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly updateBuilderFactory: UpdateBuilderFactory,
 		private readonly predicatesInjector: PredicatesInjector,
+		private readonly relatedRowPredicateFactory: RelatedRowPredicateFactory,
 	) {}
 
 	public async update(
@@ -74,7 +76,10 @@ export class Updater {
 		if (!result.executed) {
 			// direct update was not invoked, so its predicates never reached the database
 			if (!(await updateBuilder.verifyPredicates(mapper, isRoot))) {
-				return [new MutationNoResultError([])]
+				const predicate = this.relatedRowPredicateFactory.create(entity, data, isRoot)
+				if (predicate === undefined || !(await updateBuilder.verifyRow(mapper, predicate))) {
+					return [new MutationNoResultError([])]
+				}
 			}
 			if (filter && Object.keys(filter).length > 0) {
 				// direct update was not invoked, but we still need to check if the row matches the filter

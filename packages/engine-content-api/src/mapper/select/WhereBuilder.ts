@@ -711,10 +711,14 @@ const isEmptyCondition = (condition: object): boolean =>
 const hasNegation = (where: Input.OptionalWhere): boolean =>
 	!!where.not || [...where.and ?? [], ...where.or ?? []].some(it => !!it && hasNegation(it))
 
-/** Whether a rule holds on every row there is: it does where it only needs one, or offers that as an alternative. */
+/**
+ * Whether a rule holds on every row there is: it does where it only needs one, or offers that as an alternative. A row of
+ * a view may have no id.
+ */
 const holdsOnEveryRow = (rule: Input.OptionalWhere, entity: Model.Entity): boolean =>
-	deepEqual(rule, { [entity.primary]: { isNull: false } })
-	|| (rule.or ?? []).some(it => !!it && Object.keys(rule).length === 1 && holdsOnEveryRow(it, entity))
+	!entity.view
+	&& (deepEqual(rule, { [entity.primary]: { isNull: false } })
+		|| (rule.or ?? []).some(it => !!it && Object.keys(rule).length === 1 && holdsOnEveryRow(it, entity)))
 
 export type WhereJoinDefinition = { path: Path; entity: Model.Entity; relationName: string; targetSource?: Literal; joinCondition?: Literal }
 

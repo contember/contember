@@ -44,6 +44,23 @@ namespace ReceptionModel {
 	}
 }
 
+namespace ContactModel {
+	export const reader = acl.createRole('reader')
+
+	@acl.allow(reader, { read: true })
+	export class Customer {
+		name = def.stringColumn().notNull().unique()
+		contacts = def.oneHasMany(Contact, 'customer')
+	}
+
+	@def.View(`SELECT CASE WHEN name = 'hidden' THEN NULL ELSE id END AS id, name, id AS customer_id FROM customer`)
+	@acl.allow(reader, { when: { id: { isNull: false } }, read: true })
+	export class Contact {
+		name = def.stringColumn()
+		customer = def.manyHasOne(Customer, 'contacts')
+	}
+}
+
 const readable: Record<string, string[]> = {
 	doctors: ['a doctor ok', 'b doctor no', 'c plain ok'],
 	readyDoctors: ['a doctor ok'],
@@ -137,5 +154,26 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(data.all.map((it: { label: string }) => it.label)).toEqual(order(['1', '2', '3', '4']))
 			expect(data.page.edges.map((it: { node: { label: string } }) => it.node.label)).toEqual(order(['1', '2', '3', '4']).slice(0, 2))
 		})
+	},
+)
+
+test.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: false }])(
+	'a rule that only needs a row still hides a row of a view without an id, useExistsInHasManyFilter: $useExistsInHasManyFilter',
+	async ({ useExistsInHasManyFilter }) => {
+		const tester = await createTester({ ...createSchema(ContactModel), settings: { content: { useExistsInHasManyFilter } } })
+		const email = `contact-${useExistsInHasManyFilter}-${Date.now()}@example.com`
+		const identityId = await tester.tenant.signUp(email)
+		const authorizationToken = await tester.tenant.signIn(email)
+		await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role: 'reader', variables: [] })
+		await tester(`mutation { a: createCustomer(data: { name: "hidden" }) { ok } b: createCustomer(data: { name: "visible" }) { ok } }`).expect(200)
+
+		const response = await tester(
+			`{
+				hidden: listCustomer(filter: { contacts: { name: { eq: "hidden" } } }) { name }
+				visible: listCustomer(filter: { contacts: { name: { eq: "visible" } } }) { name }
+			}`,
+			{ authorizationToken },
+		).expect(200)
+		expect(response.body.data).toEqual({ hidden: [], visible: [{ name: 'visible' }] })
 	},
 )

@@ -341,7 +341,7 @@ export class WhereBuilder {
 					const plainPath = path.for(guardedConditionPathSegment(fieldName))
 					joinList.push({ path: plainPath, entity, relationName: relation.name })
 					const row = { entity: targetEntity, path: plainPath, joinList }
-					const targetRow: OptionalRow | undefined = isToMany ? [plainPath.alias, targetEntity.primaryColumn] : optionalRow
+					const targetRow: OptionalRow | undefined = isToMany ? [plainPath.alias, joinedColumn(context)] : optionalRow
 					const rowReadable = this.compileGuard({ ...row, guard, optionalRow: isToMany ? undefined : optionalRow })
 					const fieldReadable = fieldGuardCondition(fieldGuard)
 					const args = { ...row, where: relationWhere, allowManyJoin, negated, optionalRow: targetRow }
@@ -368,7 +368,7 @@ export class WhereBuilder {
 					joinList,
 					allowManyJoin,
 					negated,
-					optionalRow: isToMany ? [targetPath.alias, targetEntity.primaryColumn] : optionalRow,
+					optionalRow: isToMany ? [targetPath.alias, joinedColumn(context)] : optionalRow,
 				}
 				return isToMany ? this.buildRecursive({ ...args, conditionBuilder }) : testHop(args, readable)
 			}
@@ -443,7 +443,7 @@ export class WhereBuilder {
 								guard,
 								callback: cb => qb.where(clause => cb(clause)),
 								allowManyJoin: true,
-								optionalRow: [targetPath.alias, context.targetEntity.primaryColumn],
+								optionalRow: [targetPath.alias, joinedColumn(context)],
 							}),
 						)
 					}
@@ -724,6 +724,12 @@ export type WhereJoinDefinition = { path: Path; entity: Model.Entity; relationNa
 
 /** The primary column of a row that a LEFT JOIN of a to-many relation may null-extend: the list has no such row. */
 type OptionalRow = readonly [alias: string, column: string]
+
+/** The column of the related row that is never null where a row was joined. A row of a view may have no id. */
+const joinedColumn = (context: Model.AnyRelationContext): string =>
+	context.targetEntity.view && (context.type === 'oneHasMany' || context.type === 'oneHasOneInverse')
+		? context.targetRelation.joiningColumn.columnName
+		: context.targetEntity.primaryColumn
 
 const allOf = (...conditions: (Literal | undefined)[]): Literal | undefined =>
 	SqlConditionBuilder.process(clause => conditions.reduce((it, condition) => condition ? it.with(condition) : it, clause)).getSql() ?? undefined

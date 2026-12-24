@@ -9,9 +9,10 @@ namespace CardModel {
 	export const cardOfOwner = acl.createRole('cardOfOwner')
 	export const cardWithId = acl.createRole('cardWithId')
 	export const ownerOfAnyStamp = acl.createRole('ownerOfAnyStamp')
-	const all = [ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp]
+	export const someStamps = acl.createRole('someStamps')
+	const all = [ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp, someStamps]
 
-	@acl.allow([cardOfOwner, cardWithId], { read: true })
+	@acl.allow([cardOfOwner, cardWithId, someStamps], { read: true })
 	@acl.allow(ownerOfCard, { when: { card: { id: { isNull: false } } }, read: true })
 	@acl.allow(ownerOfAnyStamp, { when: { stamps: { id: { notIn: [] } } }, read: true })
 	export class Owner {
@@ -37,90 +38,109 @@ namespace CardModel {
 	}
 
 	@def.View(`SELECT NULL::uuid AS id, name AS text, id AS owner_id FROM owner WHERE name <> 'nothing'`)
-	@acl.allow(all, { read: true })
+	@acl.allow([ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp], { read: true })
+	@acl.allow(someStamps, { when: { text: { eq: 'with id' } }, read: true })
 	export class Stamp {
 		text = def.stringColumn()
 		owner = def.manyHasOne(Owner, 'stamps')
 	}
 }
 
-describe('a rule over a view whose row has no id', () => {
-	let tester: Awaited<ReturnType<typeof createTester>>
-	const tokens = new Map<string, string>()
+describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: false }])(
+	'a rule over a view whose row has no id, useExistsInHasManyFilter: $useExistsInHasManyFilter',
+	({ useExistsInHasManyFilter }) => {
+		let tester: Awaited<ReturnType<typeof createTester>>
+		const tokens = new Map<string, string>()
 
-	beforeAll(async () => {
-		tester = await createTester(createSchema(CardModel))
-		for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp']) {
-			const email = `view-${role.toLowerCase()}-${Date.now()}@example.com`
-			const identityId = await tester.tenant.signUp(email)
-			tokens.set(role, await tester.tenant.signIn(email))
-			await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role, variables: [] })
-		}
-		for (const name of ['with id', 'without id', 'nothing']) {
-			await tester(`mutation { createNote(data: { text: "${name}", owner: { create: { name: "${name}" } } }) { ok } }`).expect(200)
-		}
-	})
+		beforeAll(async () => {
+			tester = await createTester({ ...createSchema(CardModel), settings: { content: { useExistsInHasManyFilter } } })
+			for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp', 'someStamps']) {
+				const email = `view-${role.toLowerCase()}-${useExistsInHasManyFilter}-${Date.now()}@example.com`
+				const identityId = await tester.tenant.signUp(email)
+				tokens.set(role, await tester.tenant.signIn(email))
+				await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role, variables: [] })
+			}
+			for (const name of ['with id', 'without id', 'nothing']) {
+				await tester(`mutation { createNote(data: { text: "${name}", owner: { create: { name: "${name}" } } }) { ok } }`).expect(200)
+			}
+		})
 
-	const read = async (role: string, query: string) => (await tester(query, { authorizationToken: tokens.get(role) }).expect(200)).body.data
+		const read = async (role: string, query: string) => (await tester(query, { authorizationToken: tokens.get(role) }).expect(200)).body.data
 
-	test('an owner readable by the id of its card stays hidden behind a card without one', async () => {
-		const data = await read(
-			'ownerOfCard',
-			`{
+		test('an owner readable by the id of its card stays hidden behind a card without one', async () => {
+			const data = await read(
+				'ownerOfCard',
+				`{
 				owners: listOwner { name }
 				cards: listCard(orderBy: [{ text: asc }]) { text owner { name } }
 				found: listCard(filter: { owner: { name: { eq: "without id" } } }) { text }
 				others: listCard(filter: { not: { owner: { name: { eq: "with id" } } } }) { text }
 			}`,
-		)
-		expect(data).toEqual({
-			owners: [{ name: 'with id' }],
-			cards: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: null }],
-			found: [],
-			others: [{ text: 'without id' }],
+			)
+			expect(data).toEqual({
+				owners: [{ name: 'with id' }],
+				cards: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: null }],
+				found: [],
+				others: [{ text: 'without id' }],
+			})
 		})
-	})
 
-	test('a card readable for its owner is found also without an id', async () => {
-		const data = await read(
-			'cardOfOwner',
-			`{
+		test('a card readable for its owner is found also without an id', async () => {
+			const data = await read(
+				'cardOfOwner',
+				`{
 				cards: listCard(orderBy: [{ text: asc }]) { text }
 				near: listOwner(filter: { card: { text: { eq: "without id" } } }) { name }
 				far: listNote(filter: { owner: { card: { text: { eq: "without id" } } } }) { text }
 			}`,
-		)
-		expect(data).toEqual({
-			cards: [{ text: 'with id' }, { text: 'without id' }],
-			near: [{ name: 'without id' }],
-			far: [{ text: 'without id' }],
+			)
+			expect(data).toEqual({
+				cards: [{ text: 'with id' }, { text: 'without id' }],
+				near: [{ name: 'without id' }],
+				far: [{ text: 'without id' }],
+			})
 		})
-	})
 
-	test('a card readable only with an id is not found without one', async () => {
-		const data = await read(
-			'cardWithId',
-			`{
+		test('a card readable only with an id is not found without one', async () => {
+			const data = await read(
+				'cardWithId',
+				`{
 				hidden: listNote(filter: { owner: { card: { text: { eq: "without id" } } } }) { text }
 				visible: listNote(filter: { owner: { card: { text: { eq: "with id" } } } }) { text }
 			}`,
-		)
-		expect(data).toEqual({ hidden: [], visible: [{ text: 'with id' }] })
-	})
+			)
+			expect(data).toEqual({ hidden: [], visible: [{ text: 'with id' }] })
+		})
 
-	test('an owner readable for having any row in a list has one also when the row has no id', async () => {
-		const data = await read(
-			'ownerOfAnyStamp',
-			`{
+		test.each([`{ id: { notIn: [] } }`, `{ text: { notIn: [] } }`, `{ not: { id: { in: [] } } }`])(
+			'an owner has any row in a list only if the row is readable, %s',
+			async any => {
+				const data = await read(
+					'someStamps',
+					`{
+					some: listOwner(filter: { stamps: ${any} }) { name }
+					none: listOwner(filter: { not: { stamps: ${any} } }, orderBy: [{ name: asc }]) { name }
+					notes: listNote(filter: { owner: { stamps: ${any} } }) { text }
+				}`,
+				)
+				expect(data).toEqual({ some: [{ name: 'with id' }], none: [{ name: 'nothing' }, { name: 'without id' }], notes: [{ text: 'with id' }] })
+			},
+		)
+
+		test('an owner readable for having any row in a list has one also when the row has no id', async () => {
+			const data = await read(
+				'ownerOfAnyStamp',
+				`{
 				owners: listOwner(orderBy: [{ name: asc }]) { name }
 				stamps: listStamp(orderBy: [{ text: asc }]) { text owner { name } }
 				notes: listNote(filter: { owner: { name: { isNull: false } } }, orderBy: [{ text: asc }]) { text }
 			}`,
-		)
-		expect(data).toEqual({
-			owners: [{ name: 'with id' }, { name: 'without id' }],
-			stamps: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: { name: 'without id' } }],
-			notes: [{ text: 'with id' }, { text: 'without id' }],
+			)
+			expect(data).toEqual({
+				owners: [{ name: 'with id' }, { name: 'without id' }],
+				stamps: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: { name: 'without id' } }],
+				notes: [{ text: 'with id' }, { text: 'without id' }],
+			})
 		})
-	})
-})
+	},
+)

@@ -10,9 +10,9 @@ export const createAclVariables = (
 			const roleVariables = getRoleVariables(membership.role, aclSchema)
 			const membershipVariablesMap = Object.fromEntries(membership.variables.map(it => [it.name, it.condition]))
 
-			return Object.keys(roleVariables).map((name): [string, Input.Condition] => {
-				const prefixed = prefixVariable(membership.role, name)
-				return [prefixed, membershipVariablesMap[name] ?? { never: true }]
+			return Object.keys(roleVariables).flatMap((name): [string, Input.Condition][] => {
+				const condition = membershipVariablesMap[name]
+				return condition === undefined ? [] : [[prefixVariable(membership.role, name), condition]]
 			})
 		},
 	)

@@ -55,7 +55,7 @@ test('read fails when variable is not provided', () => {
 	}])
 
 	expect(result.memberships).toStrictEqual([
-		{ role: 'editor', variables: [{ name: 'localeID', condition: { never: true } }] },
+		{ role: 'editor', variables: [] },
 	])
 })
 
@@ -216,7 +216,7 @@ test('fails on invalid condition', () => {
 	}])
 
 	expect(result.memberships).toStrictEqual([
-		{ role: 'editor', variables: [{ name: 'cond', condition: { never: true } }] },
+		{ role: 'editor', variables: [] },
 	])
 })
 

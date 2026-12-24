@@ -67,4 +67,20 @@ describe('Variable injector', () => {
 			],
 		})
 	})
+
+	it('narrows the rule when a variable has no value, on either side of a not', () => {
+		const schema = new SchemaBuilder()
+			.entity('Post', e => e.column('status').manyHasOne('author', r => r.target('Author', e => e.column('name'))))
+			.buildSchema()
+		const injector = new VariableInjector(schema, { empty: { in: [] } })
+		const inject = (where: Acl.PredicateDefinition) => injector.inject(schema.entities.Post, where)
+
+		assert.deepStrictEqual(inject({ status: 'missing' }), { status: { never: true } })
+		assert.deepStrictEqual(inject({ not: { status: 'missing' } }), { not: { status: { always: true } } })
+		assert.deepStrictEqual(inject({ not: { author: { id: 'missing' } } }), { not: { author: { id: { always: true } } } })
+		assert.deepStrictEqual(inject({ not: { author: 'missing' } }), { not: { author: { id: { always: true } } } })
+		assert.deepStrictEqual(inject({ author: { not: { name: 'missing' } } }), { author: { not: { name: { always: true } } } })
+		assert.deepStrictEqual(inject({ not: { author: { not: { name: 'missing' } } } }), { not: { author: { not: { name: { never: true } } } } })
+		assert.deepStrictEqual(inject({ not: { status: 'empty' } }), { not: { status: { in: [] } } })
+	})
 })

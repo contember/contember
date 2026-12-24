@@ -114,7 +114,10 @@ export class WhereOptimizer {
 			} else if (isWhere(value) && key in entity.fields && isRelation(entity.fields[key])) {
 				const target = getEntity(this.model, entity.fields[key].target)
 				const { fieldGuard, where: hopWhere } = splitFieldGuard(value)
-				const simplifiedHop = this.simplifyFieldGuardsWithHopConditions(hopWhere, target, negated)
+				// A to-many relation is asked with EXISTS, which turns NULL into FALSE, so a `not` inside does not undo the one around it.
+				const simplifiedHop = negated && this.getToOneTarget(entity, key) === undefined
+					? hopWhere
+					: this.simplifyFieldGuardsWithHopConditions(hopWhere, target, negated)
 				const guard = fieldGuard === undefined || negated ? fieldGuard : this.simplifyFieldGuard(fieldGuard, entity, key, hopWhere)
 				if (guard !== fieldGuard || simplifiedHop !== hopWhere) {
 					write(key, guard === undefined ? simplifiedHop : { ...simplifiedHop, [FIELD_GUARD_KEY]: guard })

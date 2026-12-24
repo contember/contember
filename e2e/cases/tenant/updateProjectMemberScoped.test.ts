@@ -31,8 +31,11 @@ const schema = createSchema(Model, schema => ({
 				stages: '*',
 				entities: {},
 				tenant: {
-					view: { editor: true },
-					manage: { editor: { variables: { company: 'company' } } },
+					view: { editor: true, regionalEditor: true },
+					manage: {
+						editor: { variables: { company: 'company' } },
+						regionalEditor: { variables: { company: 'company', region: true } },
+					},
 				},
 				variables: { company },
 			},
@@ -206,18 +209,82 @@ test('emptying a variable a hidden role does not have leaves the role as it is',
 	expect(await fetchStored()).toEqual(hidden)
 })
 
-test('adding a role keeps the values of a membership stored with an empty variable', async () => {
-	const { updateAsAdmin, inviteAsRoot, fetchStored } = await setup({ adminCompanies: [companyA], memberships: [editor({ company: [companyB] })] })
-	// Listed to nobody, but the company still applies in rules that do not use the region.
-	await inviteAsRoot([regionalEditor({ company: [companyB], region: [] })])
-	expect(await fetchStored()).toEqual([editor({ company: [companyB] })])
+// A membership with an empty variable is listed to nobody, so the tests fill the region to see what else was stored.
+const setupUnlisted = async (options: { adminRole?: 'companyAdmin' | 'companyAdminSeeingAll'; adminCompanies: string[]; company: string[] }) => {
+	const otherRole = editor({ company: [companyB] })
+	const context = await setup({ ...options, memberships: [otherRole] })
+	await context.inviteAsRoot([regionalEditor({ company: options.company, region: [] })])
+	expect(await context.fetchStored()).toEqual([otherRole])
+	return { ...context, otherRole }
+}
+
+test('a full caller replaces the values of a membership stored with an empty variable', async () => {
+	const { updateAsRoot, fetchStored, otherRole } = await setupUnlisted({ adminCompanies: [companyA], company: [companyB] })
+	const sent = [otherRole, regionalEditor({ company: [companyA], region: [north] })]
+
+	expect(await updateAsRoot(sent)).toEqual(updated)
+
+	expect(await fetchStored()).toEqual(sent)
+})
+
+test('a full caller replaces the values of a membership stored with an empty variable without sending that variable', async () => {
+	const { updateAsRoot, updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({ adminCompanies: [companyC], company: [companyB] })
+
+	expect(await updateAsRoot([otherRole, regionalEditor({ company: [companyA] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([otherRole])
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyC], region: [north] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyA, companyC], region: [north] })])
+})
+
+test('a full caller removes a membership stored with an empty variable by sending an empty variable', async () => {
+	const { updateAsRoot, updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({ adminCompanies: [companyA], company: [companyB] })
+
+	expect(await updateAsRoot([otherRole, regionalEditor({ company: [companyA], region: [] })])).toEqual(updated)
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [north] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyA], region: [north] })])
+})
+
+test('leaving out a membership stored with an empty variable does not touch it', async () => {
+	const { updateAsRoot, updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({ adminCompanies: [companyA], company: [companyB] })
+
+	expect(await updateAsRoot([otherRole])).toEqual(updated)
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [north] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyA, companyB], region: [north] })])
+})
+
+for (const adminRole of ['companyAdmin', 'companyAdminSeeingAll'] as const) {
+	test(`${adminRole} replaces only the values it may manage in a membership stored with an empty variable`, async () => {
+		const { updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({
+			adminRole,
+			adminCompanies: [companyA, companyC],
+			company: [companyA, companyB],
+		})
+
+		expect(await updateAsAdmin([otherRole, regionalEditor({ company: [companyC], region: [north] })].slice(adminRole === 'companyAdmin' ? 1 : 0)))
+			.toEqual(updated)
+
+		expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyB, companyC], region: [north] })])
+	})
+}
+
+test('a limited caller removes only the values it may manage by sending an empty variable', async () => {
+	const { updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({ adminCompanies: [companyA, companyC], company: [companyA, companyB] })
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [] })])).toEqual(updated)
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyC], region: [north] })])).toEqual(updated)
+	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyB, companyC], region: [north] })])
+})
+
+test('a limited caller keeps the hidden values of a membership stored with an empty variable', async () => {
+	const { updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({ adminCompanies: [companyA], company: [companyB] })
 
 	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [north] })])).toEqual(updated)
 
-	expect(await fetchStored()).toEqual([
-		editor({ company: [companyB] }),
-		regionalEditor({ company: [companyA, companyB], region: [north] }),
-	])
+	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyA, companyB], region: [north] })])
 })
 
 test('removing a role keeps the values hidden from the caller', async () => {

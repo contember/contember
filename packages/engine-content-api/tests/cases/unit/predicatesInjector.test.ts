@@ -209,7 +209,7 @@ describe('predicates injector elimination', () => {
 					},
 				},
 				{
-					articles: { id: { always: true } },
+					id: { always: true },
 				},
 			],
 		})
@@ -581,9 +581,9 @@ describe('predicates injector - non back-reference filter', () => {
 		assert.deepStrictEqual(injected, {
 			and: [
 				{
-					image: { url: { eq: 'test.jpg' }, [READ_GUARD_KEY]: { uses: { id: { always: true } } } },
+					image: { url: { eq: 'test.jpg' }, [READ_GUARD_KEY]: { id: { always: true } } },
 				},
-				{ articles: { id: { always: true } } },
+				{ id: { always: true } },
 			],
 		})
 	})

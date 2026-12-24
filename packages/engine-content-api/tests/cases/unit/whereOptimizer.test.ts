@@ -1,3 +1,4 @@
+import { Input } from '@contember/schema'
 import { describe, it } from 'bun:test'
 import { ConditionOptimizer } from '../../../src/mapper/select/optimizer/ConditionOptimizer'
 import { SchemaDefinition as def } from '@contember/schema-definition'
@@ -34,7 +35,7 @@ describe('where optimized', () => {
 	const model = def.createModel(TestModel)
 	const whereOptimizer = new WhereOptimizer(model, conditionOptimizer)
 
-	it('removes unnecessary condition', () => {
+	it('keeps asking for a related row in an alternative', () => {
 		assert.deepStrictEqual(
 			whereOptimizer.optimize({
 				or: [
@@ -47,7 +48,10 @@ describe('where optimized', () => {
 				],
 			}, model.entities.Image),
 			{
-				id: { always: true },
+				or: [
+					{ authors: { isPublic: { eq: true } } },
+					{ articles: { id: { isNull: false } } },
+				],
 			},
 		)
 	})
@@ -445,13 +449,13 @@ describe('where optimized', () => {
 			)
 		})
 
-		it('remove ID predicate when traversing in where', () => {
+		it('reduces an ID predicate of the way back to the existence of the related row', () => {
 			assert.deepStrictEqual(
 				whereOptimizer.optimize({
 					authors: { image: { id: { isNull: false } } },
 				}, model.entities.Image),
 				{
-					id: { always: true },
+					authors: { id: { isNull: false } },
 				},
 			)
 		})
@@ -527,5 +531,59 @@ describe('where optimized', () => {
 				},
 			)
 		})
+	})
+
+	it('reduces a way back to the existence of the row in between', () => {
+		const optimize = (where: Input.OptionalWhere, entity: string) => whereOptimizer.optimize(where, model.entities[entity])
+		const exists = { id: { isNull: false } }
+
+		// back to the same row, or to a list with that row in it
+		assert.deepStrictEqual(optimize({ articles: { image: { articles: { author: exists } } } }, 'Author'), {
+			articles: { image: { articles: { author: exists } } },
+		})
+		assert.deepStrictEqual(optimize({ image: { authors: { not: { id: { in: [] } } } } }, 'Author'), { image: exists })
+		assert.deepStrictEqual(optimize({ articles: { author: { id: { isNull: true } } } }, 'Author'), { id: { never: true } })
+		// the way back leads to other articles, which may have no image
+		assert.deepStrictEqual(
+			optimize({ articles: { author: { articles: { image: exists } } } }, 'Image'),
+			{ articles: { author: { articles: { image: exists } } } },
+		)
+		assert.deepStrictEqual(
+			optimize({ image: { authors: { ...exists, [READ_GUARD_KEY]: { isPublic: { eq: true } } } } }, 'Author'),
+			{ image: { authors: { ...exists, [READ_GUARD_KEY]: { isPublic: { eq: true } } } } },
+		)
+	})
+
+	it('never asks a list for a missing row on the way back', () => {
+		const optimize = (where: Input.OptionalWhere) => whereOptimizer.optimize(where, model.entities.Author)
+		const toImage = (isNull: boolean) => ({ image: { id: { isNull } } })
+
+		// deeper than the first relation, where the way back is not decided
+		assert.deepStrictEqual(optimize({ image: { articles: { not: toImage(false) } } }), { image: { articles: { not: toImage(false) } } })
+		assert.deepStrictEqual(optimize({ image: { articles: toImage(true) } }), { image: { articles: toImage(true) } })
+	})
+
+	it('decides only a way back to the row in a read guard, not a rule that asks whether the row exists', () => {
+		const optimize = (guard: Input.OptionalWhere) =>
+			whereOptimizer.optimize({ author: { name: { isNull: true }, [READ_GUARD_KEY]: guard } }, model.entities.Article)
+		const isPublic = { isPublic: { eq: true } }
+		const exists = { id: { isNull: false } }
+
+		assert.deepStrictEqual(optimize({ or: [{ articles: { not: { id: { in: [] } } } }, isPublic] }), { author: { name: { isNull: true } } })
+		assert.deepStrictEqual(optimize(exists), { author: { name: { isNull: true }, [READ_GUARD_KEY]: exists } })
+	})
+
+	it('keeps asking for a related row when the condition on it always holds', () => {
+		const optimize = (where: Input.OptionalWhere) => whereOptimizer.optimize(where, model.entities.Author)
+		const hasArticle = { articles: { id: { isNull: false } } }
+
+		assert.deepStrictEqual(optimize({ articles: { not: { id: { in: [] } } } }), hasArticle)
+		assert.deepStrictEqual(optimize({ articles: { author: { id: { isNull: false } } } }), hasArticle)
+		assert.deepStrictEqual(optimize({ not: { articles: { not: { id: { in: [] } } } } }), { not: hasArticle })
+		assert.deepStrictEqual(optimize({ articles: { id: { never: true } } }), { id: { never: true } })
+		assert.deepStrictEqual(
+			optimize({ articles: { not: { id: { in: [] } }, [READ_GUARD_KEY]: { isPublic: { eq: true } } } }),
+			{ articles: { id: { isNull: false }, [READ_GUARD_KEY]: { isPublic: { eq: true } } } },
+		)
 	})
 })

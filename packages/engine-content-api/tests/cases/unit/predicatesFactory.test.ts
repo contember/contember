@@ -109,11 +109,7 @@ describe('Predicates factory', () => {
 		})
 		assert.deepStrictEqual(predicate, {
 			or: [
-				{
-					authors: {
-						id: { always: true },
-					},
-				},
+				{ id: { always: true } },
 				{
 					articles: {
 						isPublic: { eq: true },

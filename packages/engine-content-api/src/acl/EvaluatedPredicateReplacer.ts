@@ -7,11 +7,13 @@ export class EvaluatedPredicateReplacer {
 		private readonly evaluatedPredicate: Input.OptionalWhere,
 		private readonly sourceEntity: Model.Entity,
 		private readonly relation: Model.AnyRelation,
+		private readonly targetEntity: Model.Entity,
 	) {
 	}
 
 	public replace(where: Input.OptionalWhere): Input.OptionalWhere {
 		const result: Writable<Input.OptionalWhere> = {}
+		let isProven = false
 		for (const [key, value] of Object.entries(where)) {
 			if (!isReplaceable(key, value)) {
 				result[key] = value
@@ -20,12 +22,25 @@ export class EvaluatedPredicateReplacer {
 			} else if (key === 'and' || key === 'or') {
 				result[key] = (value as Input.Where[]).map(it => this.replace(it))
 			} else if (key === this.relation.name && value !== null && value !== undefined) {
-				result[key] = this.replaceSourceWhere(value as Input.Where)
+				if (this.isToMany() && this.isSatisfiedBySource(value as Input.Where)) {
+					isProven = true
+				} else {
+					result[key] = this.replaceSourceWhere(value as Input.Where)
+				}
 			} else {
 				result[key] = value
 			}
 		}
-		return result
+		if (!isProven) {
+			return result
+		}
+		// The source row is among the related ones, so the whole relation condition holds, not only the condition inside it.
+		const always = { [this.targetEntity.primary]: { always: true } }
+		return Object.keys(result).length === 0 ? always : { and: [result, always] }
+	}
+
+	private isToMany(): boolean {
+		return this.relation.type === Model.RelationType.OneHasMany || this.relation.type === Model.RelationType.ManyHasMany
 	}
 
 	/**
@@ -33,11 +48,7 @@ export class EvaluatedPredicateReplacer {
 	 * relation also to its siblings, so there the source row has to satisfy the whole condition by itself.
 	 */
 	private replaceSourceWhere(where: Input.OptionalWhere): Input.OptionalWhere {
-		const always = { [this.sourceEntity.primary]: { always: true } }
-		if (this.relation.type === Model.RelationType.OneHasMany || this.relation.type === Model.RelationType.ManyHasMany) {
-			return this.isSatisfiedBySource(where) ? always : where
-		}
-		return replaceWhere(where, this.evaluatedPredicate, always)
+		return this.isToMany() ? where : replaceWhere(where, this.evaluatedPredicate, { [this.sourceEntity.primary]: { always: true } })
 	}
 
 	private isSatisfiedBySource(where: Input.OptionalWhere): boolean {

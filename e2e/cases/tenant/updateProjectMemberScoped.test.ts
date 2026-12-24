@@ -27,6 +27,13 @@ const schema = createSchema(Model, schema => ({
 				},
 				variables: { company },
 			},
+			// Manages the same role as companyAdmin, so one caller can hold two scopes.
+			otherCompanyAdmin: {
+				stages: '*',
+				entities: {},
+				tenant: { manage: { regionalEditor: { variables: { company: 'company', region: true } } } },
+				variables: { company },
+			},
 			companyAdminSeeingAll: {
 				stages: '*',
 				entities: {},
@@ -75,7 +82,8 @@ const listMembers = `query($slug: String!) {
 }`
 
 /** An admin limited to the given companies and a person with the given memberships, in one project. */
-const setup = async ({ adminRole = 'companyAdmin', adminCompanies, memberships }: {
+const setup = async ({ adminRole = 'companyAdmin', adminCompanies, otherAdminCompanies, memberships }: {
+	otherAdminCompanies?: string[]
 	adminRole?: 'companyAdmin' | 'companyAdminSeeingAll'
 	adminCompanies: string[]
 	memberships: Membership[]
@@ -90,7 +98,10 @@ const setup = async ({ adminRole = 'companyAdmin', adminCompanies, memberships }
 		expect(response.body.data).toEqual({ addProjectMember: { ok: true } })
 		return { email, identityId }
 	}
-	const admin = await createMember([createMembership(adminRole)({ company: adminCompanies })])
+	const admin = await createMember([
+		createMembership(adminRole)({ company: adminCompanies }),
+		...(otherAdminCompanies ? [createMembership('otherCompanyAdmin')({ company: otherAdminCompanies })] : []),
+	])
 	const adminToken = await tester.tenant.signIn(admin.email)
 	const { email, identityId } = await createMember(memberships)
 
@@ -210,7 +221,12 @@ test('emptying a variable a hidden role does not have leaves the role as it is',
 })
 
 // A membership with an empty variable is listed to nobody, so the tests fill the region to see what else was stored.
-const setupUnlisted = async (options: { adminRole?: 'companyAdmin' | 'companyAdminSeeingAll'; adminCompanies: string[]; company: string[] }) => {
+const setupUnlisted = async (options: {
+	adminRole?: 'companyAdmin' | 'companyAdminSeeingAll'
+	adminCompanies: string[]
+	otherAdminCompanies?: string[]
+	company: string[]
+}) => {
 	const otherRole = editor({ company: [companyB] })
 	const context = await setup({ ...options, memberships: [otherRole] })
 	await context.inviteAsRoot([regionalEditor({ company: options.company, region: [] })])
@@ -277,6 +293,29 @@ test('a limited caller removes only the values it may manage by sending an empty
 
 	expect(await updateAsAdmin([regionalEditor({ company: [companyC], region: [north] })])).toEqual(updated)
 	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyB, companyC], region: [north] })])
+})
+
+test('a caller managing the stored and the sent values through different roles is not refused', async () => {
+	const { updateAsAdmin, fetchStored, otherRole } = await setupUnlisted({
+		adminCompanies: [companyA],
+		otherAdminCompanies: [companyC],
+		company: [companyC],
+	})
+
+	expect(await updateAsAdmin([regionalEditor({ company: [companyA], region: [north] })])).toEqual(updated)
+
+	expect(await fetchStored()).toEqual([otherRole, regionalEditor({ company: [companyA], region: [north] })])
+})
+
+test('a value outside the scope is refused whatever a membership stored with an empty variable holds', async () => {
+	const input = [regionalEditor({ company: [companyC], region: [] })]
+	const managed = await setupUnlisted({ adminCompanies: [companyA], company: [companyA] })
+	const hidden = await setupUnlisted({ adminCompanies: [companyA], company: [companyB] })
+
+	const response = await managed.updateAsAdmin(input)
+
+	expect(response.errors).toHaveLength(1)
+	expect(await hidden.updateAsAdmin(input)).toEqual(response)
 })
 
 test('a limited caller keeps the hidden values of a membership stored with an empty variable', async () => {

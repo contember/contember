@@ -1,4 +1,4 @@
-import { Input, Model } from '@contember/schema'
+import { Acl, Input, Model } from '@contember/schema'
 import { acceptFieldVisitor, getColumnName } from '@contember/schema-utils'
 import {
 	OrderByHelper,
@@ -10,7 +10,17 @@ import {
 	SelectResultObject,
 	WhereBuilder,
 } from './select/index.js'
-import { Client, Connection, ConstraintHelper, DatabaseMetadata, Operator, RequestMemoryBudget, SelectBuilder } from '@contember/database'
+import {
+	Client,
+	Compiler,
+	Connection,
+	ConstraintHelper,
+	DatabaseMetadata,
+	Operator,
+	RequestMemoryBudget,
+	SelectBuilder,
+	wrapIdentifier,
+} from '@contember/database'
 import { AclScope, aclScopeFromPath, PredicateFactory, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../acl/index.js'
 import { JunctionTableManager } from './JunctionTableManager.js'
 import { DeletedEntitiesStorage, DeleteExecutor } from './delete/index.js'
@@ -443,6 +453,40 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		const isRelated = where instanceof RelatedRowWhere
 		const result = await this.selectField(entity, isRelated ? where.where : where, entity.primary, scope)
 		return result ? [result, undefined] : [undefined, new MutationEntryNotFoundError([], getSentWhere(where))]
+	}
+
+	/**
+	 * Whether a to-one relation leads to a row the role may not read, so a nested write has to be refused. A role without any
+	 * read rule on the entity may write to it over a relation blindly: the rule of the write alone decides.
+	 */
+	public async isRelatedRowHidden(
+		entity: Model.Entity,
+		primary: Input.PrimaryValue,
+		relation: Model.ManyHasOneRelation | Model.OneHasOneOwningRelation,
+		targetEntity: Model.Entity,
+	): Promise<boolean> {
+		if (!this.predicateFactory.hasReadRule(targetEntity)) {
+			return false
+		}
+		const predicate = this.predicateFactory.create(targetEntity, Acl.Operation.read, 'nested', [targetEntity.primary])
+		if (Object.keys(predicate).length === 0) {
+			return false
+		}
+		const relatedPrimary = SelectBuilder.create()
+			.from(entity.tableName, 'owner_')
+			.select(['owner_', relation.joiningColumn.columnName])
+			.where(expr => expr.compare(['owner_', entity.primaryColumn], Operator.eq, primary))
+			.createQuery(new Compiler.Context(Compiler.SCHEMA_PLACEHOLDER, new Set()))
+		// one value, not `in`: PostgreSQL then starts from this row also when the read rule joins many tables
+		const qb = SelectBuilder.create<{ isReadable: boolean | null }>()
+			.from(targetEntity.tableName, 'root_')
+			.where(expr =>
+				expr.raw(`${wrapIdentifier('root_')}.${wrapIdentifier(targetEntity.primaryColumn)} = (${relatedPrimary.sql})`, ...relatedPrimary.parameters)
+			)
+		const rows = await this.whereBuilder
+			.buildAdvanced(targetEntity, this.pathFactory.create([]), predicate, cb => qb.select(expr => expr.selectCondition(cb), 'isReadable'))
+			.getResult(this.db)
+		return rows.length > 0 && !rows.some(it => it.isReadable)
 	}
 
 	private async setupSystemVariables() {

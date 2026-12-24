@@ -239,9 +239,21 @@ test('two-level has-one update reads the intermediate row in the nested scope', 
 		sqlTransaction([
 			postLookup,
 			{
+				sql:
+					SQL`select "root_"."visible" = ? as "isReadable" from "public"."category" as "root_" where "root_"."id" = (select "owner_"."category_id" from "public"."post" as "owner_" where "owner_"."id" = ?)`,
+				parameters: [true, testUuid(1)],
+				response: { rows: [{ isReadable: true }] },
+			},
+			{
 				sql: SQL`select "root_"."category_id" from "public"."post" as "root_" where "root_"."id" = ?`,
 				parameters: [testUuid(1)],
 				response: { rows: [{ category_id: testUuid(2) }] },
+			},
+			{
+				sql:
+					SQL`select "root_"."locked" = ? as "isReadable" from "public"."badge" as "root_" where "root_"."id" = (select "owner_"."badge_id" from "public"."category" as "owner_" where "owner_"."id" = ?)`,
+				parameters: [false, testUuid(2)],
+				response: { rows: [{ isReadable: true }] },
 			},
 			{
 				sql: SQL`select "root_"."id" from "public"."category" as "root_" where "root_"."visible" = ? and "root_"."id" = ?`,

@@ -14,6 +14,7 @@ import { UpdateBuilder } from '../UpdateBuilder.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
 import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { MapperInput } from '../../types.js'
+import { refuseHiddenRow } from './refuseHiddenRow.js'
 
 type Context = Model.ManyHasOneContext
 
@@ -67,6 +68,9 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 	public async update(
 		{ entity, relation, targetEntity, targetRelation, input }: Context & { input: MapperInput.UpdateDataInput },
 	) {
+		if (await this.mapper.isRelatedRowHidden(entity, this.primary, relation, targetEntity)) {
+			return refuseHiddenRow
+		}
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const inversePrimary = await this.mapper.selectField(
 				entity,
@@ -84,6 +88,9 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 	public async upsert(
 		{ entity, relation, targetEntity, input: { create, update } }: Context & { input: UpdateInputProcessor.UpsertInput },
 	) {
+		if (await this.mapper.isRelatedRowHidden(entity, this.primary, relation, targetEntity)) {
+			return refuseHiddenRow
+		}
 		const inversePrimary = await this.mapper.selectField(entity, { [entity.primary]: this.primary }, relation.name, 'nested')
 		if (!inversePrimary) {
 			const insertResult = await this.mapper.insert(targetEntity, create, 'nested')

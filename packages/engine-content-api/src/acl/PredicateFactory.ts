@@ -294,7 +294,12 @@ export class PredicateFactory {
 			return where
 		}
 
-		const replacer = new EvaluatedPredicateReplacer(sourcePredicate, relationContext.entity, relationContext.targetRelation)
+		const replacer = new EvaluatedPredicateReplacer(
+			sourcePredicate,
+			relationContext.entity,
+			relationContext.targetRelation,
+			relationContext.targetEntity,
+		)
 		return replacer.replace(where)
 	}
 

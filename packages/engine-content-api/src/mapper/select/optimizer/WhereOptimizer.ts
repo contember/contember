@@ -604,10 +604,13 @@ export class WhereOptimizer {
 		if (!targetEntity.view) {
 			return this.optimizeWhere({ [targetEntity.primary]: { isNull: false }, [READ_GUARD_KEY]: guard }, targetEntity, relationPath)
 		}
-		// a row of a view may have no id
+		// A row of a view may have no id. The condition is a constant, which the optimizer would fold together with the guard.
 		const anyRow: Input.OptionalWhere = { [targetEntity.primary]: { always: true } }
-		const optimized = this.optimizeWhere({ ...anyRow, [READ_GUARD_KEY]: guard }, targetEntity, relationPath)
-		return optimized === true ? anyRow : optimized
+		const optimizedGuard = Object.keys(guard).length === 0 || this.optimizeGuard(guard, targetEntity, relationPath)
+		if (optimizedGuard === true) {
+			return anyRow
+		}
+		return { ...anyRow, [READ_GUARD_KEY]: optimizedGuard === false ? { [targetEntity.primary]: { never: true } } : optimizedGuard }
 	}
 }
 

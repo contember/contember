@@ -6,10 +6,8 @@ import { GQL, SQL } from '../../../../../src/tags.js'
 import { testUuid } from '../../../../../src/testUuid.js'
 
 // A relation hop's row-level read predicate is compiled into the hop's table source (a guarded LEFT JOIN /
-// EXISTS), never into the user's condition. Under `not` a predicate ANDed next to the condition —
-// `not(name = ? and is_public)` — is TRUE for an unreadable author (`not(false and false)`) but NULL for an
-// absent one, so the result set distinguishes "hidden author" from "no author": a presence oracle.
-// With the guard in the join source both cases null-extend and `not(name = ?)` is NULL for both.
+// EXISTS), so an unreadable author reads the same as an absent one. The condition does not hold for either, and a
+// `not` around it, above the hop or inside it, holds for both: the result never tells "hidden author" from "no author".
 
 const schema = new SchemaBuilder()
 	.entity('Company', e => e.column('name').column('isPublic', c => c.type(Model.ColumnType.Bool)))
@@ -50,7 +48,7 @@ const guardedAuthorJoin =
 	`left join (select "root_author$".* from "public"."author" as "root_author$" where "root_author$"."is_public" = ?) as "root_author$"
 	on "root_"."author_id" = "root_author$"."id"`
 
-test('not inside a to-one hop keeps the target read predicate in the join source', async () => {
+test('not inside a to-one hop holds where the target is not readable', async () => {
 	await execute({
 		schema,
 		permissions,
@@ -67,7 +65,7 @@ test('not inside a to-one hop keeps the target read predicate in the join source
 					select "root_"."id" as "root_id"
 					from "public"."article" as "root_"
 					${guardedAuthorJoin}
-					where not("root_author$"."name" = ?)
+					where not(coalesce("root_author$"."name" = ?, case when "root_author$"."id" is null then false end))
 				`,
 				parameters: [true, 'zzz'],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -81,7 +79,7 @@ test('not inside a to-one hop keeps the target read predicate in the join source
 	})
 })
 
-test('not above a to-one hop keeps the target read predicate in the join source', async () => {
+test('not above a to-one hop holds where the target is not readable', async () => {
 	await execute({
 		schema,
 		permissions,
@@ -98,7 +96,7 @@ test('not above a to-one hop keeps the target read predicate in the join source'
 					select "root_"."id" as "root_id"
 					from "public"."article" as "root_"
 					${guardedAuthorJoin}
-					where not("root_author$"."name" = ?)
+					where not(coalesce("root_author$"."name" = ?, case when "root_author$"."id" is null then false end))
 				`,
 				parameters: [true, 'zzz'],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -131,7 +129,7 @@ test('not over a deeper hop guards every hop source on the path', async () => {
 					${guardedAuthorJoin}
 					left join (select "root_author$_company$".* from "public"."company" as "root_author$_company$" where "root_author$_company$"."is_public" = ?) as "root_author$_company$"
 						on "root_author$"."company_id" = "root_author$_company$"."id"
-					where not("root_author$_company$"."name" = ?)
+					where not(coalesce("root_author$_company$"."name" = ?, case when "root_author$_company$"."id" is null then false end))
 				`,
 				parameters: [true, true, 'zzz'],
 				response: { rows: [{ root_id: testUuid(1) }] },

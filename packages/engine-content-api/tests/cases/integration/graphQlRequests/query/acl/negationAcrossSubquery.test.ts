@@ -6,8 +6,8 @@ import { GQL, SQL } from '../../../../../src/tags.js'
 import { testUuid } from '../../../../../src/testUuid.js'
 
 // An EXISTS subquery yields TRUE or FALSE, so a `not` outside it does not negate the conditions inside it. The
-// masked-cell form inside the subquery depends only on the `not`s within the subquery: here one, so `eq` on a
-// masked cell must stay NULL (`case when … end`) like on a real NULL, not turn into FALSE.
+// masked-cell form inside the subquery depends only on the `not`s within the subquery: here one, so the guard
+// next to `eq` must be FALSE, not NULL, where it does not hold.
 
 const schema = new SchemaBuilder()
 	.entity('Author', e => e.column('name').oneHasMany('posts', r => r.target('Post').ownedBy('author')))
@@ -36,13 +36,11 @@ test('negation polarity restarts inside an EXISTS subquery', async () => {
 		executes: [
 			{
 				sql: SQL`
-					select "root_"."id" as "root_id"
-					from "public"."author" as "root_"
+					select "root_"."id" as "root_id" from "public"."author" as "root_"
 					where not(exists (select 1 from "public"."post" as "root_posts"
-						where "root_"."id" = "root_posts"."author_id"
-							and not(case when coalesce("root_posts"."is_visible" = ?, false) then "root_posts"."secret" = ? end)))
+					where "root_"."id" = "root_posts"."author_id" and not("root_posts"."secret" = ? and coalesce("root_posts"."is_visible" = ?, false))))
 				`,
-				parameters: [true, 'X'],
+				parameters: ['X', true],
 				response: { rows: [{ root_id: testUuid(1) }] },
 			},
 		],

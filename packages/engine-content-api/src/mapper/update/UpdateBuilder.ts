@@ -70,6 +70,12 @@ export class UpdateBuilder {
 		return await this.verifyRow(mapper, this.predicateFactory.create(this.entity, Acl.Operation.update, this.predicateFields, undefined, isRoot))
 	}
 
+	/** Whether {@link execute} would find the row as it is now. */
+	public async verifyOldRow(mapper: Mapper): Promise<boolean> {
+		const conditions = this.oldWhere.and.filter(it => Object.keys(it).length > 0)
+		return conditions.length === 0 || await this.verifyRow(mapper, { and: conditions })
+	}
+
 	public async verifyRow(mapper: Mapper, predicate: Input.OptionalWhere): Promise<boolean> {
 		if (Object.keys(predicate).length === 0) {
 			return true

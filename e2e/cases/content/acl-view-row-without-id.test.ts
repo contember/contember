@@ -1,0 +1,126 @@
+import { beforeAll, describe, expect, test } from 'bun:test'
+import { createTester } from '../../src/tester.js'
+import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@contember/schema-definition'
+
+// A row of a view may have no id. It is a row like any other, but no rule about its id holds on it.
+
+namespace CardModel {
+	export const ownerOfCard = acl.createRole('ownerOfCard')
+	export const cardOfOwner = acl.createRole('cardOfOwner')
+	export const cardWithId = acl.createRole('cardWithId')
+	export const ownerOfAnyStamp = acl.createRole('ownerOfAnyStamp')
+	const all = [ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp]
+
+	@acl.allow([cardOfOwner, cardWithId], { read: true })
+	@acl.allow(ownerOfCard, { when: { card: { id: { isNull: false } } }, read: true })
+	@acl.allow(ownerOfAnyStamp, { when: { stamps: { id: { notIn: [] } } }, read: true })
+	export class Owner {
+		name = def.stringColumn().notNull().unique()
+		card = def.oneHasOneInverse(Card, 'owner')
+		stamps = def.oneHasMany(Stamp, 'owner')
+		notes = def.oneHasMany(Note, 'owner')
+	}
+
+	@acl.allow(all, { read: true })
+	export class Note {
+		text = def.stringColumn().notNull().unique()
+		owner = def.manyHasOne(Owner, 'notes')
+	}
+
+	@def.View(`SELECT CASE WHEN name = 'without id' THEN NULL ELSE id END AS id, name AS text, id AS owner_id FROM owner WHERE name <> 'nothing'`)
+	@acl.allow([ownerOfCard, ownerOfAnyStamp], { read: true })
+	@acl.allow(cardOfOwner, { when: { owner: { id: { isNull: false } } }, read: true })
+	@acl.allow(cardWithId, { when: { id: { isNull: false } }, read: true })
+	export class Card {
+		text = def.stringColumn()
+		owner = def.oneHasOne(Owner, 'card')
+	}
+
+	@def.View(`SELECT NULL::uuid AS id, name AS text, id AS owner_id FROM owner WHERE name <> 'nothing'`)
+	@acl.allow(all, { read: true })
+	export class Stamp {
+		text = def.stringColumn()
+		owner = def.manyHasOne(Owner, 'stamps')
+	}
+}
+
+describe('a rule over a view whose row has no id', () => {
+	let tester: Awaited<ReturnType<typeof createTester>>
+	const tokens = new Map<string, string>()
+
+	beforeAll(async () => {
+		tester = await createTester(createSchema(CardModel))
+		for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp']) {
+			const email = `view-${role.toLowerCase()}-${Date.now()}@example.com`
+			const identityId = await tester.tenant.signUp(email)
+			tokens.set(role, await tester.tenant.signIn(email))
+			await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role, variables: [] })
+		}
+		for (const name of ['with id', 'without id', 'nothing']) {
+			await tester(`mutation { createNote(data: { text: "${name}", owner: { create: { name: "${name}" } } }) { ok } }`).expect(200)
+		}
+	})
+
+	const read = async (role: string, query: string) => (await tester(query, { authorizationToken: tokens.get(role) }).expect(200)).body.data
+
+	test('an owner readable by the id of its card stays hidden behind a card without one', async () => {
+		const data = await read(
+			'ownerOfCard',
+			`{
+				owners: listOwner { name }
+				cards: listCard(orderBy: [{ text: asc }]) { text owner { name } }
+				found: listCard(filter: { owner: { name: { eq: "without id" } } }) { text }
+				others: listCard(filter: { not: { owner: { name: { eq: "with id" } } } }) { text }
+			}`,
+		)
+		expect(data).toEqual({
+			owners: [{ name: 'with id' }],
+			cards: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: null }],
+			found: [],
+			others: [{ text: 'without id' }],
+		})
+	})
+
+	test('a card readable for its owner is found also without an id', async () => {
+		const data = await read(
+			'cardOfOwner',
+			`{
+				cards: listCard(orderBy: [{ text: asc }]) { text }
+				near: listOwner(filter: { card: { text: { eq: "without id" } } }) { name }
+				far: listNote(filter: { owner: { card: { text: { eq: "without id" } } } }) { text }
+			}`,
+		)
+		expect(data).toEqual({
+			cards: [{ text: 'with id' }, { text: 'without id' }],
+			near: [{ name: 'without id' }],
+			far: [{ text: 'without id' }],
+		})
+	})
+
+	test('a card readable only with an id is not found without one', async () => {
+		const data = await read(
+			'cardWithId',
+			`{
+				hidden: listNote(filter: { owner: { card: { text: { eq: "without id" } } } }) { text }
+				visible: listNote(filter: { owner: { card: { text: { eq: "with id" } } } }) { text }
+			}`,
+		)
+		expect(data).toEqual({ hidden: [], visible: [{ text: 'with id' }] })
+	})
+
+	test('an owner readable for having any row in a list has one also when the row has no id', async () => {
+		const data = await read(
+			'ownerOfAnyStamp',
+			`{
+				owners: listOwner(orderBy: [{ name: asc }]) { name }
+				stamps: listStamp(orderBy: [{ text: asc }]) { text owner { name } }
+				notes: listNote(filter: { owner: { name: { isNull: false } } }, orderBy: [{ text: asc }]) { text }
+			}`,
+		)
+		expect(data).toEqual({
+			owners: [{ name: 'with id' }, { name: 'without id' }],
+			stamps: [{ text: 'with id', owner: { name: 'with id' } }, { text: 'without id', owner: { name: 'without id' } }],
+			notes: [{ text: 'with id' }, { text: 'without id' }],
+		})
+	})
+})

@@ -336,41 +336,41 @@ export class WhereBuilder {
 				const isToMany = context.type === 'oneHasMany' || context.type === 'manyHasManyOwning' || context.type === 'manyHasManyInverse'
 				const isGuarded = Object.keys(guard).length > 0 || Object.keys(fieldGuard).length > 0
 				const joinsMany = allowManyJoin && !this.useExistsInHasManyFilter
-				if (isGuarded && (joinsMany || !this.readsHiddenAsAbsent(relationWhere, targetEntity, negated))) {
+				if (!isToMany && isGuarded && (joinsMany || !this.readsHiddenAsAbsent(relationWhere, targetEntity, negated))) {
 					// Where to-many relations are joined, all hops take this form, so hops of one relation share the join and test the same row.
 					const plainPath = path.for(guardedConditionPathSegment(fieldName))
 					joinList.push({ path: plainPath, entity, relationName: relation.name })
 					const row = { entity: targetEntity, path: plainPath, joinList }
-					const targetRow: OptionalRow | undefined = isToMany ? [plainPath.alias, joinedColumn(context)] : optionalRow
-					const rowReadable = this.compileGuard({ ...row, guard, optionalRow: isToMany ? undefined : optionalRow })
-					const fieldReadable = fieldGuardCondition(fieldGuard)
-					const args = { ...row, where: relationWhere, allowManyJoin, negated, optionalRow: targetRow }
-					if (!isToMany) {
-						return testHop(args, allOf(rowReadable, fieldReadable, readable))
-					}
-					const condition = SqlConditionBuilder.process(clause => this.buildRecursive({ ...args, conditionBuilder: clause })).getSql()
-					return [this.restrictToReadableRow(condition, rowReadable, negated), fieldReadable]
-						.reduce((clause, it) => it ? clause.with(it) : clause, conditionBuilder)
+					const rowReadable = this.compileGuard({ ...row, guard, optionalRow })
+					return testHop(
+						{ ...row, where: relationWhere, allowManyJoin, negated, optionalRow },
+						allOf(rowReadable, fieldGuardCondition(fieldGuard), readable),
+					)
 				}
 
+				const fieldReadable = fieldGuardCondition(fieldGuard)
 				joinList.push({
 					path: targetPath,
 					entity,
 					relationName: relation.name,
 					targetSource: this.createGuardedSource(targetEntity, targetPath, rowGuard),
-					joinCondition: fieldGuardCondition(fieldGuard),
+					joinCondition: fieldReadable,
 				})
 
-				const args: HopArgs = {
-					entity: targetEntity,
-					path: targetPath,
-					where: relationWhere,
-					joinList,
-					allowManyJoin,
-					negated,
-					optionalRow: isToMany ? [targetPath.alias, joinedColumn(context)] : optionalRow,
+				const args = { entity: targetEntity, path: targetPath, where: relationWhere, joinList, allowManyJoin, negated }
+				if (!isToMany) {
+					return testHop({ ...args, optionalRow }, readable)
 				}
-				return isToMany ? this.buildRecursive({ ...args, conditionBuilder }) : testHop(args, readable)
+				const targetRow: OptionalRow = [targetPath.alias, joinedColumn(context)]
+				const condition = SqlConditionBuilder.process(clause =>
+					this.buildRecursive({
+						...args,
+						conditionBuilder: clause,
+						readable: this.ruleOnMissingRow(targetRow, targetEntity, guard, relationWhere, negated),
+						optionalRow: targetRow,
+					})
+				).getSql()
+				return [condition, fieldReadable].reduce((clause, it) => it ? clause.with(it) : clause, conditionBuilder)
 			}
 
 			conditionBuilder = acceptFieldVisitor<SqlConditionBuilder>(this.schema, entity, fieldName, {
@@ -488,14 +488,45 @@ export class WhereBuilder {
 		return new Literal(`coalesce(${condition.sql}, ${otherwise})`, condition.parameters)
 	}
 
-	/** An unreadable row of a joined list takes no part: neither a condition nor its negation holds on it. */
-	private restrictToReadableRow(condition: Literal | null, readable: Literal | undefined, negated: boolean): Literal | undefined {
-		if (condition === null || readable === undefined) {
-			return condition ?? readable
+	/**
+	 * What the read rule of a joined list says about a list without a readable row. The guarded source has already asked it of
+	 * the rows there are, so only an empty list still needs it, to answer the same whether its rows are hidden or missing.
+	 */
+	private ruleOnMissingRow(
+		row: OptionalRow,
+		entity: Model.Entity,
+		rule: Input.OptionalWhere,
+		where: Input.OptionalWhere,
+		negated: boolean,
+	): Literal | undefined {
+		const holds = this.holdsOnMissingRow(rule, entity)
+		// Without a negation a test that is NULL on such a row drops it anyway.
+		if (holds === true || !(negated || hasNot(where) || mayDecideOnNull(where))) {
+			return undefined
 		}
-		return negated
-			? new Literal(`case when ${readable.sql} then ${condition.sql} end`, [...readable.parameters, ...condition.parameters])
-			: new Literal(`(${condition.sql} and ${readable.sql})`, [...condition.parameters, ...readable.parameters])
+		const exists = `${row.map(wrapIdentifier).join('.')} is not null`
+		return new Literal(holds === false ? exists : `case when ${exists} then true end`)
+	}
+
+	/** The value of a rule on the null-extended row of a LEFT JOIN, where every relation is empty too. `null` stands for NULL. */
+	private holdsOnMissingRow(rule: Input.OptionalWhere, entity: Model.Entity): boolean | null {
+		return allHold(
+			Object.entries(rule).flatMap(([key, value]) => {
+				if (value === null || value === undefined) {
+					return []
+				}
+				if ((key === 'and' || key === 'or') && Array.isArray(value)) {
+					return combineOnMissingRow(key, value.map(it => it ? this.holdsOnMissingRow(it, entity) : true))
+				}
+				if (key === 'not' && isWhere(value)) {
+					return negate(this.holdsOnMissingRow(value, entity))
+				}
+				const field = entity.fields[key]
+				return isRelation(field) && isWhere(value)
+					? this.holdsOnMissingRow(value, getEntity(this.schema, field.target))
+					: columnHoldsOnNull(value)
+			}),
+		)
 	}
 
 	/**
@@ -699,6 +730,34 @@ const mayDecideOnNull = (where: object): boolean =>
 		return typeof value === 'object' && mayDecideOnNull(value)
 	})
 
+const allHold = (values: (boolean | null)[]): boolean | null => values.includes(false) ? false : values.includes(null) ? null : true
+const negate = (value: boolean | null): boolean | null => value === null ? null : !value
+const combineOnMissingRow = (operator: 'and' | 'or', values: (boolean | null)[]): boolean | null =>
+	operator === 'and' || values.length === 0 ? allHold(values) : negate(allHold(values.map(negate)))
+
+/** The value of a column condition on NULL, `null` where SQL says NULL. */
+const columnHoldsOnNull = (condition: object): boolean | null =>
+	allHold(
+		Object.entries(condition).flatMap(([key, value]) => {
+			if (value === null || value === undefined) {
+				return []
+			}
+			if ((key === 'and' || key === 'or') && Array.isArray(value)) {
+				return combineOnMissingRow(key, value.map(columnHoldsOnNull))
+			}
+			if (key === 'not') {
+				return negate(columnHoldsOnNull(value))
+			}
+			if (key === 'isNull' || key === 'null') {
+				return !!value
+			}
+			if (key === 'always' || key === 'never') {
+				return key === 'always'
+			}
+			return (key === 'in' || key === 'notIn') && Array.isArray(value) && !value.some(it => it !== undefined) ? key === 'notIn' : null
+		}),
+	)
+
 /** Whether a column condition compiles to no SQL. */
 const isEmptyCondition = (condition: object): boolean =>
 	Object.entries(condition).every(([key, value]) =>
@@ -706,6 +765,9 @@ const isEmptyCondition = (condition: object): boolean =>
 		|| ((key === 'and' || key === 'or') && Array.isArray(value) && value.every(isEmptyCondition))
 		|| (key === 'not' && isEmptyCondition(value))
 	)
+
+const hasNot = (where: object): boolean =>
+	Object.entries(where).some(([key, value]) => typeof value === 'object' && value !== null && (key === 'not' || hasNot(value)))
 
 /** Whether a `not` stands next to the fields of the where, not inside the condition of one column. */
 const hasNegation = (where: Input.OptionalWhere): boolean =>

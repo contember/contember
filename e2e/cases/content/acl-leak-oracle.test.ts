@@ -538,7 +538,7 @@ test('CLASS 7 — NOT over a to-one hop: present-but-unreadable author looks abs
 			await update(t, 'Article', ctx.a2, { author: { disconnect: true } })
 		},
 		restrictedQueries: [
-			// `not` inside the hop, `not` above the hop and the negated operator: NULL for absent AND unreadable
+			// `not` inside the hop, `not` above the hop and the negated operator: the same for absent AND unreadable
 			{ query: gql`query { listArticle(filter: { author: { not: { name: { eq: "vis" } } } }, orderBy: [{ title: asc }]) { title } }` },
 			{ query: gql`query { listArticle(filter: { not: { author: { name: { eq: "vis" } } } }, orderBy: [{ title: asc }]) { title } }` },
 			{ query: gql`query { listArticle(filter: { author: { name: { notEq: "vis" } } }, orderBy: [{ title: asc }]) { title } }` },
@@ -555,11 +555,12 @@ test('CLASS 7 — NOT over a to-one hop: present-but-unreadable author looks abs
 	})
 
 	const titles = (i: number) => restrictedA[i].listArticle.map((a: any) => a.title)
-	// `not(name = vis)` is false for a1 and NULL for a2 (unreadable) and a3 (absent) — nothing matches
-	expect(titles(0)).toStrictEqual([])
-	expect(titles(1)).toStrictEqual([])
+	// `name = vis` holds for a1 only, not for a2 (unreadable) and a3 (absent), so its negation holds for these two
+	expect(titles(0)).toStrictEqual(['a2', 'a3'])
+	expect(titles(1)).toStrictEqual(['a2', 'a3'])
+	// `notEq` is a condition on the value, not a negation around it
 	expect(titles(2)).toStrictEqual([])
-	expect(titles(3)).toStrictEqual(['a1'])
+	expect(titles(3)).toStrictEqual(['a1', 'a2', 'a3'])
 	expect(titles(4)).toStrictEqual(['a1', 'a3'])
 	// an unreadable author is indistinguishable from no author
 	expect(titles(5)).toStrictEqual([])

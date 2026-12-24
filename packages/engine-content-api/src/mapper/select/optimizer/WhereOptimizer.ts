@@ -86,7 +86,7 @@ export class WhereOptimizer {
 	/**
 	 * A to-one hop reads its target only where its field guard holds. Where the hop's own `eq` / `in` conditions hold,
 	 * so does every part of the guard they imply, and where they do not, the hop is not TRUE with or without the guard.
-	 * That suffices outside a negation only: under `not`, a masked relation reads NULL where the plain one reads FALSE.
+	 * That suffices outside a negation only: under `not`, a masked relation reads FALSE where the plain one may read NULL.
 	 */
 	private simplifyFieldGuardsWithHopConditions(where: Input.OptionalWhere, entity: Model.Entity, negated: boolean): Input.OptionalWhere {
 		let result: Writable<Input.OptionalWhere> = where

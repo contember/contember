@@ -112,9 +112,9 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 
 		describe('filter', () => {
 			test.each([
-				['a negated condition on an unreadable column', '{ not: { secret: { eq: "x" } } }', ['open']],
-				['a negated condition through an unreadable relation', '{ not: { author: { name: { eq: "x" } } } }', ['open']],
-				['a negation inside a relation to an unreadable row', '{ detail: { not: { name: { eq: "y" } } } }', ['open']],
+				['a negated condition on an unreadable column', '{ not: { secret: { eq: "x" } } }', ['a', 'b', 'open']],
+				['a negated condition through an unreadable relation', '{ not: { author: { name: { eq: "x" } } } }', ['a', 'b', 'open']],
+				['a negation inside a relation to an unreadable row', '{ detail: { not: { name: { eq: "y" } } } }', ['a', 'b', 'open']],
 				['a negation inside a has-many of unreadable rows', '{ notes: { not: { text: { eq: "y" } } } }', ['open']],
 				['a negation inside a many-has-many of unreadable rows', '{ tags: { not: { name: { eq: "y" } } } }', ['open']],
 				['an empty has-many condition', '{ notes: { } }', ['open']],
@@ -349,15 +349,15 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 		}
 
 		test.each([
-			['softDelete', '{ not: { author: { name: { eq: "q" } } } }', ['visible']],
-			['softDelete', '{ author: { not: { name: { eq: "q" } } } }', ['visible']],
-			['softDelete', '{ not: { author: { id: { isNull: true } } } }', ['visible']],
+			['softDelete', '{ not: { author: { name: { eq: "q" } } } }', ['hidden', 'visible']],
+			['softDelete', '{ author: { not: { name: { eq: "q" } } } }', ['hidden', 'visible']],
+			['softDelete', '{ not: { author: { id: { isNull: true } } } }', ['hidden', 'visible']],
 			['softDelete', '{ author: { id: { isNull: true } } }', ['absent']],
 			['softDelete', '{ notes: { } }', ['visible']],
 			['softDelete', '{ not: { notes: { } } }', ['absent', 'hidden']],
 			['softDelete', '{ notes: { text: { isNull: true } } }', ['absent']],
-			['kind', '{ not: { author: { name: { eq: "q" } } } }', ['visible']],
-			['kind', '{ not: { author: { id: { isNull: true } } } }', ['visible']],
+			['kind', '{ not: { author: { name: { eq: "q" } } } }', ['absent', 'hidden', 'visible']],
+			['kind', '{ not: { author: { id: { isNull: true } } } }', ['absent', 'hidden', 'visible']],
 			['inherited', '{ notes: { } }', ['hidden', 'visible']],
 			['inherited', '{ not: { notes: { } } }', ['absent']],
 		])('%s: %s', async (role, filter, expected) => {

@@ -39,12 +39,11 @@ test('a condition through a many-has-many join is evaluated together with the re
 		executes: [
 			{
 				sql: SQL`
-					select "root_"."id" as "root_id"
-					from "public"."author" as "root_"
+					select "root_"."id" as "root_id" from "public"."author" as "root_"
 					where exists (select 1 from "public"."post" as "root_posts"
-						left join "public"."post_tags" as "root_posts_x_root_posts_tags$0" on "root_posts"."id" = "root_posts_x_root_posts_tags$0"."post_id"
-						left join "public"."tag" as "root_posts_tags$0" on "root_posts_x_root_posts_tags$0"."tag_id" = "root_posts_tags$0"."id"
-						where "root_"."id" = "root_posts"."author_id" and ("root_posts_tags$0"."label" = ? and coalesce("root_posts_tags$0"."is_public" = ?, false)))
+					left join "public"."post_tags" as "root_posts_x_root_posts_tags$0" on "root_posts"."id" = "root_posts_x_root_posts_tags$0"."post_id"
+					left join "public"."tag" as "root_posts_tags$0" on "root_posts_x_root_posts_tags$0"."tag_id" = "root_posts_tags$0"."id"
+					where "root_"."id" = "root_posts"."author_id" and ("root_posts_tags$0"."label" = ? and coalesce("root_posts_tags$0"."is_public" = ?, false)))
 				`,
 				parameters: ['x', true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -73,12 +72,11 @@ test('isNull through a many-has-many join is evaluated together with the read gu
 		executes: [
 			{
 				sql: SQL`
-					select "root_"."id" as "root_id"
-					from "public"."author" as "root_"
+					select "root_"."id" as "root_id" from "public"."author" as "root_"
 					where exists (select 1 from "public"."post" as "root_posts"
-						left join "public"."post_tags" as "root_posts_x_root_posts_tags$0" on "root_posts"."id" = "root_posts_x_root_posts_tags$0"."post_id"
-						left join "public"."tag" as "root_posts_tags$0" on "root_posts_x_root_posts_tags$0"."tag_id" = "root_posts_tags$0"."id"
-						where "root_"."id" = "root_posts"."author_id" and ("root_posts_tags$0"."id" is null and coalesce("root_posts_tags$0"."is_public" = ?, false)))
+					left join "public"."post_tags" as "root_posts_x_root_posts_tags$0" on "root_posts"."id" = "root_posts_x_root_posts_tags$0"."post_id"
+					left join "public"."tag" as "root_posts_tags$0" on "root_posts_x_root_posts_tags$0"."tag_id" = "root_posts_tags$0"."id"
+					where "root_"."id" = "root_posts"."author_id" and ("root_posts_tags$0"."id" is null and coalesce("root_posts_tags$0"."is_public" = ?, false)))
 				`,
 				parameters: [true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -107,14 +105,11 @@ test('two hops of one relation share the join, also when only one of them tests 
 		executes: [
 			{
 				sql: SQL`
-					select "root_"."id" as "root_id"
-					from "public"."author" as "root_"
+					select "root_"."id" as "root_id" from "public"."author" as "root_"
 					where exists (select 1 from "public"."post" as "root_posts"
-						left join "public"."post_tags" as "root_posts_x_root_posts_tags$0" on "root_posts"."id" = "root_posts_x_root_posts_tags$0"."post_id"
-						left join "public"."tag" as "root_posts_tags$0" on "root_posts_x_root_posts_tags$0"."tag_id" = "root_posts_tags$0"."id"
-						where "root_"."id" = "root_posts"."author_id"
-							and ("root_posts_tags$0"."label" = ? and coalesce("root_posts_tags$0"."is_public" = ?, false))
-							and ("root_posts_tags$0"."id" is null and coalesce("root_posts_tags$0"."is_public" = ?, false)))
+					left join "public"."post_tags" as "root_posts_x_root_posts_tags$0" on "root_posts"."id" = "root_posts_x_root_posts_tags$0"."post_id"
+					left join "public"."tag" as "root_posts_tags$0" on "root_posts_x_root_posts_tags$0"."tag_id" = "root_posts_tags$0"."id"
+					where "root_"."id" = "root_posts"."author_id" and ("root_posts_tags$0"."label" = ? and coalesce("root_posts_tags$0"."is_public" = ?, false)) and ("root_posts_tags$0"."id" is null and coalesce("root_posts_tags$0"."is_public" = ?, false)))
 				`,
 				parameters: ['x', true, true],
 				response: { rows: [{ root_id: testUuid(1) }] },

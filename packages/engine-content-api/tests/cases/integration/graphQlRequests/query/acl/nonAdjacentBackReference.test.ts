@@ -42,17 +42,12 @@ test('filter through a non-adjacent back-reference keeps the target read guard',
 		executes: [
 			{
 				sql: SQL`
-					select "root_"."id" as "root_id"
-					from "public"."author" as "root_"
-					where exists (select 1
-						from "public"."post" as "root_posts"
-						left join "public"."category" as "root_posts_category" on "root_posts"."category_id" = "root_posts_category"."id"
-						left join "public"."post" as "root_posts_category_posts" on "root_posts_category"."id" = "root_posts_category_posts"."category_id"
-						left join "public"."author" as "root_posts_category_posts_author$0"
-							on "root_posts_category_posts"."author_id" = "root_posts_category_posts_author$0"."id"
-						where "root_"."id" = "root_posts"."author_id" and ("root_posts_category_posts_author$0"."name" = ?
-							and coalesce("root_posts_category_posts_author$0"."is_public" = ?, false)))
-					and "root_"."is_public" = ?
+					select "root_"."id" as "root_id" from "public"."author" as "root_"
+					where exists (select 1 from "public"."post" as "root_posts"
+					left join "public"."category" as "root_posts_category" on "root_posts"."category_id" = "root_posts_category"."id"
+					left join "public"."post" as "root_posts_category_posts" on "root_posts_category"."id" = "root_posts_category_posts"."category_id"
+					left join "public"."author" as "root_posts_category_posts_author$0" on "root_posts_category_posts"."author_id" = "root_posts_category_posts_author$0"."id"
+					where "root_"."id" = "root_posts"."author_id" and "root_posts_category_posts_author$0"."name" = ? and coalesce("root_posts_category_posts_author$0"."is_public" = ?, case when "root_posts_category_posts"."id" is not null then false end)) and "root_"."is_public" = ?
 				`,
 				parameters: ['x', true, true],
 				response: {

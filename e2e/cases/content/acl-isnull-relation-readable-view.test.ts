@@ -7,12 +7,12 @@ import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@co
 // child is {absent, present-readable, present-unreadable} and assert that, for the role:
 //   • { rel: { id: { isNull: true } } }  matches nobody: the read predicate of the child does not hold without a child,
 //   • { rel: { id: { isNull: false } } } and a positive filter match exactly the parents with a readable row,
-//   • not(isNull) == isNull:false through a to-one relation,
+//   • a negation around a condition matches every parent the condition does not hold for,
 // so a present-but-unreadable row is never told apart from an absent one.
 
 const names = (rows: any[]) => rows.map(r => r.name).sort()
 
-// A to-many relation is tested by a subquery, so a negation around it holds on every parent without a matching row.
+// A negation inside a to-many relation is about its readable rows; inside a to-one relation it holds without one, too.
 type RunArgs = { label: string; relField: string; schema: any; setup: (t: any) => Promise<{ company: string }>; isToMany?: boolean }
 
 async function runMatrix({ label, relField, schema, setup, isToMany = false }: RunArgs) {
@@ -51,10 +51,11 @@ async function runMatrix({ label, relField, schema, setup, isToMany = false }: R
 	// Semantic 2: relation filters operate on the readable view of the relation.
 	expect(isNullFalse, `${label} isNull:false must equal hasReadable`).toEqual(hasReadable)
 	expect(positive, `${label} label=x must equal hasReadable`).toEqual(hasReadable)
-	expect(notAbsenceAndPositive, `${label} NOT(absence AND positive) must equal hasReadable`).toEqual(hasReadable)
-	expect(notAbsenceOrPositive, `${label} NOT(absence OR positive) must be empty`).toEqual([])
+	const withoutReadable = allParentNames.filter(it => !hasReadable.includes(it))
+	expect(notAbsenceAndPositive, `${label} NOT(absence AND positive)`).toEqual(isToMany ? hasReadable : allParentNames)
+	expect(notAbsenceOrPositive, `${label} NOT(absence OR positive)`).toEqual(isToMany ? [] : withoutReadable)
 	expect(isNullTrue, `${label} isNull:true never matches`).toEqual([])
-	expect(notIsNull, `${label} not(isNull)`).toEqual(isToMany ? allParentNames : hasReadable)
+	expect(notIsNull, `${label} not(isNull)`).toEqual(allParentNames)
 	expect(absenceOrPositive, `${label} absence OR positive must equal hasReadable`).toEqual(hasReadable)
 	expect(absenceOrNoMatch, `${label} absence OR no-match never matches`).toEqual([])
 }

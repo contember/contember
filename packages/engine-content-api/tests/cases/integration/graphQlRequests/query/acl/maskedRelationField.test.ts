@@ -45,7 +45,7 @@ test('isNull on a masked has-one relation does not match', async () => {
 		SQL`
 			select "root_"."id" as "root_id" from "public"."post" as "root_"
 			left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
-			where ("root_author$0"."id" is null and coalesce(coalesce("root_"."rank" > ?, false), false))
+			where "root_author$0"."id" is null and coalesce("root_"."rank" > ?, false)
 		`,
 		[0],
 	)

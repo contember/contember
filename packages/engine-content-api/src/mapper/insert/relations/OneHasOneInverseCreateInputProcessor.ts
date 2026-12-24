@@ -1,6 +1,7 @@
 import { Mapper } from '../../Mapper.js'
 import { ConstraintType, MutationConstraintViolationError, MutationEntryNotFoundError, MutationResultList } from '../../Result.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
+import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { Input, Model } from '@contember/schema'
 import { CreateInputProcessor } from '../../../inputProcessing/index.js'
 import { SqlCreateInputProcessorResult } from '../SqlCreateInputProcessor.js'
@@ -56,7 +57,7 @@ export class OneHasOneInverseCreateInputProcessor implements CreateInputProcesso
 		const orphanResult: MutationResultList = []
 		if (currentInverseSideOfOwner) {
 			if (targetRelation.orphanRemoval) {
-				const orphanUnique = { [entity.primary]: currentInverseSideOfOwner }
+				const orphanUnique = new RelatedRowWhere({ [entity.primary]: currentInverseSideOfOwner }, {})
 				const orphanDelete = await this.mapper.delete(entity, orphanUnique, 'nested')
 				orphanResult.push(...orphanDelete)
 			} else if (!relation.nullable) {

@@ -11,6 +11,7 @@ import { Input, Model } from '@contember/schema'
 import { Mapper } from '../../Mapper.js'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
+import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { MapperInput } from '../../types.js'
 
 type Context = Model.OneHasOneInverseContext
@@ -54,7 +55,7 @@ export class OneHasOneInverseUpdateInputProcessor
 		return async () => {
 			return await this.mapper.update(
 				targetEntity,
-				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
 				input,
 				'nested',
 			)
@@ -66,7 +67,7 @@ export class OneHasOneInverseUpdateInputProcessor
 			const { targetEntity, targetRelation, entity, input: { update, create } } = context
 			const result = await this.mapper.update(
 				targetEntity,
-				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
 				update,
 				'nested',
 			)
@@ -117,7 +118,11 @@ export class OneHasOneInverseUpdateInputProcessor
 				return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 			}
 			// orphan removal is handled in mapper.delete
-			return await this.mapper.delete(targetEntity, { [targetRelation.name]: { [entity.primary]: this.primaryValue } }, 'nested')
+			return await this.mapper.delete(
+				targetEntity,
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
+				'nested',
+			)
 		}
 	}
 
@@ -154,7 +159,7 @@ export class OneHasOneInverseUpdateInputProcessor
 		result.push(...connectToNewOwner)
 
 		if (orphanedInverseSide) {
-			const deleteOrphanedInverseSide = await this.mapper.delete(entity, { [entity.primary]: orphanedInverseSide }, 'nested')
+			const deleteOrphanedInverseSide = await this.mapper.delete(entity, new RelatedRowWhere({ [entity.primary]: orphanedInverseSide }, {}), 'nested')
 			result.push(...deleteOrphanedInverseSide)
 		}
 		return result

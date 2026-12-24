@@ -131,6 +131,11 @@ export class PredicateFactory {
 		return permissions?.[fieldName] !== permissions?.[rowLevelField]
 	}
 
+	/** Whether the role may read the field of every row in a query of its own. */
+	public isReadableOnEveryRow(entity: Model.Entity, fieldName: string): boolean {
+		return Object.keys(this.create(entity, Acl.Operation.read, 'root', [entity.primary, fieldName])).length === 0
+	}
+
 	/** Whether the fields have the same permission in a mutation of its own as over a relation. */
 	public isSameInBothScopes(entity: Model.Entity, operation: Acl.Operation.update | Acl.Operation.create, fields: string[]): boolean {
 		return isDeepStrictEqual(this.create(entity, operation, 'root', fields), this.create(entity, operation, 'nested', fields))

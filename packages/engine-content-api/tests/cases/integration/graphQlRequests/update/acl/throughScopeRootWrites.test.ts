@@ -7,8 +7,9 @@ import { testUuid } from '../../../../../src/testUuid.js'
 
 /**
  * The mirror of the nested junction and relation tests: the same grants, reached at the mutation
- * root, have to be denied. Every pair below shares one fixture, so the only thing that differs
- * between the denied case and its control is where the entity sits.
+ * root, have to be denied, unless the write changes only a related row that the role may write at
+ * the root as well. Every pair below shares one fixture, so the only thing that differs between the
+ * denied case and its control is where the entity sits.
  */
 namespace RootThrough {
 	export const editor = c.createRole('editor')
@@ -252,7 +253,7 @@ test('the same m:n disconnect reached over a relation is allowed', async () => {
 	})
 })
 
-test('root 1:N nested update is denied when the relation grant is through-only', async () => {
+test('root 1:N nested update is decided by the related row when the relation grant is through-only', async () => {
 	await execute({
 		schema: schema.model,
 		permissions: permissions.root,
@@ -263,11 +264,10 @@ test('root 1:N nested update is denied when the relation grant is through-only',
             data: {locales: [{update: {by: {id: "${localeId}"}, data: {title: "Hello"}}}]}
           ) {
           ok
-          errorMessage
         }
       }`,
 		executes: [
-			...failedTransaction([
+			...sqlTransaction([
 				{
 					sql: SQL`select "root_"."id" from "public"."post" as "root_" where "root_"."id" = ?`,
 					parameters: [postId],
@@ -279,13 +279,36 @@ test('root 1:N nested update is denied when the relation grant is through-only',
 					parameters: [],
 					response: { rows: [] },
 				},
+				{
+					// the update changes only the locale, which the role may update at the root as well
+					sql: SQL`select "root_"."id" from "public"."post" as "root_" where "root_"."id" = ?`,
+					parameters: [postId],
+					response: { rows: [{ id: postId }] },
+				},
+				{
+					sql: SQL`select "root_"."id" from "public"."post_locale" as "root_" where "root_"."id" = ? and "root_"."post_id" = ?`,
+					parameters: [localeId, postId],
+					response: { rows: [{ id: localeId }] },
+				},
+				{
+					sql: SQL`with "newData_" as
+            (select ? :: text as "title", "root_"."title" as "title_old__", "root_"."id", "root_"."post_id"
+             from "public"."post_locale" as "root_"
+             where "root_"."id" = ?)
+            update "public"."post_locale"
+            set "title" = "newData_"."title"
+            from "newData_"
+            where "post_locale"."id" = "newData_"."id"
+            returning "title_old__"`,
+					parameters: ['Hello', localeId],
+					response: { rows: [{ title_old__: 'Old' }] },
+				},
 			]),
 		],
 		return: {
 			data: {
 				updatePost: {
-					ok: false,
-					errorMessage: `Execution has failed:\nunknown field: NotFoundOrDenied (for input {"id":"${postId}"})`,
+					ok: true,
 				},
 			},
 		},

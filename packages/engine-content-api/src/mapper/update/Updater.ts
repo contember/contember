@@ -16,12 +16,14 @@ import { UpdateBuilder } from './UpdateBuilder.js'
 import { rowDataToFieldValues } from '../ColumnValue.js'
 import { MapperInput } from '../types.js'
 import { AclScope, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../../acl/index.js'
+import { RelatedRowPredicateFactory } from './RelatedRowPredicateFactory.js'
 
 export class Updater {
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly updateBuilderFactory: UpdateBuilderFactory,
 		private readonly predicatesInjector: PredicatesInjector,
+		private readonly relatedRowPredicateFactory: RelatedRowPredicateFactory,
 	) {}
 
 	public async update(
@@ -74,7 +76,10 @@ export class Updater {
 		if (!result.executed) {
 			// direct update was not invoked, so its predicates never reached the database
 			if (!(await updateBuilder.verifyPredicates(mapper))) {
-				return [new MutationNoResultError([], 'for input ' + JSON.stringify({ [entity.primary]: primaryValue }))]
+				const predicate = this.relatedRowPredicateFactory.create(entity, data, scope)
+				if (predicate === undefined || !(await updateBuilder.verifyRow(mapper, predicate))) {
+					return [new MutationNoResultError([], 'for input ' + JSON.stringify({ [entity.primary]: primaryValue }))]
+				}
 			}
 			if (filter && Object.keys(filter).length > 0) {
 				// direct update was not invoked, but we still need to check if the row matches the filter

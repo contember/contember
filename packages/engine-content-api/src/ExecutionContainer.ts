@@ -19,6 +19,7 @@ import {
 	JunctionTableManager,
 	MapperFactory,
 	PathFactory,
+	RelatedRowPredicateFactory,
 	SelectBuilder,
 	SelectBuilderFactory,
 	SelectHydrator,
@@ -240,7 +241,8 @@ export class ExecutionContainerFactory {
 			)
 			.addService(
 				'updater',
-				({ predicatesInjector, updateBuilderFactory, schema }) => new Updater(schema.model, updateBuilderFactory, predicatesInjector),
+				({ predicatesInjector, predicateFactory, updateBuilderFactory, schema }) =>
+					new Updater(schema.model, updateBuilderFactory, predicatesInjector, new RelatedRowPredicateFactory(schema.model, predicateFactory)),
 			)
 			.addService(
 				'inserter',

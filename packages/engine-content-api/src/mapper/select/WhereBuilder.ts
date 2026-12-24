@@ -355,6 +355,9 @@ export class WhereBuilder {
 				return this.buildRecursive({ ...hopArgs, conditionBuilder, guardedRow: isGuarded ? targetRow : guardedRow, listRow })
 			}
 
+			const joinsList = (targetEntity: Model.Entity): boolean =>
+				allowManyJoin && !this.useExistsInHasManyFilter && !asksForAnyRow(hop(targetEntity).where, targetEntity)
+
 			conditionBuilder = acceptFieldVisitor<SqlConditionBuilder>(this.schema, entity, fieldName, {
 				visitColumn: ({ entity, column }) => {
 					return holdsOnReadable(clause =>
@@ -365,7 +368,7 @@ export class WhereBuilder {
 				visitOneHasOneOwning: joinedWhere,
 				visitManyHasOne: joinedWhere,
 				visitManyHasManyInverse: context => {
-					if (allowManyJoin && !this.useExistsInHasManyFilter) {
+					if (joinsList(context.targetEntity)) {
 						return joinedWhere(context)
 					}
 					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
@@ -384,7 +387,7 @@ export class WhereBuilder {
 					)
 				},
 				visitManyHasManyOwning: context => {
-					if (allowManyJoin && !this.useExistsInHasManyFilter) {
+					if (joinsList(context.targetEntity)) {
 						return joinedWhere(context)
 					}
 					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
@@ -403,7 +406,7 @@ export class WhereBuilder {
 					)
 				},
 				visitOneHasMany: context => {
-					if (allowManyJoin && !this.useExistsInHasManyFilter) {
+					if (joinsList(context.targetEntity)) {
 						return joinedWhere(context)
 					}
 					const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
@@ -723,5 +726,8 @@ const holdsOnEveryRow = (rule: Input.OptionalWhere, entity: Model.Entity): boole
 	!entity.view
 	&& (deepEqual(rule, { [entity.primary]: { isNull: false } })
 		|| (rule.or ?? []).some(it => !!it && Object.keys(rule).length === 1 && holdsOnEveryRow(it, entity)))
+
+/** A condition that always holds is met by any row of a list, but on a joined row it would hold for an empty list too. */
+const asksForAnyRow = (where: Input.OptionalWhere, entity: Model.Entity): boolean => deepEqual(where, { [entity.primary]: { always: true } })
 
 export type WhereJoinDefinition = { path: Path; entity: Model.Entity; relationName: string; targetSource?: Literal; joinCondition?: Literal }

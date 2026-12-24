@@ -10,9 +10,10 @@ namespace CardModel {
 	export const cardWithId = acl.createRole('cardWithId')
 	export const ownerOfAnyStamp = acl.createRole('ownerOfAnyStamp')
 	export const someStamps = acl.createRole('someStamps')
+	export const groupOfAnyStamp = acl.createRole('groupOfAnyStamp')
 	const all = [ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp, someStamps]
 
-	@acl.allow([cardOfOwner, cardWithId, someStamps], { read: true })
+	@acl.allow([cardOfOwner, cardWithId, someStamps, groupOfAnyStamp], { read: true })
 	@acl.allow(ownerOfCard, { when: { card: { id: { isNull: false } } }, read: true })
 	@acl.allow(ownerOfAnyStamp, { when: { stamps: { id: { notIn: [] } } }, read: true })
 	export class Owner {
@@ -20,12 +21,21 @@ namespace CardModel {
 		card = def.oneHasOneInverse(Card, 'owner')
 		stamps = def.oneHasMany(Stamp, 'owner')
 		notes = def.oneHasMany(Note, 'owner')
+		group = def.manyHasOne(Group, 'owners')
 	}
 
 	@acl.allow(all, { read: true })
+	@acl.allow(groupOfAnyStamp, { read: true })
 	export class Note {
 		text = def.stringColumn().notNull().unique()
 		owner = def.manyHasOne(Owner, 'notes')
+	}
+
+	@acl.allow([ownerOfAnyStamp, someStamps], { read: true })
+	@acl.allow(groupOfAnyStamp, { when: { owners: { stamps: { id: { notIn: [] } } } }, read: true })
+	export class Group {
+		name = def.stringColumn().notNull().unique()
+		owners = def.oneHasMany(Owner, 'group')
 	}
 
 	@def.View(`SELECT CASE WHEN name = 'without id' THEN NULL ELSE id END AS id, name AS text, id AS owner_id FROM owner WHERE name <> 'nothing'`)
@@ -38,7 +48,7 @@ namespace CardModel {
 	}
 
 	@def.View(`SELECT NULL::uuid AS id, name AS text, id AS owner_id FROM owner WHERE name <> 'nothing'`)
-	@acl.allow([ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp], { read: true })
+	@acl.allow([ownerOfCard, cardOfOwner, cardWithId, ownerOfAnyStamp, groupOfAnyStamp], { read: true })
 	@acl.allow(someStamps, { when: { text: { eq: 'with id' } }, read: true })
 	export class Stamp {
 		text = def.stringColumn()
@@ -54,14 +64,16 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 
 		beforeAll(async () => {
 			tester = await createTester({ ...createSchema(CardModel), settings: { content: { useExistsInHasManyFilter } } })
-			for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp', 'someStamps']) {
+			for (const role of ['ownerOfCard', 'cardOfOwner', 'cardWithId', 'ownerOfAnyStamp', 'someStamps', 'groupOfAnyStamp']) {
 				const email = `view-${role.toLowerCase()}-${useExistsInHasManyFilter}-${Date.now()}@example.com`
 				const identityId = await tester.tenant.signUp(email)
 				tokens.set(role, await tester.tenant.signIn(email))
 				await tester.tenant.addProjectMember(identityId, tester.projectSlug, { role, variables: [] })
 			}
 			for (const name of ['with id', 'without id', 'nothing']) {
-				await tester(`mutation { createNote(data: { text: "${name}", owner: { create: { name: "${name}" } } }) { ok } }`).expect(200)
+				await tester(
+					`mutation { createNote(data: { text: "${name}", owner: { create: { name: "${name}", group: { create: { name: "${name}" } } } } }) { ok } }`,
+				).expect(200)
 			}
 		})
 
@@ -126,6 +138,16 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 				expect(data).toEqual({ some: [{ name: 'with id' }], none: [{ name: 'nothing' }, { name: 'without id' }], notes: [{ text: 'with id' }] })
 			},
 		)
+
+		test('a list without any row has none also inside another list', async () => {
+			const names = async (role: string, filter: string) =>
+				(await read(role, `{ listGroup(filter: ${filter}, orderBy: [{ name: asc }]) { name } }`)).listGroup.map((it: { name: string }) => it.name)
+
+			expect(await names('groupOfAnyStamp', '{}')).toEqual(['with id', 'without id'])
+			expect(await names('ownerOfAnyStamp', '{ owners: { stamps: { id: { notIn: [] } } } }')).toEqual(['with id', 'without id'])
+			expect(await names('someStamps', '{ owners: { stamps: { id: { notIn: [] } } } }')).toEqual(['with id'])
+			expect(await names('someStamps', '{ owners: { not: { stamps: { id: { notIn: [] } } } } }')).toEqual(['nothing', 'without id'])
+		})
 
 		test('an owner readable for having any row in a list has one also when the row has no id', async () => {
 			const data = await read(

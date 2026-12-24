@@ -24,13 +24,16 @@ namespace HiddenRowModel {
 		client = def.manyHasOne(Client, 'notes').setNullOnDelete()
 		detail = def.oneHasOne(Detail, 'note').setNullOnDelete()
 		draft = def.oneHasOne(Draft).setNullOnDelete().removeOrphan()
+		card = def.oneHasOne(Card, 'note').setNullOnDelete()
 	}
 
 	@acl.allow(reader, { when: { or: [{ isPublic: { eq: true } }, { notes: { status: { eq: 'opens client' } } }] }, read: true })
 	@acl.allow(never, { when: { id: { never: true } }, read: true })
 	@acl.allow([hiddenLink, closed], { when: { isPublic: { eq: true } }, read: true })
 	@acl.allow(behind, { when: { isPublic: { eq: true } }, through: true, read: true })
-	@acl.allow(roles, { update: true, create: true })
+	@acl.allow(roles, { update: true })
+	@acl.allow([reader, blind, never, hiddenLink, behind], { create: true })
+	@acl.allow(closed, { when: { isPublic: { eq: true } }, create: true })
 	export class Client {
 		name = def.stringColumn().notNull().unique()
 		isPublic = def.boolColumn().notNull()
@@ -53,6 +56,13 @@ namespace HiddenRowModel {
 	export class Draft {
 		name = def.stringColumn().notNull().unique()
 		isPublic = def.boolColumn().notNull()
+	}
+
+	@acl.allow(closed, { when: { isPublic: { eq: true } }, read: true, create: true })
+	export class Card {
+		name = def.stringColumn().notNull().unique()
+		isPublic = def.boolColumn().notNull()
+		note = def.oneHasOneInverse(Note, 'card').notNull()
 	}
 }
 
@@ -181,6 +191,14 @@ describe('nested write to a related row the role may not read', () => {
 		'detail: { delete: true }',
 		'draft: { disconnect: true }',
 		'draft: { delete: true }',
+		// a create that fails: on a name that is taken, on its own rule
+		'client: { upsert: { update: { text: "changed" }, create: { name: "TAKEN", isPublic: true } } }',
+		'client: { upsert: { update: { text: "changed" }, create: { name: "NEW", isPublic: false } } }',
+		'detail: { upsert: { update: { text: "changed" }, create: { name: "TAKEN", isPublic: true } } }',
+		// the related row has to have a note, so it can not be left without one
+		'card: { disconnect: true }',
+		'card: { create: { name: "NEW", isPublic: true } }',
+		'card: { create: { name: "TAKEN", isPublic: true } }',
 	])('a role that may not write the link gets the same refusal with a hidden row as without any, %s', async operation => {
 		const send = async (related: string) => {
 			const name = `n${counter++}`
@@ -188,8 +206,12 @@ describe('nested write to a related row the role may not read', () => {
 			await tester(
 				`mutation { createNote(data: { title: "${name}" ${related && `, ${relation}: { create: { name: "${name}", ${related} } }`} }) { ok } }`,
 			).expect(200)
+			await tester(
+				`mutation { createNote(data: { title: "${name} other", ${relation}: { create: { name: "${name} taken", isPublic: true } } }) { ok } }`,
+			)
+				.expect(200)
 			const response = await tester(
-				`mutation { updateNote(by: { title: "${name}" }, data: { ${operation.replace('NEW', `${name} new`)} }) {
+				`mutation { updateNote(by: { title: "${name}" }, data: { ${operation.replace('NEW', `${name} new`).replace('TAKEN', `${name} taken`)} }) {
 					ok errorMessage errors { type message path { __typename } }
 				} }`,
 				{ authorizationToken: tokens.get('closed') },

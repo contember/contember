@@ -49,8 +49,13 @@ export class Updater {
 			this.schema,
 			data,
 		)
+		// One message for both cases: a role could tell from the difference whether a related row it may not read exists.
+		const refusal = new MutationNoResultError([], 'for input ' + JSON.stringify(input))
 		const resultList: MutationResultList = []
 		const postUpdates: Exclude<SqlUpdateInputProcessorResult, MutationResultList>[] = []
+
+		// Asked before the nested writes: a failed one aborts the transaction.
+		const mayTellErrors = !predicateFields.some(it => this.isErrorAboutLinkedRow(entity, it, data[it])) || await updateBuilder.verifyOldRow(mapper)
 
 		for (const key of Object.keys(data)) {
 			const resultSet = await acceptFieldVisitor(
@@ -66,7 +71,7 @@ export class Updater {
 					for (const resultItem of await result) {
 						resultList.push(resultItem)
 						if (resultItem.error) {
-							return resultList
+							return mayTellErrors ? resultList : [refusal]
 						}
 					}
 				}
@@ -74,8 +79,6 @@ export class Updater {
 		}
 
 		const result = await updateBuilder.execute(mapper)
-		// One message for both cases: a role could tell from the difference whether a related row it may not read exists.
-		const refusal = new MutationNoResultError([], 'for input ' + JSON.stringify(input))
 
 		if (!result.executed) {
 			// direct update was not invoked, so its predicates never reached the database
@@ -119,6 +122,23 @@ export class Updater {
 		}
 
 		return resultList
+	}
+
+	/**
+	 * Whether a failed write over a relation tells what the relation points to, as an operation that differs by it does.
+	 * A role that may not write the relation is refused the same way whatever is there.
+	 */
+	private isErrorAboutLinkedRow(entity: Model.Entity, field: string, input: MapperInput.UpdateDataInput[string]): boolean {
+		const isUpsert = typeof input === 'object' && input !== null && 'upsert' in input
+		return acceptFieldVisitor<boolean>(this.schema, entity, field, {
+			visitColumn: () => false,
+			visitManyHasOne: () => isUpsert,
+			visitOneHasOneOwning: ({ relation, targetRelation }) => isUpsert || (!!targetRelation && !targetRelation.nullable && !relation.orphanRemoval),
+			visitOneHasMany: () => false,
+			visitOneHasOneInverse: () => false,
+			visitManyHasManyOwning: () => false,
+			visitManyHasManyInverse: () => false,
+		})
 	}
 
 	public async updateCb(

@@ -150,7 +150,7 @@ export class ProjectGroupContainerFactory {
 			.addService('tenantDatabase', ({ tenantContainer }) => tenantContainer.databaseContext)
 			.addService('tenantReadDatabase', ({ tenantContainer }) => tenantContainer.readDatabaseContext)
 			.addService('identityFetcher', ({ tenantContainer: { identityFetcher } }) => identityFetcher)
-			.addService('systemContainer', ({ identityFetcher }) => this.systemContainerFactory.create({ identityFetcher }))
+			.addService('systemContainer', ({ identityFetcher, slug }) => this.systemContainerFactory.create({ identityFetcher, projectGroup: slug }))
 			.addService('schemaProvider', ({ systemContainer }) => systemContainer.schemaProvider)
 			.addService('projectContainerFactory', ({ schemaProvider, logger }) => this.projectContainerFactoryFactory.create(schemaProvider, logger))
 			.addService('tenantProjectManager', ({ tenantContainer }) => tenantContainer.projectManager)

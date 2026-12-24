@@ -65,7 +65,7 @@ const startDispatcher = async (processBatch: () => Promise<ProcessBatchResult>, 
 		createDatabaseContext(),
 		contentSchemaResolver,
 		'blog',
-		new ActionsMetrics(new Registry()).forProject('blog'),
+		new ActionsMetrics(new Registry()).forProject('acme', 'blog'),
 		{ endTimeoutMs },
 	)
 	const running = await dispatcher.run({
@@ -128,7 +128,9 @@ test('end() gives up on a hanging batch after the timeout', async () => {
 })
 
 const blogSeries = async (registry: Registry, metric: string) =>
-	(await registry.getSingleMetricAsString(metric)).split('\n').filter(line => line.startsWith(`${metric}{contember_project="blog"}`))
+	(await registry.getSingleMetricAsString(metric)).split('\n').filter(line =>
+		line.startsWith(`${metric}{contember_project_group="acme",contember_project="blog"}`)
+	)
 
 const hasHeartbeat = async (registry: Registry) => (await blogSeries(registry, 'contember_actions_worker_heartbeat_timestamp_seconds')).length > 0
 
@@ -139,6 +141,7 @@ const startSupervisedDispatcher = async (metrics: ActionsMetrics, processBatch: 
 	return await factory.create({
 		db: createDatabaseContext(),
 		contentSchemaResolver,
+		projectGroup: 'acme',
 		projectSlug: 'blog',
 		supervisorOptions: { startupMax: 10 },
 	}).run({
@@ -170,7 +173,7 @@ test('ending a worker that crashed and waits for a restart removes its heartbeat
 		await new Promise(resolve => setTimeout(resolve, 5))
 	}
 	expect(await blogSeries(registry, 'contember_actions_worker_crashed_total')).toEqual([
-		'contember_actions_worker_crashed_total{contember_project="blog"} 1',
+		'contember_actions_worker_crashed_total{contember_project_group="acme",contember_project="blog"} 1',
 	])
 	expect(await hasHeartbeat(registry)).toBe(true)
 
@@ -190,6 +193,6 @@ test('failed delivery attempts feed the attempt counter, also those of events st
 	await running.end()
 
 	expect(await blogSeries(registry, 'contember_actions_delivery_attempts_failed_total')).toEqual([
-		'contember_actions_delivery_attempts_failed_total{contember_project="blog"} 2',
+		'contember_actions_delivery_attempts_failed_total{contember_project_group="acme",contember_project="blog"} 2',
 	])
 })

@@ -5,7 +5,10 @@ import { ProjectContainer, ProjectContainerResolverEvents } from '@contember/eng
 import { DatabaseContextFactory } from '@contember/engine-system-api'
 import { DatabaseContext, Project } from '@contember/engine-tenant-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
+import { Registry } from '@prometheus-io/client'
+import { ActionsMetrics } from '../../../src/ActionsMetrics.js'
 import { DispatchWorkerSupervisor } from '../../../src/dispatch/DispatchWorkerSupervisor.js'
+import { EventDispatcher } from '../../../src/dispatch/EventDispatcher.js'
 import { ProjectDispatcherFactory } from '../../../src/dispatch/ProjectDispatcher.js'
 import { createMock } from '../../src/utils.js'
 
@@ -65,10 +68,13 @@ const waitUntil = async (condition: () => boolean) => {
 }
 
 const createHarness = (
-	{ lazyInitFailedProjects, brokenFromStart = true, failingDispatcher }: {
+	{ lazyInitFailedProjects, brokenFromStart = true, failingDispatcher, projectGroup, projectDispatcherFactory }: {
 		lazyInitFailedProjects: boolean
 		brokenFromStart?: boolean
 		failingDispatcher?: string
+		projectGroup?: string
+		/** Runs real dispatch workers instead of the recorded stub. */
+		projectDispatcherFactory?: ProjectDispatcherFactory
 	},
 ) => {
 	const loggerHandler = new TestLoggerHandler()
@@ -84,7 +90,7 @@ const createHarness = (
 		connection,
 		readConnection: connection,
 		systemDatabaseContextFactory,
-		systemDatabaseContext: systemDatabaseContextFactory.create(connection),
+		systemDatabaseContext: systemDatabaseContextFactory.create(new NotifyingConnection()),
 		systemReadDatabaseContext: systemDatabaseContextFactory.create(connection),
 		contentSchemaResolver: createMock<ProjectContainer['contentSchemaResolver']>({ clearCache: unavailable, getSchema: unavailable }),
 		projectDatabaseMetadataResolver: createMock<ProjectContainer['projectDatabaseMetadataResolver']>({ resolveDatabaseMetadata: unavailable }),
@@ -102,7 +108,7 @@ const createHarness = (
 
 	const startedDispatchers: string[] = []
 	const endedDispatchers: string[] = []
-	const dispatcherFactory = createMock<ProjectDispatcherFactory>({
+	const dispatcherFactory = projectDispatcherFactory ?? createMock<ProjectDispatcherFactory>({
 		create: ({ projectSlug }) => ({
 			run: async (): Promise<Running> => {
 				if (projectSlug === failingDispatcher) {
@@ -134,6 +140,7 @@ const createHarness = (
 	const resolverEvents = new ResolverEventManager<ProjectContainerResolverEvents>()
 
 	const supervisor = new DispatchWorkerSupervisor(dispatcherFactory, {
+		slug: projectGroup,
 		projectContainerResolver: {
 			getProjectContainer,
 			on: resolverEvents.on.bind(resolverEvents),
@@ -164,6 +171,9 @@ const createHarness = (
 		retained,
 		resolverEvents,
 		createContainer,
+		removeProject: (slug: string) => {
+			projects.splice(projects.findIndex(it => it.slug === slug), 1)
+		},
 		breakLogin: () => {
 			brokenLoginFails = true
 		},
@@ -285,5 +295,51 @@ describe('dispatch worker supervisor and idle eviction', () => {
 		expect(retained.get(healthy)).toBe(0)
 
 		await running.end()
+	})
+})
+
+describe('dispatch worker supervisors of two project groups', () => {
+	test('projects with the same slug have separate series, and removing one drops only its own', async () => {
+		const registry = new Registry()
+		const projectDispatcherFactory = new ProjectDispatcherFactory(
+			createMock<EventDispatcher>({
+				processBatch: async () => ({
+					succeeded: 1,
+					retried: 0,
+					failedAfterAttempt: 0,
+					failedUnknownTarget: 0,
+					failedAttempts: 0,
+					backoffMs: undefined,
+				}),
+			}),
+			new ActionsMetrics(registry),
+		)
+		const createGroup = (projectGroup: string) =>
+			createHarness({ lazyInitFailedProjects: false, brokenFromStart: false, projectGroup, projectDispatcherFactory })
+		const seriesOfHealthy = async () =>
+			(await registry.metrics()).split('\n')
+				.filter(it => it.includes('contember_project="healthy"'))
+				.map(it => it.slice(0, it.lastIndexOf(' ')))
+				.sort()
+		const expectedSeries = (projectGroup: string) => [
+			`contember_actions_events_succeeded_total{contember_project_group="${projectGroup}",contember_project="healthy"}`,
+			`contember_actions_worker_heartbeat_timestamp_seconds{contember_project_group="${projectGroup}",contember_project="healthy"}`,
+		]
+		const waitForSeries = async (expected: string[]) => {
+			for (let i = 0; i < 100 && !Bun.deepEquals(await seriesOfHealthy(), expected); i++) {
+				await Bun.sleep(1)
+			}
+			expect(await seriesOfHealthy()).toEqual(expected)
+		}
+		const acme = createGroup('acme')
+		const globex = createGroup('globex')
+		const running = await Promise.all([acme, globex].map(it => it.supervisor.run({ logger: it.logger, onError: () => {} })))
+		await waitForSeries([...expectedSeries('acme'), ...expectedSeries('globex')].sort())
+
+		acme.removeProject('healthy')
+		acme.tenantConnection.notify('project_updated', 'some-project-id')
+		await waitForSeries(expectedSeries('globex'))
+
+		await Promise.all(running.map(it => it.end()))
 	})
 })

@@ -28,7 +28,7 @@ export class ContentQueryExecutorImpl implements ContentQueryExecutor {
 	}
 
 	public async execute(
-		{ db, schema, schemaMeta, databaseMetadata, stage, project, identity }: ContentQueryExecutorContext,
+		{ db, schema, schemaMeta, databaseMetadata, stage, projectGroup, project, identity }: ContentQueryExecutorContext,
 		{ query, variables }: ContentQueryExecutorQuery,
 	): Promise<ContentQueryExecutorResult> {
 		const permissions = new AllowAllPermissionFactory().create(schema.model, true)
@@ -49,6 +49,7 @@ export class ContentQueryExecutorImpl implements ContentQueryExecutor {
 			permissions,
 			systemSchema: project.systemSchema,
 			stage,
+			projectGroup,
 			project: project,
 			userInfo: {
 				ipAddress: null,

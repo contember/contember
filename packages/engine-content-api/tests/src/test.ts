@@ -166,6 +166,7 @@ const executeOnEngine = async (
 					identityId: '00000000-0000-0000-0000-000000000000',
 					systemSchema: 'system',
 					stage: { id: '00000000-0000-0000-0000-000000000000', slug: 'live' },
+					projectGroup: undefined,
 					project: { slug: 'test' },
 					schemaDatabaseMetadata: emptyDatabaseMetadata,
 					userInfo: { ipAddress: null, userAgent: null },

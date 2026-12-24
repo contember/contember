@@ -71,14 +71,15 @@ const noContentQueries: ContentQueryExecutor = {
 	execute: () => Promise.reject(new Error('content migrations are not used here')),
 }
 
-const createMigrator = () => {
+const createMigrator = (contentQueryExecutor = noContentQueries, projectGroup?: string) => {
 	const executedMigrationsResolver = new ExecutedMigrationsResolver()
 	return new ProjectMigrator(
 		new MigrationDescriber(handlerFactory),
 		new SchemaProvider(executedMigrationsResolver, schemaMigrator),
 		executedMigrationsResolver,
 		new MigrationsDatabaseMetadataResolverStoreFactory(new DatabaseMetadataResolver()),
-		noContentQueries,
+		contentQueryExecutor,
+		projectGroup,
 	)
 }
 
@@ -113,4 +114,26 @@ test('migrate of creates does not read database metadata either', async () => {
 	})
 	expect(stageDdlOf(connection)).toHaveLength(modifications.length * stages.length)
 	expect(catalogReadsOf(connection)).toBe(0)
+})
+
+test('a content migration runs its queries under the project group of the migrator', async () => {
+	const projectGroups: (string | undefined)[] = []
+	const contentQueryExecutor: ContentQueryExecutor = {
+		execute: async ({ projectGroup }) => {
+			projectGroups.push(projectGroup)
+			return { ok: true, result: { data: {} } }
+		},
+	}
+	await createMigrator(contentQueryExecutor, 'acme').migrate({
+		db: createDb(new RecordingConnection()),
+		project,
+		identity: { id: '00000000-0000-0000-0000-000000000000' },
+		stages,
+		migrationsToExecute: [
+			migration,
+			{ type: 'content', version: '2026-01-02-100000', name: '2026-01-02-100000-data', queries: [{ query: 'mutation { createArticle { ok } }' }] },
+		],
+		options: {},
+	})
+	expect(projectGroups).toEqual(['acme', 'acme'])
 })

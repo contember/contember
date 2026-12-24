@@ -25,15 +25,15 @@ describe('ActionsMetrics', () => {
 	})
 
 	test('counts are labelled by project via forProject', async () => {
-		metrics.forProject('blog').enqueued(3)
-		metrics.forProject('shop').enqueued(5)
+		metrics.forProject('acme', 'blog').enqueued(3)
+		metrics.forProject('acme', 'shop').enqueued(5)
 
 		expect(await valueFor(registry, 'contember_actions_events_enqueued_total', 'blog')).toBe(3)
 		expect(await valueFor(registry, 'contember_actions_events_enqueued_total', 'shop')).toBe(5)
 	})
 
 	test('accumulates across calls', async () => {
-		const project = metrics.forProject('blog')
+		const project = metrics.forProject('acme', 'blog')
 		project.succeeded(2)
 		project.succeeded(4)
 		project.deliveryAttemptFailed(1)
@@ -45,13 +45,13 @@ describe('ActionsMetrics', () => {
 	})
 
 	test('zero counts are a no-op (no series created)', async () => {
-		metrics.forProject('blog').enqueued(0)
+		metrics.forProject('acme', 'blog').enqueued(0)
 
 		expect(await valueFor(registry, 'contember_actions_events_enqueued_total', 'blog')).toBeUndefined()
 	})
 
 	test('heartbeat sets a recent timestamp, dispose removes only the heartbeat series', async () => {
-		const project = metrics.forProject('blog')
+		const project = metrics.forProject('acme', 'blog')
 		project.succeeded(1)
 		project.heartbeat()
 
@@ -67,7 +67,7 @@ describe('ActionsMetrics', () => {
 	})
 
 	test('crash counter increments per crash', async () => {
-		const project = metrics.forProject('blog')
+		const project = metrics.forProject('acme', 'blog')
 		project.crashed()
 		project.crashed()
 
@@ -75,8 +75,8 @@ describe('ActionsMetrics', () => {
 	})
 
 	test('a worker that ends after its replacement started keeps the replacement heartbeat', async () => {
-		const oldWorker = metrics.forProject('blog')
-		const newWorker = metrics.forProject('blog')
+		const oldWorker = metrics.forProject('acme', 'blog')
+		const newWorker = metrics.forProject('acme', 'blog')
 		oldWorker.heartbeat()
 		newWorker.heartbeat()
 
@@ -85,6 +85,12 @@ describe('ActionsMetrics', () => {
 
 		newWorker.dispose()
 		expect(await valueFor(registry, 'contember_actions_worker_heartbeat_timestamp_seconds', 'blog')).toBeUndefined()
+	})
+
+	test('an engine without project groups reports the group as unknown', async () => {
+		metrics.forProject(undefined, 'blog').enqueued(1)
+
+		expect(await registry.metrics()).toContain('contember_actions_events_enqueued_total{contember_project_group="unknown",contember_project="blog"} 1')
 	})
 
 	test('removeProject drops every series of the project and keeps other projects', async () => {
@@ -97,7 +103,7 @@ describe('ActionsMetrics', () => {
 			'contember_actions_worker_heartbeat_timestamp_seconds',
 		]
 		for (const slug of ['blog', 'shop']) {
-			const project = metrics.forProject(slug)
+			const project = metrics.forProject('acme', slug)
 			project.enqueued(1)
 			project.succeeded(1)
 			project.deliveryAttemptFailed(1)
@@ -106,11 +112,49 @@ describe('ActionsMetrics', () => {
 			project.heartbeat()
 		}
 
-		metrics.removeProject('blog')
+		metrics.removeProject('acme', 'blog')
 
 		for (const name of names) {
 			expect(await valueFor(registry, name, 'blog')).toBeUndefined()
 			expect(await valueFor(registry, name, 'shop')).toBeGreaterThan(0)
 		}
+	})
+
+	test('projects with the same slug in two groups have separate series, and removing one keeps the other', async () => {
+		const record = (projectGroup: string) => {
+			const project = metrics.forProject(projectGroup, 'blog')
+			project.enqueued(1)
+			project.succeeded(1)
+			project.deliveryAttemptFailed(1)
+			project.failed(1)
+			project.crashed()
+			project.heartbeat()
+			return project
+		}
+		const groupsByMetric = async () => {
+			const groups: Record<string, string[]> = {}
+			for (const [, name, group] of (await registry.metrics()).matchAll(/^(\w+)\{contember_project_group="(\w+)",contember_project="blog"\}/gm)) {
+				;(groups[name] ??= []).push(group)
+			}
+			return groups
+		}
+		const everyMetric = (groups: string[]) => ({
+			contember_actions_events_enqueued_total: groups,
+			contember_actions_events_succeeded_total: groups,
+			contember_actions_delivery_attempts_failed_total: groups,
+			contember_actions_events_failed_total: groups,
+			contember_actions_worker_heartbeat_timestamp_seconds: groups,
+			contember_actions_worker_crashed_total: groups,
+		})
+		record('acme')
+		const globex = record('globex')
+		expect(await groupsByMetric()).toEqual(everyMetric(['acme', 'globex']))
+
+		metrics.removeProject('acme', 'blog')
+		expect(await groupsByMetric()).toEqual(everyMetric(['globex']))
+
+		// the kept project still owns its heartbeat
+		globex.dispose()
+		expect((await groupsByMetric()).contember_actions_worker_heartbeat_timestamp_seconds).toBeUndefined()
 	})
 })

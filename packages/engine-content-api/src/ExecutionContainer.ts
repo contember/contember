@@ -81,6 +81,8 @@ export type ExecutionContainerArgs = {
 	permissions: Acl.Permissions
 	allPermissions?: Acl.Permissions
 	systemSchema: string
+	/** Undefined on an engine without project groups. */
+	projectGroup: string | undefined
 	project: { slug: string }
 	stage: { id: string; slug: string }
 	userInfo: { ipAddress: string | null; userAgent: string | null }
@@ -124,6 +126,7 @@ export class ExecutionContainerFactory {
 			schemaMeta,
 			systemSchema,
 			stage,
+			projectGroup,
 			project,
 			schemaDatabaseMetadata,
 			userInfo,
@@ -133,6 +136,7 @@ export class ExecutionContainerFactory {
 			.addService('systemSchema', () => systemSchema)
 			// Every query of the request is refused once the budget is exhausted; only selections charge it (Mapper.selectionDb).
 			.addService('db', () => memoryBudget ? db.withMemoryBudget(memoryBudget, { chargeRows: false }) : db)
+			.addService('projectGroup', () => projectGroup)
 			.addService('project', () => project)
 			.addService('stage', () => stage)
 			.addService('triggeredActionsCollector', (): TriggeredActionsCollector | undefined =>

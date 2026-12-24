@@ -114,7 +114,7 @@ databaseDescribe('System API events statement timeout', () => {
 			noContentQueries,
 			undefined,
 			eventsStatementTimeoutMs,
-		).create({ identityFetcher })
+		).create({ identityFetcher, projectGroup: undefined })
 		const schema = makeExecutableSchema({ typeDefs, resolvers: container.systemResolversFactory.create(false) })
 		const contextValue = await container.resolverContextFactory.create({
 			project,

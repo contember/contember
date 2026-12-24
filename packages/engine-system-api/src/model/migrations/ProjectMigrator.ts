@@ -33,6 +33,7 @@ export class ProjectMigrator {
 		private readonly executedMigrationsResolver: ExecutedMigrationsResolver,
 		private readonly migrationsDatabaseMetadataResolverStoreFactory: MigrationsDatabaseMetadataResolverStoreFactory,
 		private readonly contentQueryExecutor: ContentQueryExecutor,
+		private readonly projectGroup: string | undefined,
 	) {}
 
 	public async migrate({ db, project, identity, options: { ignoreOrder = false, skipExecuted = false }, migrationsToExecute, stages, schemaState }: {
@@ -262,6 +263,7 @@ export class ProjectMigrator {
 		for (const stage of queryStages) {
 			const response = await this.contentQueryExecutor.execute({
 				stage,
+				projectGroup: this.projectGroup,
 				...ctx,
 			}, query)
 

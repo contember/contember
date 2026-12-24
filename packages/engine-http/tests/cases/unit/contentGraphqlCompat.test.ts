@@ -240,6 +240,7 @@ const createContext = (role: string): ContentGraphqlContext => {
 				identityId: '00000000-0000-0000-0000-000000000000',
 				systemSchema: 'system',
 				stage: { id: '00000000-0000-0000-0000-000000000000', slug: 'live' },
+				projectGroup: undefined,
 				project: { slug: project.slug },
 				schemaDatabaseMetadata: emptyDatabaseMetadata,
 				userInfo: { ipAddress: null, userAgent: null },

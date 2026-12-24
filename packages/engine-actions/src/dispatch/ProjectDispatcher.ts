@@ -36,14 +36,15 @@ export class ProjectDispatcherFactory {
 	 * after a crash the supervisor drops the crashed run, so an end() during the restart backoff never reaches the dispatcher.
 	 */
 	public create(
-		{ db, contentSchemaResolver, projectSlug, supervisorOptions }: {
+		{ db, contentSchemaResolver, projectGroup, projectSlug, supervisorOptions }: {
 			db: DatabaseContext
 			contentSchemaResolver: ContentSchemaResolver
+			projectGroup: string | undefined
 			projectSlug: string
 			supervisorOptions: SupervisorOptions
 		},
 	): Runnable {
-		const metrics = this.metrics.forProject(projectSlug)
+		const metrics = this.metrics.forProject(projectGroup, projectSlug)
 		const supervisor = new Supervisor(new ProjectDispatcher(this.dispatcher, db, contentSchemaResolver, projectSlug, metrics), supervisorOptions)
 		return {
 			run: async (args: RunnableArgs): Promise<Running> => {
@@ -67,8 +68,8 @@ export class ProjectDispatcherFactory {
 		}
 	}
 
-	public removeProjectMetrics(projectSlug: string): void {
-		this.metrics.removeProject(projectSlug)
+	public removeProjectMetrics(projectGroup: string | undefined, projectSlug: string): void {
+		this.metrics.removeProject(projectGroup, projectSlug)
 	}
 }
 

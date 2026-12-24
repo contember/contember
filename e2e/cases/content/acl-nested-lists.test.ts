@@ -123,7 +123,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 		})
 
 		// a rule that holds without a row too is asked together with "is there a row"
-		test.each(roles.filter(it => it !== 'liveReader'))('%s: nor with an empty list of values', async role => {
+		test.each(['okReader', 'filledReader', 'markReader'])('%s: nor with an empty list of values', async role => {
 			expect(await tellHidden(role, emptyLists)).toEqual([])
 		})
 	},

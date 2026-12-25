@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["content-read"]
+members = ["content-read", "content-read-node"]
 
 [workspace.package]
 version = "0.0.0"

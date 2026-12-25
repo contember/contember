@@ -92,26 +92,29 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(await labels('reader', withPost('{ comments: { id: { isNull: false } } }'))).toEqual(['ok', 'ok+hidden'])
 		})
 
-		test.if(useExistsInHasManyFilter)('a post without a readable comment of a value', async () => {
-			expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "a" } } } } }')).toEqual(['hidden', 'none'])
-			expect(await labels('reader', '{ posts: { not: { comments: { text: { startsWith: "a" } } } } }')).toEqual(['hidden', 'none'])
-			expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "b" } } } } }')).toEqual(['hidden', 'none', 'ok', 'ok+hidden'])
-			expect(await labels('reader', '{ posts: { not: { not: { comments: { text: { eq: "a" } } } } } }')).toEqual(['ok', 'ok+hidden'])
-			expect(await labels('reader', '{ posts: { not: { comments: { author: { name: { eq: "b" } } } } } }')).toEqual(['hidden', 'none'])
-		})
+		// joined lists answer these only where a comment is there
+		if (useExistsInHasManyFilter) {
+			test('a post without a readable comment of a value', async () => {
+				expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "a" } } } } }')).toEqual(['hidden', 'none'])
+				expect(await labels('reader', '{ posts: { not: { comments: { text: { startsWith: "a" } } } } }')).toEqual(['hidden', 'none'])
+				expect(await labels('reader', '{ posts: { not: { comments: { text: { eq: "b" } } } } }')).toEqual(['hidden', 'none', 'ok', 'ok+hidden'])
+				expect(await labels('reader', '{ posts: { not: { not: { comments: { text: { eq: "a" } } } } } }')).toEqual(['ok', 'ok+hidden'])
+				expect(await labels('reader', '{ posts: { not: { comments: { author: { name: { eq: "b" } } } } } }')).toEqual(['hidden', 'none'])
+			})
 
-		test.if(useExistsInHasManyFilter)('a rule that holds without a comment too', async () => {
-			// a missing value is met by a post without a readable comment, so its negation is not
-			expect(await labels('liveReader', '{ posts: { comments: { note: { isNull: true } } } }')).toEqual(['hidden', 'none'])
-			expect(await labels('liveReader', '{ posts: { not: { comments: { note: { isNull: true } } } } }')).toEqual(['ok', 'ok+hidden'])
-			expect(await labels('liveReader', '{ not: { posts: { not: { comments: { note: { isNull: true } } } } } }')).toEqual(['empty', 'hidden', 'none'])
-			expect(await labels('liveReader', '{ posts: { not: { comments: { text: { eq: "a" } } } } }')).toEqual(['hidden', 'none'])
-		})
+			test('a rule that holds without a comment too', async () => {
+				// a missing value is met by a post without a readable comment, so its negation is not
+				expect(await labels('liveReader', '{ posts: { comments: { note: { isNull: true } } } }')).toEqual(['hidden', 'none'])
+				expect(await labels('liveReader', '{ posts: { not: { comments: { note: { isNull: true } } } } }')).toEqual(['ok', 'ok+hidden'])
+				expect(await labels('liveReader', '{ not: { posts: { not: { comments: { note: { isNull: true } } } } } }')).toEqual(['empty', 'hidden', 'none'])
+				expect(await labels('liveReader', '{ posts: { not: { comments: { text: { eq: "a" } } } } }')).toEqual(['hidden', 'none'])
+			})
 
-		test.if(useExistsInHasManyFilter)('the same over a many-to-many list', async () => {
-			expect(await labels('reader', '{ posts: { not: { likes: { state: { eq: "ok" } } } } }')).toEqual(['hidden', 'none'])
-			expect(await labels('reader', '{ posts: { not: { likes: { id: { isNull: false } } } } }')).toEqual(['hidden', 'none'])
-		})
+			test('the same over a many-to-many list', async () => {
+				expect(await labels('reader', '{ posts: { not: { likes: { state: { eq: "ok" } } } } }')).toEqual(['hidden', 'none'])
+				expect(await labels('reader', '{ posts: { not: { likes: { id: { isNull: false } } } } }')).toEqual(['hidden', 'none'])
+			})
+		}
 
 		test('a post whose every comment has a value: a hidden comment answers like none', async () => {
 			const found = await labels('reader', '{ posts: { not: { comments: { not: { text: { eq: "a" } } } } } }')

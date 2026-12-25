@@ -15,16 +15,26 @@ export const hopPathSegment = (fieldName: string, guards: HopGuards): string =>
 	guards.field ? `${fieldName}$$` : guards.row ? `${fieldName}$` : fieldName
 
 export class AliasContext {
-	private aliasIndex = new Map<string, number>()
+	private indexByKey = new Map<string, number>()
+	private keyByAlias = new Map<string, string>()
 
-	public getAliasIndex(alias: string): number {
-		const index = this.aliasIndex.get(alias)
+	public getPathIndex(key: string): number {
+		const index = this.indexByKey.get(key)
 		if (index !== undefined) {
 			return index
 		}
-		const newIndex = this.aliasIndex.size + 1
-		this.aliasIndex.set(alias, newIndex)
+		const newIndex = this.indexByKey.size + 1
+		this.indexByKey.set(key, newIndex)
 		return newIndex
+	}
+
+	/** Gives the alias to the first path that asks for it. */
+	public claim(alias: string, key: string): boolean {
+		const owner = this.keyByAlias.get(alias)
+		if (owner === undefined) {
+			this.keyByAlias.set(alias, key)
+		}
+		return owner === undefined || owner === key
 	}
 }
 
@@ -36,6 +46,11 @@ export class PathFactory {
 	}
 }
 
+/**
+ * Two paths have the same alias only if they are the same path, because JoinBuilder reuses a join by its alias. A name may
+ * contain the separator `_`: of paths that read the same (`author_company`, `author` -> `company`) the first keeps the alias,
+ * the others get an index after `$`, which no name contains.
+ */
 export class Path {
 	public readonly alias: string
 
@@ -43,6 +58,7 @@ export class Path {
 		public readonly path: string[],
 		private readonly aliasContext: AliasContext,
 		public readonly rootAlias = 'root_',
+		private readonly keys: readonly string[] = path,
 	) {
 		this.alias = this.createAlias()
 	}
@@ -52,13 +68,16 @@ export class Path {
 	}
 
 	public back() {
-		const newPath = [...this.path]
-		newPath.pop()
-		return new Path(newPath, this.aliasContext, this.rootAlias)
+		return new Path(this.path.slice(0, -1), this.aliasContext, this.rootAlias, this.keys.slice(0, -1))
 	}
 
 	public for(path: string) {
-		return new Path([...this.path, path], this.aliasContext, this.rootAlias)
+		return new Path([...this.path, path], this.aliasContext, this.rootAlias, [...this.keys, path])
+	}
+
+	/** Path of a table the engine adds to a query, e.g. a junction. A field of the same name has another alias. */
+	public forTable(name: string) {
+		return new Path([...this.path, name], this.aliasContext, this.rootAlias, [...this.keys, '$' + name])
 	}
 
 	// Engine-owned columns share the alias namespace with client GraphQL aliases. `$` is outside the GraphQL Name
@@ -71,10 +90,17 @@ export class Path {
 	// exactly (padded when a multi-byte character does not fit), so the two can never coincide.
 	private createAlias(): string {
 		const alias = this.fullAlias
+		const key = [this.rootAlias, ...this.keys].join('\0')
 		if (byteLength(alias) < MAX_IDENTIFIER_LENGTH) {
-			return alias
+			if (this.aliasContext.claim(alias, key)) {
+				return alias
+			}
+			const indexed = `${alias}$${this.aliasContext.getPathIndex(key)}`
+			if (byteLength(indexed) < MAX_IDENTIFIER_LENGTH) {
+				return indexed
+			}
 		}
-		const suffix = '_' + this.aliasContext.getAliasIndex(alias).toString()
+		const suffix = '_' + this.aliasContext.getPathIndex(key).toString()
 		const prefixBytes = MAX_IDENTIFIER_LENGTH - suffix.length
 		let prefix = ''
 		let usedBytes = 0

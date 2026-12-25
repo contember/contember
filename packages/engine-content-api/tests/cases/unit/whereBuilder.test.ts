@@ -44,7 +44,6 @@ const createWhere = (schema: Schema, where: Input.OptionalWhere, entity = 'Autho
 		schema.model,
 		joinBuilder,
 		conditionBuilder,
-		pathFactory,
 		whereOptimizer,
 		schema.settings.useExistsInHasManyFilter === true,
 	)

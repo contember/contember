@@ -586,7 +586,7 @@ export class WhereBuilder {
 				const hop = splitReadGuard(value)
 				if (this.useExistsInHasManyFilter && (field.type === Model.RelationType.OneHasMany || field.type === Model.RelationType.ManyHasMany)) {
 					const isHeld = field.type === Model.RelationType.OneHasMany && this.holdsOnEmptyList(hop.where, hop.guard, target)
-					return isHeld ? [true, rule] : [false]
+					return isHeld ? [true, this.valueOnMissingRow(hop.fieldGuard, entity), rule] : [false]
 				}
 				return [
 					this.valueOnMissingRow(hop.where, target, this.valueOnMissingRow(hop.guard, target)),

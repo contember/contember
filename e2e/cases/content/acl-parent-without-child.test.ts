@@ -7,17 +7,27 @@ import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@co
 namespace ParentModel {
 	export const maskedReader = acl.createRole('maskedReader')
 	export const filledReader = acl.createRole('filledReader')
+	export const relationReader = acl.createRole('relationReader')
+
+	@acl.allow(relationReader, { read: true })
+	export class Section {
+		name = def.stringColumn().notNull()
+		posts = def.oneHasMany(Post, 'section')
+	}
 
 	@acl.allow(maskedReader, { read: true })
+	@acl.allow(relationReader, { read: ['title', 'section'] })
+	@acl.allow(relationReader, { when: { title: { isNull: false } }, read: ['comments'] })
 	@acl.allow(filledReader, { when: { or: [{ title: { isNull: true } }, { title: { notEq: 'secret' } }] }, read: true })
 	export class Post {
 		title = def.stringColumn()
+		section = def.manyHasOne(Section, 'posts')
 		comments = def.oneHasMany(Comment, 'post')
 	}
 
 	@acl.allow(maskedReader, { when: { deletedBy: { isNull: true } }, read: ['id', 'label', 'post'] })
 	@acl.allow(maskedReader, { when: { deletedBy: { isNull: true }, state: { isNull: false } }, read: ['text'] })
-	@acl.allow(filledReader, { when: { state: { isNull: false } }, read: true })
+	@acl.allow([filledReader, relationReader], { when: { state: { isNull: false } }, read: true })
 	export class Comment {
 		label = def.stringColumn().notNull().unique()
 		text = def.stringColumn()
@@ -27,7 +37,7 @@ namespace ParentModel {
 		author = def.manyHasOne(Author)
 	}
 
-	@acl.allow([maskedReader, filledReader], { read: true })
+	@acl.allow([maskedReader, filledReader, relationReader], { read: true })
 	export class Author {
 		name = def.stringColumn().notNull()
 	}
@@ -41,7 +51,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 
 		beforeAll(async () => {
 			tester = await createTester({ ...createSchema(ParentModel), settings: { content: { useExistsInHasManyFilter } } })
-			for (const role of ['maskedReader', 'filledReader']) {
+			for (const role of ['maskedReader', 'filledReader', 'relationReader']) {
 				const email = `parent-${role.toLowerCase()}-${useExistsInHasManyFilter}-${Date.now()}@example.com`
 				const identityId = await tester.tenant.signUp(email)
 				tokens.set(role, await tester.tenant.signIn(email))
@@ -54,6 +64,8 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 					'createPost(data: { title: "b", comments: [{ create: { label: "b", text: "b", state: "ok", author: { create: { name: "b" } } } }] }) { ok }',
 					'createPost(data: { title: "a", comments: [{ create: { label: "a", text: "a", state: "ok", author: { create: { name: "a" } } } }] }) { ok }',
 					'createPost(data: { title: "secret", comments: [{ create: { label: "secret", text: "a", state: "ok" } }] }) { ok }',
+					'createSection(data: { name: "empty" }) { ok }',
+					'createSection(data: { name: "filled", posts: [{ create: { title: "in section", comments: [{ create: { label: "in section", text: "b", state: "ok" } }] } }] }) { ok }',
 					'createComment(data: { label: "lone", text: "a", state: "ok" }) { ok }',
 				]
 			) {
@@ -82,9 +94,19 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 		})
 
 		test('a negation holds without a child where the rule asks for a value, also around a to-one hop', async () => {
-			expect(await ask('filledReader', 'listPost(filter: { comments: { not: { text: { eq: "a" } } } })', 'title')).toEqual(['b', 'childless', 'hidden'])
+			expect(await ask('filledReader', 'listPost(filter: { comments: { not: { text: { eq: "a" } } } })', 'title')).toEqual([
+				'b',
+				'childless',
+				'hidden',
+				'in section',
+			])
 			expect(await ask('filledReader', 'listPost(filter: { comments: { not: { author: { not: { name: { eq: "a" } } } } } })', 'title'))
 				.toEqual(['a', 'childless', 'hidden'])
+		})
+
+		test('nor does the rule of the inner list hold for a missing row', async () => {
+			const found = await ask('relationReader', 'listSection(filter: { posts: { not: { comments: { not: { text: { eq: "a" } } } } } })', 'name')
+			expect(found).toEqual(['empty'])
 		})
 
 		test('a missing parent has no list, like a hidden one', async () => {

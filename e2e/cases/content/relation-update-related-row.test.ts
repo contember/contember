@@ -329,10 +329,12 @@ describe.each(cases)('$name', ({ data, direct, ok, article, isAuthor = false }) 
 		await expectWrite(slug, () => run(direct(slug)), ok)
 	})
 
-	test.skipIf(isAuthor)('over an article the role reaches from its author', async () => {
-		const slug = await createArticle({ ...article })
-		await expectWrite(slug, () => updateNested(slug, data(slug)), ok)
-	})
+	if (!isAuthor) {
+		test('over an article the role reaches from its author', async () => {
+			const slug = await createArticle({ ...article })
+			await expectWrite(slug, () => updateNested(slug, data(slug)), ok)
+		})
+	}
 
 	test('over an article the role cannot read', async () => {
 		const slug = await createArticle({ ...article, status: 'hidden' })

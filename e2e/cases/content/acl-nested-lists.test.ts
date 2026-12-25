@@ -135,6 +135,29 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(await tellHidden(role, missingValues)).toEqual([])
 		})
 
+		test.each(roles)('%s: nor the count, the order or a page of the answer', async role => {
+			const skipsMissing = useExistsInHasManyFilter && holdingWithoutRow.includes(role)
+			const filters = [...values, ...emptyLists, ...(skipsMissing ? [] : missingValues)].flatMap(nested)
+			const names = (hidden: string) => lists.map(it => `"${JSON.stringify(it).replace(/"/g, '')} ${hidden}"`).join(', ')
+			const ask = async (hidden: string) => {
+				const parts = filters.map((it, i) => {
+					const filter = `filter: { and: [{ label: { in: [${names(hidden)}] } }, ${it}] }`
+					return `c${i}: paginateTag(${filter}) { pageInfo { totalCount } } p${i}: listTag(${filter}, orderBy: [{ label: desc }], offset: 1, limit: 2) { label }`
+				})
+				const response = await tester(`{ ${parts.join(' ')} }`, { authorizationToken: tokens.get(role) }).expect(200)
+				expect(response.body.errors).toBeUndefined()
+				return filters.map((it, i) => [
+					it,
+					response.body.data[`c${i}`].pageInfo.totalCount,
+					response.body.data[`p${i}`].map(({ label }: { label: string }) => label.slice(0, label.indexOf(']') + 1)),
+				])
+			}
+			const clean = await ask('clean')
+			for (const hidden of hiddenTexts) {
+				expect(await ask(`${hidden}`)).toEqual(clean)
+			}
+		})
+
 		// a negation also holds for an empty list, if the rule asks for a value to be there; a many-to-many EXISTS needs a row
 		test.each(['comments', 'likes'])('filledReader: a post without %s answers a negation as without a hidden row', async list => {
 			const response = await tester(`{ listTag(filter: { posts: { ${list}: { not: { text: { eq: "a" } } } } }) { label } }`, {

@@ -11,6 +11,7 @@ namespace RelationExtensionAclModel {
 		name = def.stringColumn().notNull()
 		showLocales = def.boolColumn().notNull()
 		locales = def.oneHasMany(PostLocale, 'post')
+		notes = def.oneHasMany(PostNote, 'post')
 	}
 
 	@acl.allow(reader, { read: true })
@@ -19,6 +20,15 @@ namespace RelationExtensionAclModel {
 		locale = def.stringColumn().notNull()
 		title = def.stringColumn().notNull()
 		post = def.manyHasOne(Post, 'locales').notNull()
+	}
+
+	// The role reads the notes, but has no permission for the relation that leads to them.
+	@acl.allow(reader, { read: true })
+	@def.Unique({ fields: ['kind', 'post'] })
+	export class PostNote {
+		kind = def.stringColumn().notNull()
+		text = def.stringColumn().notNull()
+		post = def.manyHasOne(Post, 'notes').notNull()
 	}
 }
 
@@ -31,6 +41,7 @@ test('ACL: relation extensions honor the source relation predicate', async () =>
 				name: "allowed"
 				showLocales: true
 				locales: [{ create: { locale: "cs", title: "Allowed" } }]
+				notes: [{ create: { kind: "own", text: "Denied" } }]
 			}) { ok }
 			denied: createPost(data: {
 				name: "denied"
@@ -53,6 +64,10 @@ test('ACL: relation extensions honor the source relation predicate', async () =>
 				locales { title }
 				paginateLocales { pageInfo { totalCount } edges { node { title } } }
 				localesByLocale(by: { locale: "cs" }) { title }
+				notes { text }
+				paginateNotes { pageInfo { totalCount } edges { node { text } } }
+				notesByKind(by: { kind: "own" }) { text }
+				notesBy(by: { kind: "own" }) { text }
 			}
 		}
 	`,
@@ -67,12 +82,20 @@ test('ACL: relation extensions honor the source relation predicate', async () =>
 						locales: [{ title: 'Allowed' }],
 						paginateLocales: { pageInfo: { totalCount: 1 }, edges: [{ node: { title: 'Allowed' } }] },
 						localesByLocale: { title: 'Allowed' },
+						notes: [],
+						paginateNotes: { pageInfo: { totalCount: 0 }, edges: [] },
+						notesByKind: null,
+						notesBy: null,
 					},
 					{
 						name: 'denied',
 						locales: [],
 						paginateLocales: { pageInfo: { totalCount: 0 }, edges: [] },
 						localesByLocale: null,
+						notes: [],
+						paginateNotes: { pageInfo: { totalCount: 0 }, edges: [] },
+						notesByKind: null,
+						notesBy: null,
 					},
 				],
 			})

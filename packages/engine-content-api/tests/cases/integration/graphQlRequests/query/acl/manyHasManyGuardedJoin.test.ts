@@ -84,7 +84,7 @@ test('isNull through a many-has-many join does not hold without a readable tag, 
 								where "root_posts_tags$"."id" = "root_posts_x_root_posts_tags$"."tag_id")) as "root_posts_x_root_posts_tags$"
 							on "root_posts"."id" = "root_posts_x_root_posts_tags$"."post_id"
 						left join "public"."tag" as "root_posts_tags$" on "root_posts_x_root_posts_tags$"."tag_id" = "root_posts_tags$"."id"
-					where "root_"."id" = "root_posts"."author_id" and "root_posts_tags$"."id" is null and case when "root_posts_tags$"."id" is not null then true end)
+					where "root_"."id" = "root_posts"."author_id" and ("root_posts_tags$"."id" is not null and ("root_posts_tags$"."id" is null)))
 				`,
 				parameters: [true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -121,7 +121,7 @@ test('two hops of one relation share the join, also when only one of them tests 
 								where "root_posts_tags$"."id" = "root_posts_x_root_posts_tags$"."tag_id")) as "root_posts_x_root_posts_tags$"
 							on "root_posts"."id" = "root_posts_x_root_posts_tags$"."post_id"
 						left join "public"."tag" as "root_posts_tags$" on "root_posts_x_root_posts_tags$"."tag_id" = "root_posts_tags$"."id"
-					where "root_"."id" = "root_posts"."author_id" and "root_posts_tags$"."label" = ? and "root_posts_tags$"."id" is null and case when "root_posts_tags$"."id" is not null then true end)
+					where "root_"."id" = "root_posts"."author_id" and "root_posts_tags$"."label" = ? and ("root_posts_tags$"."id" is not null and ("root_posts_tags$"."id" is null)))
 				`,
 				parameters: [true, 'x'],
 				response: { rows: [{ root_id: testUuid(1) }] },

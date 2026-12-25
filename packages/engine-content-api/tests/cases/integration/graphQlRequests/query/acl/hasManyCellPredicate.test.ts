@@ -39,7 +39,7 @@ test('a column isNull on a guarded cell of a has-many target does not match a ma
 					from "public"."author" as "root_"
 					where exists (select 1 from (select "root_"."id") as "root_comments_tmp_"
 						left join "public"."comment" as "root_comments" on "root_comments_tmp_"."id" = "root_comments"."author_id"
-						where "root_comments"."secret" is null and "root_comments"."is_visible" = ?)
+						where ("root_comments"."id" is not null and ("root_comments"."secret" is null and "root_comments"."is_visible" = ?)))
 				`,
 				parameters: [true],
 				response: { rows: [{ root_id: testUuid(1) }] },

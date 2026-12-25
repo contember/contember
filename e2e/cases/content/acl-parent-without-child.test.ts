@@ -8,14 +8,16 @@ namespace ParentModel {
 	export const maskedReader = acl.createRole('maskedReader')
 	export const filledReader = acl.createRole('filledReader')
 	export const relationReader = acl.createRole('relationReader')
+	export const mixedReader = acl.createRole('mixedReader')
+	export const listReader = acl.createRole('listReader')
 
-	@acl.allow(relationReader, { read: true })
+	@acl.allow([relationReader, listReader], { read: true })
 	export class Section {
 		name = def.stringColumn().notNull()
 		posts = def.oneHasMany(Post, 'section')
 	}
 
-	@acl.allow(maskedReader, { read: true })
+	@acl.allow([maskedReader, mixedReader, listReader], { read: true })
 	@acl.allow(relationReader, { read: ['title', 'section'] })
 	@acl.allow(relationReader, { when: { title: { isNull: false } }, read: ['comments'] })
 	@acl.allow(filledReader, { when: { or: [{ title: { isNull: true } }, { title: { notEq: 'secret' } }] }, read: true })
@@ -28,6 +30,10 @@ namespace ParentModel {
 	@acl.allow(maskedReader, { when: { deletedBy: { isNull: true } }, read: ['id', 'label', 'post'] })
 	@acl.allow(maskedReader, { when: { deletedBy: { isNull: true }, state: { isNull: false } }, read: ['text'] })
 	@acl.allow([filledReader, relationReader], { when: { state: { isNull: false } }, read: true })
+	@acl.allow(mixedReader, { when: { author: { id: { isNull: false } } }, read: ['text'] })
+	@acl.allow(mixedReader, { when: { deletedBy: { isNull: true } }, read: ['label'] })
+	@acl.allow(listReader, { read: ['id'] })
+	@acl.allow(listReader, { when: { post: { comments: { state: { eq: 'ok' } } } }, read: ['text'] })
 	export class Comment {
 		label = def.stringColumn().notNull().unique()
 		text = def.stringColumn()
@@ -37,7 +43,7 @@ namespace ParentModel {
 		author = def.manyHasOne(Author)
 	}
 
-	@acl.allow([maskedReader, filledReader, relationReader], { read: true })
+	@acl.allow([maskedReader, filledReader, relationReader, mixedReader], { read: true })
 	export class Author {
 		name = def.stringColumn().notNull()
 	}
@@ -51,7 +57,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 
 		beforeAll(async () => {
 			tester = await createTester({ ...createSchema(ParentModel), settings: { content: { useExistsInHasManyFilter } } })
-			for (const role of ['maskedReader', 'filledReader', 'relationReader']) {
+			for (const role of ['maskedReader', 'filledReader', 'relationReader', 'mixedReader', 'listReader']) {
 				const email = `parent-${role.toLowerCase()}-${useExistsInHasManyFilter}-${Date.now()}@example.com`
 				const identityId = await tester.tenant.signUp(email)
 				tokens.set(role, await tester.tenant.signIn(email))
@@ -109,9 +115,22 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(found).toEqual(['empty'])
 		})
 
+		test('the rule of a field the filter does not use decides nothing', async () => {
+			const found = await ask('mixedReader', 'listPost(filter: { not: { comments: { not: { text: { eq: "a" } } } } })', 'title')
+			expect(found).toContain('childless')
+		})
+
 		test('a missing parent has no list, like a hidden one', async () => {
 			const found = await ask('filledReader', 'listComment(filter: { post: { comments: { not: { text: { notEq: "a" } } } } })', 'label')
 			expect(found).toEqual(['a'])
+		})
+
+		test('a rule through a list says nothing about a missing row', async () => {
+			const response = await tester('mutation { createSection(data: { name: "draft", posts: [{ create: { title: "draft" } }] }) { ok } }').expect(200)
+			expect(response.body.data).toEqual({ createSection: { ok: true } })
+			const filter = 'posts: { comments: { not: { text: { eq: "b" } } } }'
+			expect(await ask('listReader', `listSection(filter: { ${filter} })`, 'name')).toEqual([])
+			expect(await ask('listReader', `listSection(filter: { not: { ${filter} } })`, 'name')).toEqual(['draft', 'empty', 'filled'])
 		})
 	},
 )

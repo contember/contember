@@ -508,7 +508,7 @@ export class WhereBuilder {
 	): Literal | undefined {
 		const holds = this.valueOnMissingRow(rule, entity)
 		// Without a negation a test that is NULL on such a row drops it anyway.
-		if (holds === true || !(negated || hasNot(where) || mayDecideOnNull(where))) {
+		if (holds === true || holds === undefined || !(negated || hasNot(where) || mayDecideOnNull(where))) {
 			return undefined
 		}
 		const exists = `${row.map(wrapIdentifier).join('.')} is not null`
@@ -525,17 +525,17 @@ export class WhereBuilder {
 	}
 
 	/**
-	 * The value of a condition on the null-extended row of a LEFT JOIN, `null` where SQL says NULL. Every relation is empty
-	 * there too. `rule` is the value of the read rule of the row, which holds back each test of it.
+	 * The value of a condition on the null-extended row of a LEFT JOIN, `null` where SQL says NULL and `undefined` where
+	 * nothing is tested. Every relation is empty there too. `rule` is the value of the read rule of the row, which holds back each test of it.
 	 */
-	private valueOnMissingRow(where: Input.OptionalWhere, entity: Model.Entity, rule: boolean | null = true): boolean | null {
+	private valueOnMissingRow(where: Input.OptionalWhere, entity: Model.Entity, rule?: SqlValue): SqlValue {
 		return allHold(
 			Object.entries(where).flatMap(([key, value]) => {
 				if (value === null || value === undefined) {
 					return []
 				}
 				if ((key === 'and' || key === 'or') && Array.isArray(value)) {
-					return combineOnMissingRow(key, value.map(it => it ? this.valueOnMissingRow(it, entity, rule) : true))
+					return combineOnMissingRow(key, value.map(it => it ? this.valueOnMissingRow(it, entity, rule) : undefined))
 				}
 				if (key === 'not' && isWhere(value)) {
 					return negate(this.valueOnMissingRow(value, entity, rule))
@@ -765,13 +765,16 @@ const mayDecideOnNull = (where: object): boolean =>
 		return typeof value === 'object' && mayDecideOnNull(value)
 	})
 
-const allHold = (values: (boolean | null)[]): boolean | null => values.includes(false) ? false : values.includes(null) ? null : true
-const negate = (value: boolean | null): boolean | null => value === null ? null : !value
-const combineOnMissingRow = (operator: 'and' | 'or', values: (boolean | null)[]): boolean | null =>
-	operator === 'and' || values.length === 0 ? allHold(values) : negate(allHold(values.map(negate)))
+type SqlValue = boolean | null | undefined
+
+const allHold = (values: SqlValue[]): SqlValue =>
+	values.includes(false) ? false : values.includes(null) ? null : values.includes(true) ? true : undefined
+const negate = (value: SqlValue): SqlValue => typeof value === 'boolean' ? !value : value
+const combineOnMissingRow = (operator: 'and' | 'or', values: SqlValue[]): SqlValue =>
+	operator === 'and' ? allHold(values) : negate(allHold(values.map(negate)))
 
 /** The value of a column condition on NULL, `null` where SQL says NULL. */
-const columnHoldsOnNull = (condition: object): boolean | null =>
+const columnHoldsOnNull = (condition: object): SqlValue =>
 	allHold(
 		Object.entries(condition).flatMap(([key, value]) => {
 			if (value === null || value === undefined) {

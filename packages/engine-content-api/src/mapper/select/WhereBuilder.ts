@@ -299,6 +299,16 @@ export class WhereBuilder {
 				return readable === undefined ? conditionBuilder.exists(subquery) : conditionBuilder.and(clause => clause.with(readable).exists(subquery))
 			}
 
+			// Where the role reads no row of a list, a condition on it has one answer for every parent, as if no list had a row.
+			const answerOfUnreadableList = ({ guard, fieldGuard, where }: RelationHop, target: Model.Entity): SqlConditionBuilder | undefined => {
+				if (!deepEqual(guard, { [target.primary]: { never: true } })) {
+					return undefined
+				}
+				const answer = conditionBuilder.raw(this.valueOnMissingRow(where, target, false) === true ? 'true' : 'false')
+				const fieldReadable = fieldGuardCondition(fieldGuard)
+				return fieldReadable === undefined ? answer : answer.with(fieldReadable)
+			}
+
 			// Whether the role reads the rows on the way decides next to the tests at the end of a to-one hop, below any `not` between them.
 			const testHop = (args: HopArgs, readable: Literal | undefined): SqlConditionBuilder => {
 				testsThisRow = false
@@ -386,18 +396,18 @@ export class WhereBuilder {
 					if (allowManyJoin && !this.useExistsInHasManyFilter) {
 						return joinedWhere(context)
 					}
-					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
+					const list = hop(context.targetEntity)
 
-					return existsIfReadable(
-						fieldGuard,
+					return answerOfUnreadableList(list, context.targetEntity) ?? existsIfReadable(
+						list.fieldGuard,
 						this.createManyHasManySubquery(
 							[tableName, entity.primaryColumn],
-							relationWhere,
-							rowGuard,
+							list.where,
+							list.rowGuard,
 							context.targetEntity,
 							context.targetRelation.joiningTable,
 							'inverse',
-							targetPath,
+							list.path,
 						),
 					)
 				},
@@ -405,18 +415,18 @@ export class WhereBuilder {
 					if (allowManyJoin && !this.useExistsInHasManyFilter) {
 						return joinedWhere(context)
 					}
-					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
+					const list = hop(context.targetEntity)
 
-					return existsIfReadable(
-						fieldGuard,
+					return answerOfUnreadableList(list, context.targetEntity) ?? existsIfReadable(
+						list.fieldGuard,
 						this.createManyHasManySubquery(
 							[tableName, entity.primaryColumn],
-							relationWhere,
-							rowGuard,
+							list.where,
+							list.rowGuard,
 							context.targetEntity,
 							context.relation.joiningTable,
 							'owning',
-							targetPath,
+							list.path,
 						),
 					)
 				},
@@ -424,8 +434,12 @@ export class WhereBuilder {
 					if (allowManyJoin && !this.useExistsInHasManyFilter) {
 						return joinedWhere(context)
 					}
-					const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
-
+					const list = hop(context.targetEntity)
+					const answer = answerOfUnreadableList(list, context.targetEntity)
+					if (answer !== undefined) {
+						return answer
+					}
+					const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = list
 					const testsNull = this.hasRootIsNull(relationWhere, context.targetEntity)
 					if (testsNull || this.holdsOnEmptyList(relationWhere, guard, context.targetEntity)) {
 						// `isNull` in the filter still tells hidden rows from none where the rule holds without a row.

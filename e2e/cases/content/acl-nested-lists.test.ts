@@ -10,7 +10,8 @@ namespace NestedModel {
 	export const filledReader = acl.createRole('filledReader')
 	export const markReader = acl.createRole('markReader')
 	export const unmarkedReader = acl.createRole('unmarkedReader')
-	const all = [okReader, liveReader, filledReader, markReader, unmarkedReader]
+	export const noneReader = acl.createRole('noneReader')
+	const all = [okReader, liveReader, filledReader, markReader, unmarkedReader, noneReader]
 
 	@acl.allow(all, { read: true })
 	export class Tag {
@@ -30,6 +31,7 @@ namespace NestedModel {
 	@acl.allow(filledReader, { when: { state: { isNull: false } }, read: true })
 	@acl.allow(markReader, { when: { marks: { name: { eq: 'yes' } } }, read: true })
 	@acl.allow(unmarkedReader, { when: { not: { marks: { name: { eq: 'no' } } } }, read: true })
+	@acl.allow(noneReader, { when: { id: { never: true } }, read: true })
 	export class Comment {
 		state = def.stringColumn()
 		deletedBy = def.stringColumn()
@@ -51,7 +53,7 @@ namespace NestedModel {
 	}
 }
 
-const roles = ['okReader', 'liveReader', 'filledReader', 'markReader', 'unmarkedReader']
+const roles = ['okReader', 'liveReader', 'filledReader', 'markReader', 'unmarkedReader', 'noneReader']
 const values = [
 	'text: { eq: "a" }',
 	'text: { notEq: "a" }',
@@ -142,5 +144,15 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(found.includes('[] clean')).toBe(list === 'comments' || !useExistsInHasManyFilter)
 			expect(found).not.toContain('[a] clean')
 		})
+
+		test.each(['comments', 'likes'])(
+			'noneReader: a negation over %s holds for every post, as no comment is there to meet the condition',
+			async list => {
+				const response = await tester(`{ listTag(filter: { posts: { ${list}: { not: { text: { eq: "a" } } } } }) { id } }`, {
+					authorizationToken: tokens.get('noneReader'),
+				}).expect(200)
+				expect(response.body.data.listTag).toHaveLength(lists.length * (hiddenTexts.length + 1))
+			},
+		)
 	},
 )

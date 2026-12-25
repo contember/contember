@@ -34,6 +34,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "contember-content-read-process"
+version = "0.0.0"
+dependencies = [
+ "contember-content-read",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

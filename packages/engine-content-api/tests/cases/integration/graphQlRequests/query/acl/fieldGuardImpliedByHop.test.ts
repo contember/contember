@@ -90,8 +90,8 @@ test('a negated branch filter keeps the branch field guard', async () => {
 		SQL`
 			select "root_"."id" as "root_id" from "public"."deal" as "root_"
 			left join "public"."person" as "root_responsible" on "root_"."responsible_id" = "root_responsible"."id"
-			left join "public"."branch" as "root_responsible_branch$0" on "root_responsible"."branch_id" = "root_responsible_branch$0"."id"
-			where not("root_responsible_branch$0"."id" = ? and coalesce(("root_responsible"."branch_id" in (?, ?) or exists (select 1 from "public"."fee" as "root_responsible_fees"
+			left join "public"."branch" as "root_responsible_branch" on "root_responsible"."branch_id" = "root_responsible_branch"."id"
+			where not("root_responsible_branch"."id" = ? and coalesce(("root_responsible"."branch_id" in (?, ?) or exists (select 1 from "public"."fee" as "root_responsible_fees"
 			left join "public"."deal" as "root_responsible_fees_deal" on "root_responsible_fees"."deal_id" = "root_responsible_fees_deal"."id"
 			where "root_responsible"."id" = "root_responsible_fees"."person_id" and "root_responsible_fees_deal"."amount" > ?)), false))
 		`,

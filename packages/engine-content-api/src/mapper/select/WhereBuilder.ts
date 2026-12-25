@@ -2,7 +2,7 @@ import { isIt } from '../../utils'
 import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import { Input, Model } from '@contember/schema'
 import deepEqual from 'fast-deep-equal'
-import { guardedConditionPathSegment, hopPathSegment, Path, PathFactory } from './Path'
+import { hopPathSegment, Path, PathFactory } from './Path'
 import { JoinBuilder } from './JoinBuilder'
 import { ConditionBuilder } from './ConditionBuilder'
 import {
@@ -341,7 +341,8 @@ export class WhereBuilder {
 				const joinsMany = allowManyJoin && !this.useExistsInHasManyFilter
 				if (!isToMany && isGuarded && (joinsMany || !this.readsHiddenAsAbsent(relationWhere, targetEntity, negated))) {
 					// Where to-many relations are joined, all hops take this form, so hops of one relation share the join and test the same row.
-					const plainPath = path.for(guardedConditionPathSegment(fieldName))
+					// The rules join the plain table under the same name, so it is joined once for both.
+					const plainPath = path.for(fieldName)
 					joinList.push({ path: plainPath, entity, relationName: relation.name })
 					const row = { entity: targetEntity, path: plainPath, joinList }
 					const rowReadable = this.compileGuard({ ...row, guard })

@@ -44,7 +44,7 @@ const openPermissions: Acl.Permissions = {
 	Book: { predicates: {}, operations: { read: { id: true, note: true } } },
 }
 
-const authorJoin = `left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"`
+const authorJoin = `left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"`
 
 test('not inside a to-one hop holds where the target is not readable', async () => {
 	await execute({
@@ -63,7 +63,7 @@ test('not inside a to-one hop holds where the target is not readable', async () 
 					select "root_"."id" as "root_id"
 					from "public"."article" as "root_"
 					${authorJoin}
-					where not("root_author$0"."name" = ? and coalesce("root_author$0"."is_public" = ?, false))
+					where not("root_author"."name" = ? and coalesce("root_author"."is_public" = ?, false))
 				`,
 				parameters: ['zzz', true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -94,7 +94,7 @@ test('not above a to-one hop holds where the target is not readable', async () =
 					select "root_"."id" as "root_id"
 					from "public"."article" as "root_"
 					${authorJoin}
-					where not("root_author$0"."name" = ? and coalesce("root_author$0"."is_public" = ?, false))
+					where not("root_author"."name" = ? and coalesce("root_author"."is_public" = ?, false))
 				`,
 				parameters: ['zzz', true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -125,9 +125,9 @@ test('not over a deeper hop tests the read predicate of every hop on the path', 
 					select "root_"."id" as "root_id"
 					from "public"."article" as "root_"
 					${authorJoin}
-					left join "public"."company" as "root_author$0_company$0" on "root_author$0"."company_id" = "root_author$0_company$0"."id"
-					where not("root_author$0_company$0"."name" = ? and coalesce("root_author$0_company$0"."is_public" = ?, false)
-						and coalesce("root_author$0"."is_public" = ?, false))
+					left join "public"."company" as "root_author_company" on "root_author"."company_id" = "root_author_company"."id"
+					where not("root_author_company"."name" = ? and coalesce("root_author_company"."is_public" = ?, false)
+						and coalesce("root_author"."is_public" = ?, false))
 				`,
 				parameters: ['zzz', true, true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -301,8 +301,8 @@ test('relation absence is evaluated together with the read predicate of the targ
 			{
 				sql: SQL`
 					select "root_"."id" as "root_id" from "public"."article" as "root_"
-					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
-					where "root_author$0"."id" is null and coalesce("root_author$0"."is_public" = ?, false)
+					left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"
+					where "root_author"."id" is null and coalesce("root_author"."is_public" = ?, false)
 				`,
 				parameters: [true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -331,8 +331,8 @@ test('a negated isNull is evaluated under the read predicate of the target', asy
 			{
 				sql: SQL`
 					select "root_"."id" as "root_id" from "public"."article" as "root_"
-					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
-					where not(("root_author$0"."id" is null and coalesce("root_author$0"."is_public" = ?, false) or "root_author$0"."name" = ? and coalesce("root_author$0"."is_public" = ?, false)))
+					left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"
+					where not(("root_author"."id" is null and coalesce("root_author"."is_public" = ?, false) or "root_author"."name" = ? and coalesce("root_author"."is_public" = ?, false)))
 				`,
 				parameters: [true, 'x', true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -361,8 +361,8 @@ test('the deprecated null operator is evaluated together with the read predicate
 			{
 				sql: SQL`
 					select "root_"."id" as "root_id" from "public"."article" as "root_"
-					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
-					where not("root_author$0"."name" is null and coalesce("root_author$0"."is_public" = ?, false))
+					left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"
+					where not("root_author"."name" is null and coalesce("root_author"."is_public" = ?, false))
 				`,
 				parameters: [true],
 				response: { rows: [{ root_id: testUuid(1) }] },
@@ -395,8 +395,8 @@ test('a read predicate without any condition does not restrict isNull', async ()
 				sql: SQL`
 					select "root_"."id" as "root_id"
 					from "public"."article" as "root_"
-					left join "public"."author" as "root_author$0" on "root_"."author_id" = "root_author$0"."id"
-					where "root_author$0"."name" is null
+					left join "public"."author" as "root_author" on "root_"."author_id" = "root_author"."id"
+					where "root_author"."name" is null
 				`,
 				parameters: [],
 				response: { rows: [{ root_id: testUuid(1) }] },

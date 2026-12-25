@@ -14,9 +14,6 @@ export type HopGuards = { readonly row: boolean; readonly field: boolean }
 export const hopPathSegment = (fieldName: string, guards: HopGuards): string =>
 	guards.field ? `${fieldName}$$` : guards.row ? `${fieldName}$` : fieldName
 
-/** Path segment of a guarded hop that joins the plain table and tests the guards in the condition. */
-export const guardedConditionPathSegment = (fieldName: string): string => `${fieldName}$0`
-
 export class AliasContext {
 	private aliasIndex = new Map<string, number>()
 

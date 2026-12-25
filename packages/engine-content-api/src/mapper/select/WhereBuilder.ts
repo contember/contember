@@ -2,7 +2,7 @@ import { isIt } from '../../utils/index.js'
 import { acceptFieldVisitor, isColumn } from '@contember/schema-utils'
 import { Input, Model } from '@contember/schema'
 import { deepEqual } from '@contember/utilities'
-import { hopPathSegment, Path, PathFactory } from './Path.js'
+import { hopPathSegment, Path } from './Path.js'
 import { JoinBuilder } from './JoinBuilder.js'
 import { ConditionBuilder } from './ConditionBuilder.js'
 import {
@@ -37,7 +37,6 @@ export class WhereBuilder {
 		private readonly schema: Model.Schema,
 		private readonly joinBuilder: JoinBuilder,
 		private readonly conditionBuilder: ConditionBuilder,
-		private readonly pathFactory: PathFactory,
 		private readonly whereOptimizer: WhereOptimizer,
 		private readonly useExistsInHasManyFilter: boolean,
 	) {}
@@ -417,13 +416,16 @@ export class WhereBuilder {
 						const subquery = (joinsChildren: boolean) => {
 							const qb = SelectBuilder.create()
 								.select(it => it.raw('1'))
-								.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.for('tmp_').alias)
+								.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.forTable('tmp_').alias)
 								.leftJoin(
 									this.createGuardedSource(context.targetEntity, targetPath, guard) ?? context.targetEntity.tableName,
 									targetPath.alias,
 									it =>
 										joinsChildren
-											? it.columnsEq([targetPath.for('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName])
+											? it.columnsEq([targetPath.forTable('tmp_').alias, entity.primaryColumn], [
+												targetPath.alias,
+												context.targetRelation.joiningColumn.columnName,
+											])
 											: it.raw('false'),
 								)
 							return this.buildInternal({
@@ -579,7 +581,7 @@ export class WhereBuilder {
 	) {
 		const fromColumn = fromSide === 'owning' ? joiningTable.joiningColumn.columnName : joiningTable.inverseJoiningColumn.columnName
 		const toColumn = fromSide === 'owning' ? joiningTable.inverseJoiningColumn.columnName : joiningTable.joiningColumn.columnName
-		const junctionPath = path.for('junction_')
+		const junctionPath = path.forTable('junction_')
 		const qb = SelectBuilder.create<SelectBuilder.Result>()
 			.from(joiningTable.tableName, junctionPath.alias)
 			.select(it => it.raw('1'))
@@ -600,7 +602,7 @@ export class WhereBuilder {
 		)
 		return this.buildInternal({
 			entity: targetEntity,
-			path: this.pathFactory.create([], path.fullAlias),
+			path,
 			where: relationWhere,
 			guard,
 			callback: cb => qbJoined.where(clause => cb(clause)),

@@ -163,12 +163,11 @@ export class ExecutionContainerFactory {
 			.addService('conditionBuilder', () => new ConditionBuilder())
 			.addService('pathFactory', () => new PathFactory())
 			.addService('whereOptimized', ({ schema }) => new WhereOptimizer(schema.model, new ConditionOptimizer(), this.whereOptimizerOptions))
-			.addService('whereBuilder', ({ joinBuilder, conditionBuilder, pathFactory, whereOptimized, schema }) =>
+			.addService('whereBuilder', ({ joinBuilder, conditionBuilder, whereOptimized, schema }) =>
 				new WhereBuilder(
 					schema.model,
 					joinBuilder,
 					conditionBuilder,
-					pathFactory,
 					whereOptimized,
 					usesExistsInHasManyFilter(schema),
 				))

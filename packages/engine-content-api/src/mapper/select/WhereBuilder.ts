@@ -2,7 +2,7 @@ import { isIt } from '../../utils'
 import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import { Input, Model } from '@contember/schema'
 import deepEqual from 'fast-deep-equal'
-import { hopPathSegment, Path, PathFactory } from './Path'
+import { hopPathSegment, Path } from './Path'
 import { JoinBuilder } from './JoinBuilder'
 import { ConditionBuilder } from './ConditionBuilder'
 import {
@@ -50,7 +50,6 @@ export class WhereBuilder {
 		private readonly schema: Model.Schema,
 		private readonly joinBuilder: JoinBuilder,
 		private readonly conditionBuilder: ConditionBuilder,
-		private readonly pathFactory: PathFactory,
 		private readonly whereOptimizer: WhereOptimizer,
 		private readonly useExistsInHasManyFilter: boolean,
 	) {}
@@ -433,18 +432,19 @@ export class WhereBuilder {
 						// The null-extended row of the LEFT JOIN makes a parent without children match a column `isNull`.
 						const qb = SelectBuilder.create()
 							.select(it => it.raw('1'))
-							.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.for('tmp_').alias)
+							.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.forTable('tmp_').alias)
 							.leftJoin(
 								(isGuardedSource ? this.createGuardedSource(context.targetEntity, targetPath, rowGuard) : undefined) ?? context.targetEntity.tableName,
 								targetPath.alias,
-								it => it.columnsEq([targetPath.for('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName]),
+								it =>
+									it.columnsEq([targetPath.forTable('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName]),
 							)
 							// A parent that is missing behind a to-one hop has no list. A row of a view may have no id, so there it does not
 							// say whether the parent is missing.
 							.where(it =>
 								testsNull || entity.view
 									? it
-									: it.not(it => it.isNull([targetPath.for('tmp_').alias, entity.primaryColumn]))
+									: it.not(it => it.isNull([targetPath.forTable('tmp_').alias, entity.primaryColumn]))
 							)
 						const targetRow: JoinedRow = [targetPath.alias, joinedColumn(context)]
 						return existsIfReadable(
@@ -651,7 +651,7 @@ export class WhereBuilder {
 	) {
 		const fromColumn = fromSide === 'owning' ? joiningTable.joiningColumn.columnName : joiningTable.inverseJoiningColumn.columnName
 		const toColumn = fromSide === 'owning' ? joiningTable.inverseJoiningColumn.columnName : joiningTable.joiningColumn.columnName
-		const junctionPath = path.for('junction_')
+		const junctionPath = path.forTable('junction_')
 		const qb = SelectBuilder.create<SelectBuilder.Result>()
 			.from(joiningTable.tableName, junctionPath.alias)
 			.select(it => it.raw('1'))
@@ -672,7 +672,7 @@ export class WhereBuilder {
 		)
 		return this.buildInternal({
 			entity: targetEntity,
-			path: this.pathFactory.create([], path.fullAlias),
+			path,
 			where: relationWhere,
 			guard,
 			callback: cb => qbJoined.where(clause => cb(clause)),

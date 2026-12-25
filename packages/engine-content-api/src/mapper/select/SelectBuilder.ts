@@ -97,7 +97,7 @@ export class SelectBuilder {
 			const rootOnly = options?.rootOnly === true && !isRoot
 			const predicatePath = path.forInternal(rootOnly ? 'predicateRoot' : 'predicate').for(predicate)
 			// Keyed by the column, so two definitions can never be served from one column.
-			const predicateKey = predicatePath.fullAlias
+			const predicateKey = predicatePath.alias
 
 			if (!fetchedPredicates.has(predicateKey)) {
 				const relationContext = this.relationPath[this.relationPath.length - 1]

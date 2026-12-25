@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["content-read", "content-read-node", "content-read-process"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1

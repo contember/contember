@@ -1,0 +1,16 @@
+[package]
+name = "contember-content-read"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Translates a read query under the rights of a role to one SQL statement. Never touches a database."
+
+[lints]
+workspace = true
+
+[dependencies]
+# the schema, the variables and the query come from the engine as JSON
+serde = { version = "1", features = ["derive"] }
+# `float_roundtrip`: without it the last digit of a number may change on the way to a condition
+serde_json = { version = "1", features = ["float_roundtrip"] }

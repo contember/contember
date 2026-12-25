@@ -32,9 +32,11 @@ namespace TagModel {
 	@acl.allow(liveReader, { when: { deletedBy: { isNull: true } }, read: true })
 	@acl.allow(maskedReader, { read: ['id', 'state', 'post'] })
 	@acl.allow(maskedReader, { when: { state: { eq: 'ok' } }, read: ['text'] })
+	@acl.allow(maskedReader, { when: { state: { isNull: false } }, read: ['summary'] })
 	export class Comment {
 		state = def.stringColumn().notNull()
 		text = def.stringColumn().notNull()
+		summary = def.stringColumn()
 		note = def.stringColumn()
 		deletedBy = def.stringColumn()
 		post = def.manyHasOne(Post, 'comments')
@@ -65,7 +67,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			}
 			for (const states of [[], ['ok'], ['hidden'], ['ok', 'hidden']]) {
 				const comments = states.map(state =>
-					`{ create: { state: "${state}", text: "a", note: "n", ${
+					`{ create: { state: "${state}", text: "a", summary: "a", note: "n", ${
 						state === 'hidden' ? 'deletedBy: "x", ' : ''
 					}author: { create: { state: "ok", name: "b" } } } }`
 				).join(', ')
@@ -131,6 +133,15 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(
 				await labels('maskedReader', '{ and: [{ posts: { id: { isNull: false } } }, { posts: { not: { comments: { id: { isNull: false } } } } }] }'),
 			).toEqual(['none'])
+		})
+
+		test('a missing comment does not hold a negated value where the rule of the field is false on it', async () => {
+			const all = ['empty', 'hidden', 'none', 'ok', 'ok+hidden']
+			expect(await labels('maskedReader', '{ posts: { comments: { not: { summary: { eq: "a" } } } } }')).toEqual([])
+			expect(await labels('maskedReader', '{ not: { posts: { comments: { not: { summary: { eq: "a" } } } } } }')).toEqual(all)
+			expect(await labels('maskedReader', '{ not: { posts: { comments: { not: { summary: { eq: "b" } } } } } }')).toEqual(['empty', 'none'])
+			expect(await labels('maskedReader', '{ posts: { comments: { or: [{ not: { summary: { eq: "a" } } }, { id: { isNull: false } }] } } }'))
+				.toEqual(['hidden', 'ok', 'ok+hidden'])
 		})
 	},
 )

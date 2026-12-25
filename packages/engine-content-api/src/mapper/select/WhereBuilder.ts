@@ -499,7 +499,9 @@ export class WhereBuilder {
 			return conditionBuilder.with(condition)
 		}
 		const onNull = this.evaluateWhereOnNull(where, entity)
-		const crispGuard = `coalesce(${guardCondition.sql}, ${falseWhen(negated ? isListRow(listRow) : [])})`
+		const holdsOnRow = `coalesce(${guardCondition.sql}, false)`
+		// A rule can be FALSE on the null-extended row of an empty list, and a `not` would hold on that.
+		const crispGuard = negated && listRow !== undefined ? `case when ${formatRow(listRow)} is not null then ${holdsOnRow} end` : holdsOnRow
 		if (this.evaluateWhereOnNull(where, entity) === 'true') {
 			return conditionBuilder.with(new Literal(`(${condition.sql} or not ${crispGuard})`, [...condition.parameters, ...guardCondition.parameters]))
 		}

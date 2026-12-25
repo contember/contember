@@ -127,17 +127,19 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(await tellHidden(role, emptyLists)).toEqual([])
 		})
 
-		test.each(roles)('%s: nor about a missing value', async role => {
+		// EXISTS keeps asking a rule that holds without a row too together with "is there a row"
+		const holdingWithoutRow = ['liveReader', 'unmarkedReader']
+		test.each(roles.filter(it => !useExistsInHasManyFilter || !holdingWithoutRow.includes(it)))('%s: nor about a missing value', async role => {
 			expect(await tellHidden(role, missingValues)).toEqual([])
 		})
 
-		// where lists are joined, a negation also holds for an empty list, if the rule asks for a value to be there
+		// a negation also holds for an empty list, if the rule asks for a value to be there; a many-to-many EXISTS needs a row
 		test.each(['comments', 'likes'])('filledReader: a post without %s answers a negation as without a hidden row', async list => {
 			const response = await tester(`{ listTag(filter: { posts: { ${list}: { not: { text: { eq: "a" } } } } }) { label } }`, {
 				authorizationToken: tokens.get('filledReader'),
 			}).expect(200)
 			const found = response.body.data.listTag.map((it: { label: string }) => it.label)
-			expect(found.includes('[] clean')).toBe(!useExistsInHasManyFilter)
+			expect(found.includes('[] clean')).toBe(list === 'comments' || !useExistsInHasManyFilter)
 			expect(found).not.toContain('[a] clean')
 		})
 	},

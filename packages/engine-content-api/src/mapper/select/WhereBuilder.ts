@@ -146,6 +146,7 @@ export class WhereBuilder {
 		where,
 		guard = {},
 		allowManyJoin,
+		readable,
 		optionalRow,
 		...args
 	}: {
@@ -156,13 +157,14 @@ export class WhereBuilder {
 		guard?: Input.OptionalWhere
 		callback: (clauseCb: (clause: SqlConditionBuilder) => SqlConditionBuilder) => SelectBuilder<R>
 		allowManyJoin: boolean
+		readable?: Literal
 		optionalRow?: OptionalRow
 	}): SelectBuilder<R> {
 		const joinList: WhereJoinDefinition[] = []
 
 		// Every (sub)query starts unnegated: an EXISTS yields TRUE or FALSE, so a `not` around it does not reach in.
 		const buildWhere = (clause: SqlConditionBuilder) =>
-			this.buildRecursive({ ...args, conditionBuilder: clause, where, joinList, allowManyJoin, negated: false, optionalRow })
+			this.buildRecursive({ ...args, conditionBuilder: clause, where, joinList, allowManyJoin, negated: false, readable, optionalRow })
 		const buildGuard = (clause: SqlConditionBuilder) =>
 			this.buildRecursive({ ...args, conditionBuilder: clause, where: guard, joinList, allowManyJoin: false, negated: false })
 		const isEmpty = (where: Input.OptionalWhere) => Object.keys(where).length === 0
@@ -424,26 +426,31 @@ export class WhereBuilder {
 					}
 					const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
-					if (this.hasRootIsNull(relationWhere, context.targetEntity)) {
+					const testsNull = this.hasRootIsNull(relationWhere, context.targetEntity)
+					if (testsNull || this.holdsOnEmptyList(relationWhere, guard, context.targetEntity)) {
+						// `isNull` in the filter still tells hidden rows from none where the rule holds without a row.
+						const isGuardedSource = !testsNull || this.valueOnMissingRow(guard, context.targetEntity) !== true
 						// The null-extended row of the LEFT JOIN makes a parent without children match a column `isNull`.
 						const qb = SelectBuilder.create()
 							.select(it => it.raw('1'))
 							.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.for('tmp_').alias)
 							.leftJoin(
-								context.targetEntity.tableName,
+								(isGuardedSource ? this.createGuardedSource(context.targetEntity, targetPath, rowGuard) : undefined) ?? context.targetEntity.tableName,
 								targetPath.alias,
 								it => it.columnsEq([targetPath.for('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName]),
 							)
+						const targetRow: OptionalRow = [targetPath.alias, joinedColumn(context)]
 						return existsIfReadable(
 							fieldGuard,
 							this.buildInternal({
 								entity: context.targetEntity,
 								path: targetPath,
 								where: relationWhere,
-								guard,
+								guard: isGuardedSource ? {} : guard,
 								callback: cb => qb.where(clause => cb(clause)),
 								allowManyJoin: true,
-								optionalRow: [targetPath.alias, joinedColumn(context)],
+								readable: isGuardedSource ? this.ruleOnMissingRow(targetRow, context.targetEntity, guard, relationWhere, false) : undefined,
+								optionalRow: targetRow,
 							}),
 						)
 					}
@@ -499,7 +506,7 @@ export class WhereBuilder {
 		where: Input.OptionalWhere,
 		negated: boolean,
 	): Literal | undefined {
-		const holds = this.holdsOnMissingRow(rule, entity)
+		const holds = this.valueOnMissingRow(rule, entity)
 		// Without a negation a test that is NULL on such a row drops it anyway.
 		if (holds === true || !(negated || hasNot(where) || mayDecideOnNull(where))) {
 			return undefined
@@ -508,23 +515,51 @@ export class WhereBuilder {
 		return new Literal(holds === false ? exists : `case when ${exists} then true end`)
 	}
 
-	/** The value of a rule on the null-extended row of a LEFT JOIN, where every relation is empty too. `null` stands for NULL. */
-	private holdsOnMissingRow(rule: Input.OptionalWhere, entity: Model.Entity): boolean | null {
+	/**
+	 * Whether a one-has-many condition holds on a parent without a child: a test of a missing row is FALSE where the read rule
+	 * is, so a `not` around it holds. Only a rule or a condition with `isNull` is asked of a missing row.
+	 */
+	private holdsOnEmptyList(where: Input.OptionalWhere, rule: Input.OptionalWhere, entity: Model.Entity): boolean {
+		return (this.hasRootIsNull(where, entity) || this.hasRootIsNull(rule, entity))
+			&& this.valueOnMissingRow(where, entity, this.valueOnMissingRow(rule, entity)) === true
+	}
+
+	/**
+	 * The value of a condition on the null-extended row of a LEFT JOIN, `null` where SQL says NULL. Every relation is empty
+	 * there too. `rule` is the value of the read rule of the row, which holds back each test of it.
+	 */
+	private valueOnMissingRow(where: Input.OptionalWhere, entity: Model.Entity, rule: boolean | null = true): boolean | null {
 		return allHold(
-			Object.entries(rule).flatMap(([key, value]) => {
+			Object.entries(where).flatMap(([key, value]) => {
 				if (value === null || value === undefined) {
 					return []
 				}
 				if ((key === 'and' || key === 'or') && Array.isArray(value)) {
-					return combineOnMissingRow(key, value.map(it => it ? this.holdsOnMissingRow(it, entity) : true))
+					return combineOnMissingRow(key, value.map(it => it ? this.valueOnMissingRow(it, entity, rule) : true))
 				}
 				if (key === 'not' && isWhere(value)) {
-					return negate(this.holdsOnMissingRow(value, entity))
+					return negate(this.valueOnMissingRow(value, entity, rule))
+				}
+				if (key === MASKED_CELL_KEY) {
+					return parseMaskedCells(value).flatMap(cell => [
+						this.valueOnMissingRow(cell.where, entity, rule),
+						this.valueOnMissingRow(cell.guard, entity),
+					])
 				}
 				const field = entity.fields[key]
-				return isRelation(field) && isWhere(value)
-					? this.holdsOnMissingRow(value, getEntity(this.schema, field.target))
-					: columnHoldsOnNull(value)
+				if (!isRelation(field) || !isWhere(value)) {
+					return [columnHoldsOnNull(value), rule]
+				}
+				const target = getEntity(this.schema, field.target)
+				const hop = splitReadGuard(value)
+				if (this.useExistsInHasManyFilter && (field.type === Model.RelationType.OneHasMany || field.type === Model.RelationType.ManyHasMany)) {
+					return field.type === Model.RelationType.OneHasMany && this.holdsOnEmptyList(hop.where, hop.guard, target) ? rule : false
+				}
+				return [
+					this.valueOnMissingRow(hop.where, target, this.valueOnMissingRow(hop.guard, target)),
+					this.valueOnMissingRow(hop.fieldGuard, entity),
+					rule,
+				]
 			}),
 		)
 	}

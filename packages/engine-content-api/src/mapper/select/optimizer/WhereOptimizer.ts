@@ -22,6 +22,8 @@ type ExtendedRelationContext = {
 	isLast: boolean
 	/** The where is a read guard of the row this relation leads to. */
 	isGuard?: boolean
+	/** The where is a read guard of a row found over this relation, so the row before it exists. */
+	isFound?: boolean
 }
 
 export interface WhereOptimizationHints {
@@ -279,12 +281,23 @@ export class WhereOptimizer {
 	}
 
 	/**
-	 * A guard is asked of an existing row only, so a way back to that row is decided. A row whose guard is gone counts as readable
-	 * without a condition, and a missing one then reads as empty. That is so for the first relation only, and not for a rule that
-	 * itself asks whether the row exists.
+	 * A guard is asked of an existing row only. Where the way back meets all of it, the row counts as readable without a condition,
+	 * and a missing one then reads as empty. Of a rule with something else to ask, a way back is decided for the first relation only.
 	 */
 	private optimizeGuard(guard: Input.OptionalWhere, entity: Model.Entity, relationPath: ExtendedRelationContext[]): Input.OptionalWhere | boolean {
+		if (this.isMetByWayBack(guard, entity, relationPath)) {
+			return true
+		}
 		return this.optimizeWhereOperands(guard, entity, relationPath.length === 1 ? [{ ...relationPath[0], isGuard: true }] : relationPath)
+	}
+
+	/**
+	 * Whether a rule holds on every row found over the path, because it only leads back to rows that are then there. A rule that also
+	 * asks for something else is not met: that part alone may hold on a missing row.
+	 */
+	private isMetByWayBack(guard: Input.OptionalWhere, entity: Model.Entity, relationPath: ExtendedRelationContext[]): boolean {
+		const path = relationPath.map((it, index) => ({ ...it, isFound: true, canEliminate: it.canEliminate || index === 0 }))
+		return path.length > 0 && this.optimizeWhereOperands(guard, entity, path) === true
 	}
 
 	private optimizeWhereOperands(
@@ -442,7 +455,7 @@ export class WhereOptimizer {
 	/** Guard and condition are optimized apart: the masked form depends on the condition alone. */
 	private optimizeMaskedCell(masked: MaskedCell, entity: Model.Entity, relationPath: ExtendedRelationContext[]): Input.OptionalWhere | boolean {
 		const where = this.optimizeWhere(masked.where, entity, relationPath)
-		const guard = this.optimizeWhere(masked.guard, entity, relationPath)
+		const guard = this.isMetByWayBack(masked.guard, entity, relationPath) || this.optimizeWhere(masked.guard, entity, relationPath)
 		if (where === false || guard === true || (typeof guard !== 'boolean' && Object.keys(guard).length === 0)) {
 			return where
 		}
@@ -542,7 +555,9 @@ export class WhereOptimizer {
 			visitRelation: context => {
 				// The field guard is a where over this (source) entity, so it is optimized here, not with the target.
 				const { fieldGuard: rawFieldGuard, where: relationWhere } = splitFieldGuard(value as Input.OptionalWhere)
-				const fieldGuard = rawFieldGuard === undefined ? true : this.optimizeWhere(rawFieldGuard, entity, relationPath)
+				const fieldGuard = rawFieldGuard === undefined
+					|| this.isMetByWayBack(rawFieldGuard, entity, relationPath)
+					|| this.optimizeWhere(rawFieldGuard, entity, relationPath)
 				let where: Input.OptionalWhere = relationWhere
 				const newRelationPath: ExtendedRelationContext[] = [...relationPath]
 				const length = relationPath.length
@@ -550,7 +565,7 @@ export class WhereOptimizer {
 				const leadsToSameRow = isWayBack && WhereOptimizer.eliminableRelations.has(relationPath[length - 1].context.type)
 				if (isWayBack) {
 					const item = newRelationPath.pop()
-					if (!leadsToSameRow || (!item?.canEliminate && !item?.isGuard)) {
+					if (!leadsToSameRow || (!item?.canEliminate && !item?.isFound)) {
 						// Another row than the one the path came from, or none: the row turned back from may be missing.
 						// So the rest of the path says nothing about it.
 						newRelationPath.length = 0

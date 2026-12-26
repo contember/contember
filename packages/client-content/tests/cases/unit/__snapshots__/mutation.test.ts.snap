@@ -606,8 +606,8 @@ exports[`mutations in trx mutation and query combo trx 1`] = `
 				... ValidationResult
 			}
 		}
-		post: query {
-			value: getPost(by: $PostUniqueWhere_2) {
+		query {
+			post: getPost(by: $PostUniqueWhere_2) {
 				id
 				publishedAt
 				status

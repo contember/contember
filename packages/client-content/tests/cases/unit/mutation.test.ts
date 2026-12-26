@@ -275,8 +275,8 @@ describe('mutations in trx', () => {
 				createPost: {
 					ok: true,
 				},
-				post: {
-					value: {
+				query: {
+					post: {
 						id: 'ca7a9b84-efbb-435d-a063-da11f205335a',
 						publishedAt: 'now',
 					},
@@ -301,6 +301,42 @@ describe('mutations in trx', () => {
 		expect(calls).toHaveLength(1)
 		expect(calls[0].query).toMatchSnapshot()
 		expect(calls[0].variables).toMatchSnapshot()
+	})
+
+	test('queries on both sides of a mutation trx', async () => {
+		const id = 'ca7a9b84-efbb-435d-a063-da11f205335a'
+		const [client, calls] = createClient({
+			mut: {
+				ok: true,
+				before: { value: { id, publishedAt: 'before' } },
+				updatePost: { ok: true },
+				query: { after: { id, publishedAt: 'after' }, missing: null },
+			},
+		})
+		const getPost = qb.get('Post', { by: { id } }, it => it.$('id').$('publishedAt'))
+
+		const result = await client.mutate(qb.transaction({
+			before: getPost,
+			updatePost: qb.update('Post', { by: { id }, data: { publishedAt: 'after' } }),
+			after: getPost,
+			missing: getPost,
+		}))
+		expect(result.data.before?.publishedAt).toBe('before')
+		expect(result.data.updatePost.ok).toBe(true)
+		expect(result.data.after?.publishedAt).toBe('after')
+		expect(result.data.missing).toBe(null)
+
+		const selectedFields = calls[0].query.split('\n').filter(it => /^\t{2,3}(\w+: )?(query|\w+Post)\b/.test(it)).map(it =>
+			it.replace(/\(.*/, '').trim()
+		)
+		expect(selectedFields).toEqual([
+			'before: query {',
+			'value: getPost',
+			'updatePost',
+			'query {',
+			'after: getPost',
+			'missing: getPost',
+		])
 	})
 })
 describe('mutations without trx', () => {

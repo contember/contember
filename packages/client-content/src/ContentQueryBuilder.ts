@@ -11,7 +11,7 @@ import { createListArgs } from './utils/createListArgs.js'
 import { createTypedArgs } from './utils/createTypedArgs.js'
 import { Input } from '@contember/schema'
 import { GraphQlField, GraphQlFieldTypedArgs, GraphQlFragmentSpread, GraphQlSelectionSet } from '@contember/graphql-builder'
-import { createMutationOperationSet } from './utils/createMutationOperationSet.js'
+import { createTransactionOperationSet } from './utils/createTransactionOperationSet.js'
 
 export type EntitySelectionOrCallback =
 	| ContentEntitySelection
@@ -163,7 +163,7 @@ export class ContentQueryBuilder {
 		input: Record<string, ContentMutation<any> | ContentQuery<any>> | ContentMutation<any> | ContentMutation<any>[],
 		options: MutationTransactionOptions = {},
 	): ContentMutation<TransactionResult<any>> {
-		const combined = createMutationOperationSet(input)
+		const combined = createTransactionOperationSet(input)
 
 		const transactionArgs = createTypedArgs({ options }, {
 			options: 'MutationTransactionOptions',

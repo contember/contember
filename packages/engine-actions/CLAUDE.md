@@ -89,8 +89,8 @@ and `contember_project`; a slug is unique only within its group:
 
 A project missing from the tenant after a `project_updated` reload loses all its series (`ActionsMetrics.removeProject`);
 a project with the same slug in another group keeps its own.
-This happens only in the process that runs the dispatch worker. In cluster mode the processes serving HTTP count
-`enqueued` themselves and keep that series, no longer growing, until they restart.
+This happens only in processes that run the dispatch worker. Processes that only serve HTTP count `enqueued`
+themselves and keep that series, no longer growing, until they restart.
 
 Backlog is *estimated* as a trend: `enqueued − succeeded − failed` (rate comparison; the absolute value
 drifts across restarts and ignores manual retry/stop — query `actions_event` for an exact depth).

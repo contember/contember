@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { c, createSchema } from '@contember/schema-definition'
 import { ReactNode } from 'react'
 import { EntityAccessor, EntityListAccessor } from '@contember/binding-legacy'
-import { Component, EntitySubTree, Field, HasMany, HasOne } from '../../../../src/index.js'
+import { Component, EntityListSubTree, EntitySubTree, Field, HasMany, HasOne } from '../../../../src/index.js'
 import { convertModelToAdminSchema } from '../../../lib/convertModelToAdminSchema.js'
 import { BindingHarness, createBindingHarness, EntityFixture } from '../../../lib/harness/index.js'
 
@@ -124,6 +124,7 @@ const mount = async ({ order, article = emptyArticle, edited = articleFields, ot
 		data: {
 			article,
 			author: { id: authorId, name: 'Jane', articles: [article] },
+			allTags: [{ id: tagId, label: 'news', note: null }],
 			cover: { id: coverId, url: 'old.png' },
 			image: { id: otherImageId, url: 'other.png', alt: 'Other' },
 			tag: { id: otherTagId, label: 'sport' },
@@ -1208,6 +1209,88 @@ describe('a path added to the page later on', () => {
 		await h.persist()
 
 		expect(h.server.requests.findLast(it => it.type === 'mutation')?.query).not.toContain('getArticle')
+	})
+
+	for (const isListRendered of [true, false]) {
+		for (const isPersistedInBetween of [false, true]) {
+			const variant = `other list ${isListRendered ? 'rendered' : 'not rendered'}${isPersistedInBetween ? ', persist in between' : ''}`
+
+			it(`does not bring back an edit of an item that has been removed since, ${variant}`, async () => {
+				const allTags = (
+					<EntityListSubTree entities="Tag" alias="allTags">
+						<Field field="note" />
+					</EntityListSubTree>
+				)
+				const h = await mount({
+					order: 'edited path first',
+					article: articleWithTag,
+					edited: (
+						<>
+							<Field field="title" />
+							<HasMany field="tags">
+								<Field field="label" />
+							</HasMany>
+						</>
+					),
+					other: <Field field="title" />,
+					extra: isListRendered ? allTags : <Unrendered>{allTags}</Unrendered>,
+				})
+				await h.update(() => {
+					only(editedArticle(h).getEntityList('tags')).getField('label').updateValue('typo')
+				})
+				await h.update(() => {
+					const tags = editedArticle(h).getEntityList('tags')
+					tags.disconnectEntity(only(tags))
+				})
+				if (isPersistedInBetween) {
+					await h.persist()
+				}
+				const getDetail = await h.extendWithEntity(
+					'detail',
+					<EntitySubTree entity={`Tag(id = '${tagId}')`} alias="detail">
+						<Field field="label" />
+					</EntitySubTree>,
+					{ detail: { id: tagId, label: 'news' } },
+				)
+				expect(getDetail().getField('label').value).toBe('news')
+				expect(getDetail().hasUnpersistedChanges).toBe(false)
+
+				await h.update(() => {
+					editedArticle(h).getField('title').updateValue('Goodbye')
+				})
+				await h.persist()
+				expect(JSON.stringify(h.server.requests)).not.toContain('typo')
+			})
+		}
+	}
+
+	it('keeps an edit of a removed item that another path still shows', async () => {
+		const h = await mount({
+			order: 'edited path first',
+			article: articleWithTag,
+			extra: (
+				<EntityListSubTree entities="Tag" alias="allTags">
+					<Field field="label" />
+				</EntityListSubTree>
+			),
+		})
+		await h.update(() => {
+			only(editedArticle(h).getEntityList('tags')).getField('label').updateValue('sport')
+		})
+		await h.update(() => {
+			const tags = editedArticle(h).getEntityList('tags')
+			tags.disconnectEntity(only(tags))
+		})
+		const getDetail = await h.extendWithEntity(
+			'detail',
+			<EntitySubTree entity={`Tag(id = '${tagId}')`} alias="detail">
+				<Field field="label" />
+			</EntitySubTree>,
+			{ detail: { id: tagId, label: 'news' } },
+		)
+
+		expect(getDetail().getField('label').value).toBe('sport')
+		expect(getDetail().hasUnpersistedChanges).toBe(true)
 	})
 
 	it('reflects a has-one connection changed before, and also its undoing', async () => {

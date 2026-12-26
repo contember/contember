@@ -19,7 +19,7 @@ import type {
 import { BindingError, MarkerComparator, MarkerTreeRoot, PlaceholderGenerator, QueryLanguage } from '@contember/binding-common'
 import { assertNever } from '@contember/binding-common'
 import { RequestResponseNormalizer } from './RequestResponseNormalizer.js'
-import type { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, RootStateNode } from './state/index.js'
+import type { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, FieldState, RootStateNode } from './state/index.js'
 import { SubMutationOperation } from './MutationGenerator.js'
 
 const emptyEntityIdSet: ReadonlySet<EntityId> = new Set()
@@ -222,7 +222,8 @@ export class TreeStore {
 			for (const child of realmToDisposeOf.children.values()) {
 				switch (child.type) {
 					case 'field':
-						continue
+						this.releaseChangedField(realmToDisposeOf.entity, child)
+						break
 					case 'entityRealm':
 					case 'entityRealmStub': {
 						this.disposeOfRealm(child)
@@ -240,6 +241,21 @@ export class TreeStore {
 		const entity = realmToDisposeOf.entity
 		if (entity.realms.size === 0) {
 			this.disposeOfEntity(entity)
+		}
+	}
+
+	/** A change is dropped along with the last realm that shows it. */
+	private releaseChangedField({ changedFields, realms }: EntityState, field: FieldState): void {
+		if (changedFields.get(field.placeholderName) !== field) {
+			return
+		}
+		changedFields.delete(field.placeholderName)
+		for (const realm of realms.values()) {
+			const sibling = realm.type === 'entityRealm' ? realm.children.get(field.placeholderName) : undefined
+			if (sibling?.type === 'field' && sibling.hasUnpersistedChanges) {
+				changedFields.set(field.placeholderName, sibling)
+				return
+			}
 		}
 	}
 

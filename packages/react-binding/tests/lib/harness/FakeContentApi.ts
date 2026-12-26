@@ -74,6 +74,12 @@ export class FakeContentApi {
 		this.data = data
 	}
 
+	/** Answer the following queries for sub-trees added later on by `extendTree`. */
+	public setExtension(markerTree: MarkerTreeRoot, data: SubTreeFixtures): void {
+		this.context.markerTree = markerTree
+		this.data = data
+	}
+
 	/** Make the next persist come back as a failed transaction. */
 	public failNextMutation(failure: MutationFailure): void {
 		this.nextFailure = failure

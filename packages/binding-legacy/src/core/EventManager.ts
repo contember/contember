@@ -226,10 +226,12 @@ export class EventManager {
 
 				if (parent === undefined) {
 					this.rootsWithPendingUpdates.add(justUpdated)
-					if (!isMirrored) {
-						const directChangesCount = (this.treeStore.directChangesCountByRoot.get(justUpdated) ?? 0) + changesDelta
-						this.treeStore.directChangesCountByRoot.set(justUpdated, Math.max(directChangesCount, 0))
-					}
+					// A change may be undone through another root than the one it was made through, hence the bounds.
+					const directChangesCount = (this.treeStore.directChangesCountByRoot.get(justUpdated) ?? 0) + (isMirrored ? 0 : changesDelta)
+					this.treeStore.directChangesCountByRoot.set(
+						justUpdated,
+						Math.max(Math.min(directChangesCount, justUpdated.unpersistedChangesCount), 0),
+					)
 
 					if (
 						!(justUpdated.blueprint.type === 'subTree' && justUpdated.blueprint.marker.parameters.isCreating

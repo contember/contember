@@ -69,7 +69,7 @@ export class MutationGenerator {
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
 	private processedDeletes = new Set<string>()
 	private readonly precedingDeletions: PersistMutationResult['precedingDeletions'] = {}
-	private updatedRealms: EntityRealmState[] = []
+	// Only has the root rows. Whatever is nested in them may be missing from the response, e.g. if it doesn't match a filter anymore.
 	private readonly returnedFieldsByEntity = new Map<EntityState, EntityFieldMarkersContainer[]>()
 	private readBackCandidates: { subTreePlaceholder: PlaceholderName; subTreeType: 'list' | 'single'; realmState: EntityRealmState }[] = []
 
@@ -199,7 +199,9 @@ export class MutationGenerator {
 			// Bail out early
 			return undefined
 		}
-		const fieldMarkers = getEntityMarker(realmState).fields.markers
+		const { fields } = getEntityMarker(realmState)
+		const fieldMarkers = fields.markers
+		const returnedFields = this.returnedFieldsByEntity.get(realmState.entity) ?? []
 
 		const alias = this.createAlias()
 
@@ -238,22 +240,17 @@ export class MutationGenerator {
 				},
 			]
 		}
-		this.updatedRealms = []
 		const builder = this.createUpdateMutation(
 			realmState,
 			fieldMarkers,
 		)
-		if (!builder) {
-			const { fields } = getEntityMarker(realmState)
-			const returnedFields = this.returnedFieldsByEntity.get(realmState.entity) ?? []
-			if (!returnedFields.some(it => MarkerComparator.areEntityMarkersSubsetOf(fields, it))) {
-				this.readBackCandidates.push({ subTreePlaceholder, subTreeType, realmState })
-			}
+		if (!builder && returnedFields.some(it => MarkerComparator.areEntityMarkersSubsetOf(fields, it))) {
 			return undefined
 		}
-		for (const updatedRealm of this.updatedRealms) {
-			const returnedFields = this.returnedFieldsByEntity.get(updatedRealm.entity) ?? []
-			this.returnedFieldsByEntity.set(updatedRealm.entity, [...returnedFields, getEntityMarker(updatedRealm).fields])
+		this.returnedFieldsByEntity.set(realmState.entity, [...returnedFields, fields])
+		if (!builder) {
+			this.readBackCandidates.push({ subTreePlaceholder, subTreeType, realmState })
+			return undefined
 		}
 		return [
 			builder,
@@ -383,8 +380,8 @@ export class MutationGenerator {
 	}
 
 	/**
-	 * A path's `setOnCreate` overrides whatever was entered through that very path. It must not override a value entered through
-	 * a path that doesn't set the field, though: there, nothing would tell the user that the value won't be saved.
+	 * `setOnCreate` overrides an entered value, unless there is a path that shows the field without setting it: there, nothing
+	 * would tell the user that the value won't be saved. All paths hold the same value, so it doesn't matter which one it came from.
 	 */
 	private addSetOnCreate(result: Input.CreateDataInput, siblings: EntityRealmState[]): void {
 		const processedFields = new Set<FieldName>()
@@ -647,7 +644,6 @@ export class MutationGenerator {
 	}
 
 	private getUpdateDataInput(currentState: EntityRealmState): Input.UpdateDataInput | undefined {
-		this.updatedRealms.push(currentState)
 		let processedPlaceholders = this.processedPlaceholdersByEntity.get(currentState.entity)
 
 		if (processedPlaceholders === undefined) {

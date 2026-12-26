@@ -463,6 +463,7 @@ export class DataBinding<Node> {
 							}
 							break
 						case 'entityRealm': {
+							state.entity.changedFields.clear()
 							if (state.unpersistedChangesCount > 0 || state.plannedHasOneDeletions?.size) {
 								state.unpersistedChangesCount = 0
 								state.plannedHasOneDeletions?.clear()

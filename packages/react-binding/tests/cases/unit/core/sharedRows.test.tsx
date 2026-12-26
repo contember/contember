@@ -102,13 +102,14 @@ afterEach(() => {
 
 type Order = 'edited path first' | 'edited path last'
 
-const mount = async ({ order, article = emptyArticle, edited = articleFields, other = articleFields, isOtherRendered = true, extra }: {
+const mount = async ({ order, article = emptyArticle, edited = articleFields, other = articleFields, isOtherRendered = true, extra, extraFirst }: {
 	order: Order
 	article?: EntityFixture
 	edited?: ReactNode
 	other?: ReactNode
 	isOtherRendered?: boolean
 	extra?: ReactNode
+	extraFirst?: ReactNode
 }) => {
 	const otherArticles = <HasMany field="articles">{other}</HasMany>
 	const editedTree = <EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">{edited}</EntitySubTree>
@@ -123,11 +124,13 @@ const mount = async ({ order, article = emptyArticle, edited = articleFields, ot
 		data: {
 			article,
 			author: { id: authorId, name: 'Jane', articles: [article] },
+			cover: { id: coverId, url: 'old.png' },
 			image: { id: otherImageId, url: 'other.png', alt: 'Other' },
 			tag: { id: otherTagId, label: 'sport' },
 		},
 		node: (
 			<>
+				{extraFirst}
 				{order === 'edited path first' ? <>{editedTree}{otherTree}</> : <>{otherTree}{editedTree}</>}
 				<EntitySubTree entity={`Image(id = '${otherImageId}')`} alias="image">
 					<Field field="url" />
@@ -453,6 +456,41 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 				})
 
 				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'new.png', type: 'photo' } } })
+			})
+
+			it('initializes a replacement that is filled in within the same batch', async () => {
+				const h = await mount({
+					order,
+					article: articleWithCover,
+					edited: (
+						<HasOne
+							field="cover"
+							onInitialize={getEntity => {
+								if (!getEntity().existsOnServer) {
+									getEntity().getField('type').updateValue('photo')
+								}
+							}}
+						>
+							<Field field="url" />
+							<Field field="alt" />
+							<Field field="type" />
+						</HasOne>
+					),
+					other: (
+						<HasOne field="cover">
+							<Field field="alt" />
+						</HasOne>
+					),
+				})
+				await h.update(() => {
+					editedArticle(h).batchUpdates(getArticle => {
+						getArticle().disconnectEntityAtField('cover')
+						getArticle().getField('cover.url').updateValue('new.png')
+						getArticle().getField('cover.alt').updateValue('New')
+					})
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'new.png', alt: 'New', type: 'photo' } } })
 			})
 
 			it('persists a replacement of a deleted entity that the other path does not contain', async () => {
@@ -900,6 +938,68 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 	})
 }
 
+for (const order of ['edited path first', 'edited path last'] as const) {
+	describe(`a nested row that is also the root of a sub-tree, ${order}`, () => {
+		for (const isOtherRendered of [true, false]) {
+			it(`is read back if it was persisted through its parent, path in between ${isOtherRendered ? 'rendered' : 'not rendered'}`, async () => {
+				const h = await mount({
+					order,
+					article: articleWithCover,
+					edited: <Field field="title" />,
+					other: (
+						<HasOne field="cover">
+							<Field field="url" />
+						</HasOne>
+					),
+					isOtherRendered,
+					extraFirst: (
+						<EntitySubTree entity={`Image(id = '${coverId}')`} alias="cover">
+							<Field field="url" />
+						</EntitySubTree>
+					),
+				})
+				await h.update(() => {
+					editedArticle(h).getField('title').updateValue('Goodbye')
+					h.getEntity('cover').getField('url').updateValue('new.png')
+				})
+				await h.persist()
+
+				expect(sentMutations(h)).toHaveLength(1)
+				expect(sentMutations(h)).not.toContain('updateImage')
+				expect(h.server.requests.findLast(it => it.type === 'mutation')?.query).toContain('getImage')
+			})
+		}
+
+		it('is persisted through the path of the current change, not of one that has already been undone', async () => {
+			const h = await mount({ order })
+			await h.update(() => {
+				editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+			})
+			await h.update(() => {
+				otherArticle(h).getEntity('cover').getField('url').updateValue(null)
+			})
+			await h.update(() => {
+				otherArticle(h).getEntity('cover').getField('url').updateValue('newer.png')
+			})
+			await h.persist()
+
+			expect(sentMutations(h)).toEqual(['updateAuthor'])
+		})
+	})
+}
+
+// A list with a filter doesn't have to contain the row anymore once it has been changed.
+it('reads back a row changed as an item of a list, for the response to the mutation may lack it', async () => {
+	const h = await mount({ order: 'edited path first', edited: <Field field="title" />, other: <Field field="title" /> })
+	await h.update(() => {
+		otherArticle(h).getField('title').updateValue('Goodbye')
+	})
+	await h.persist()
+
+	expect(sentMutations(h)).toEqual(['updateAuthor'])
+	expect(h.server.requests.findLast(it => it.type === 'mutation')?.query).toContain('getArticle')
+})
+
 describe('a row read as a list item and as a reduced has-one', () => {
 	for (const editedField of ["locales(locale.code = 'en')", 'locales'] as const) {
 		it(`persists a new has-one entity created through ${editedField}`, async () => {
@@ -1093,7 +1193,14 @@ describe('a path added to the page later on', () => {
 	})
 
 	it('is not read back if the mutation has already loaded everything it contains', async () => {
-		const h = await mount({ order: 'edited path first' })
+		const h = await mount({
+			order: 'edited path first',
+			other: (
+				<HasOne field="cover">
+					<Field field="url" />
+				</HasOne>
+			),
+		})
 		await extend(h)
 		await h.update(() => {
 			editedArticle(h).getField('title').updateValue('Goodbye')

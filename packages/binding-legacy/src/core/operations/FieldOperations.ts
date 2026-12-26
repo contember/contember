@@ -89,7 +89,8 @@ export class FieldOperations {
 				)
 			}
 			// Initialize all the siblings first, so that none of them is created from a half-made change.
-			for (const field of Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, fieldState))) {
+			const siblingFields = Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, fieldState))
+			for (const field of siblingFields) {
 				if (newValue === field.value) {
 					continue
 				}
@@ -124,6 +125,12 @@ export class FieldOperations {
 					changesDelta,
 					field !== fieldState && this.treeStore.isMirror(field.parent),
 				)
+			}
+			const changedField = siblingFields.find(it => it.hasUnpersistedChanges)
+			if (changedField === undefined) {
+				fieldState.parent.entity.changedFields.delete(fieldState.placeholderName)
+			} else {
+				fieldState.parent.entity.changedFields.set(fieldState.placeholderName, changedField)
 			}
 		})
 	}

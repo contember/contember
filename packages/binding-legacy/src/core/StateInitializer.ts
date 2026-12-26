@@ -250,21 +250,16 @@ export class StateInitializer {
 		const pathBack = this.treeStore.getPathBackToParent(entityRealm)
 		let changesDelta = 0
 
-		if (Array.from(entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount > 0)) {
-			entity.isPlaceholderInitialized = true
-		}
+		const isAlreadyFilledIn = this.isPlaceholderFilledInBySibling(entityRealm)
 
 		for (const [placeholderName, field] of marker.fields.markers) {
 			const fieldDatum = persistedData?.get(placeholderName)?.value
 
 			if (field instanceof FieldMarker) {
-				const changedField = this.getChangedFieldFromSibling(entityRealm, placeholderName)
+				const changedField = entity.changedFields.get(placeholderName)
 				const fieldState = this.initializeFromFieldMarker(entityRealm, field, fieldDatum, changedField)
-				if (changedField !== undefined) {
-					entity.isPlaceholderInitialized = true
-					if (OperationsHelpers.influencesChangesCount(fieldState)) {
-						changesDelta++
-					}
+				if (changedField !== undefined && OperationsHelpers.influencesChangesCount(fieldState)) {
+					changesDelta++
 				}
 			} else if (field instanceof HasManyRelationMarker) {
 				// if (pathBack?.fieldBackToParent === field.parameters.field) {
@@ -296,7 +291,9 @@ export class StateInitializer {
 			}
 		}
 
-		this.eventManager.registerNewlyInitialized(entityRealm)
+		if (!isAlreadyFilledIn) {
+			this.eventManager.registerNewlyInitialized(entityRealm)
+		}
 		if (changesDelta > 0) {
 			this.eventManager.registerJustUpdated(entityRealm, changesDelta, true)
 		}
@@ -326,18 +323,14 @@ export class StateInitializer {
 		return persistedId ?? new UnpersistedEntityDummyId()
 	}
 
-	/** A value that has already been entered through a sibling realm belongs to the row, and so to all of its realms. */
-	private getChangedFieldFromSibling(realm: EntityRealmState, placeholderName: PlaceholderName): FieldState | undefined {
-		for (const sibling of realm.entity.realms.values()) {
-			if (sibling === realm || sibling.type === 'entityRealmStub') {
-				continue
-			}
-			const field = sibling.children.get(placeholderName)
-			if (field?.type === 'field' && field.hasUnpersistedChanges) {
-				return field
-			}
+	/** Such a realm must not initialize the row anymore. Whether the sibling does so is up to the sibling, it may yet be waiting for its turn. */
+	private isPlaceholderFilledInBySibling(realm: EntityRealmState): boolean {
+		const { entity } = realm
+		if (!entity.isPlaceholder || entity.id.existsOnServer || !this.eventManager.getEventListeners(realm, { type: 'initialize' })) {
+			return false
 		}
-		return undefined
+		return entity.changedFields.size > 0
+			|| Array.from(entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount > 0)
 	}
 
 	private getUnsavedIdsFromSiblingList(realm: EntityRealmState, placeholderName: PlaceholderName): RuntimeId[] {
@@ -378,6 +371,7 @@ export class StateInitializer {
 			entityName,
 			hasIdSetInStone: id instanceof ServerId,
 			id,
+			changedFields: new Map(),
 			isScheduledForDeletion: false,
 			isPlaceholder: id instanceof UnpersistedEntityDummyId,
 			isPlaceholderInitialized: false,

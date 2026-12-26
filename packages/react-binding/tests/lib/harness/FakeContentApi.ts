@@ -178,7 +178,7 @@ export class FakeContentApi {
 	}
 
 	private nodeForOperation(operation: SubMutationOperation): WireEntity | null {
-		const subTree = this.getSubTreeState(operation.subTreePlaceholder)
+		const subTree = this.getSubTreeState(operation)
 
 		if (operation.type === 'delete') {
 			const entityName = subTree.type === 'entityList' ? subTree.entityName : subTree.entity.entityName
@@ -190,10 +190,15 @@ export class FakeContentApi {
 		return this.fromAccessor(subTree.getAccessor().getChildEntityById(operation.id), operation.markers)
 	}
 
-	private getSubTreeState(placeholder: string) {
+	private getSubTreeState(operation: SubMutationOperation) {
+		const placeholder = operation.subTreePlaceholder
 		for (const subTreeStates of this.context.treeStore.subTreeStatesByRoot.values()) {
 			const state = subTreeStates.get(placeholder)
-			if (state !== undefined) {
+			if (state?.blueprint.type !== 'subTree') {
+				continue
+			}
+			// Sub-trees of the same entity added at different times share the placeholder but not the fields.
+			if (operation.type === 'delete' || state.blueprint.marker.fields.markers === operation.markers) {
 				return state
 			}
 		}

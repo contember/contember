@@ -70,6 +70,9 @@ export class EntityOperations {
 
 			// Initialize all the siblings first, so that none of them is created from a half-made change.
 			for (const state of Array.from(StateIterator.eachSiblingRealm(outerState))) {
+				if (state.entity.realms.get(state.realmKey) !== state) {
+					continue // The row is nested in its own relation, and this realm has just been disposed of along with an outer one.
+				}
 				const targetHasOneMarkers = this.resolveHasOneRelationMarkers(getEntityMarker(state).fields, fieldName, 'connect', state === outerState)
 				for (const targetHasOneMarker of targetHasOneMarkers) {
 					const previouslyConnectedState = state.children.get(targetHasOneMarker.placeholderName)
@@ -180,6 +183,9 @@ export class EntityOperations {
 
 			// Initialize all the siblings first, so that none of them is created from a half-made change.
 			for (const state of Array.from(StateIterator.eachSiblingRealm(outerState))) {
+				if (state.entity.realms.get(state.realmKey) !== state) {
+					continue // The row is nested in its own relation, and this realm has just been disposed of along with an outer one.
+				}
 				const targetHasOneMarkers = this.resolveHasOneRelationMarkers(getEntityMarker(state).fields, fieldName, 'disconnect', state === outerState)
 				for (const targetHasOneMarker of targetHasOneMarkers) {
 					const stateToDisconnect = state.children.get(targetHasOneMarker.placeholderName)

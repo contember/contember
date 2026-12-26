@@ -1352,3 +1352,112 @@ it('initializes an unsaved entity again where it gets connected, but not what is
 	expect(thumbnailsCount).toBe(initialThumbnailsCount)
 	expect(editedArticle(h).getField('cover.type').value).toBe('photo')
 })
+
+describe('a row nested in its own has-one relation', () => {
+	const bobId = 'aaaaaaaa-0000-0000-0000-000000000002'
+	const secondArticleId = 'bbbbbbbb-0000-0000-0000-000000000002'
+	const jane = { id: authorId, name: 'Jane' }
+	const bob = { id: bobId, name: 'Bob' }
+	const first = { id: articleId, title: 'First' }
+	const second = { id: secondArticleId, title: 'Second' }
+
+	const mountNested = async (isNestedRendered: boolean) => {
+		const nested = (
+			<HasMany field="articles">
+				<Field field="title" />
+				<HasOne field="author">
+					<Field field="name" />
+				</HasOne>
+			</HasMany>
+		)
+		const fields = (
+			<>
+				<Field field="title" />
+				<HasOne field="author">
+					<Field field="name" />
+					{isNestedRendered ? nested : <Unrendered>{nested}</Unrendered>}
+				</HasOne>
+			</>
+		)
+		return harness = await createBindingHarness({
+			schema,
+			data: {
+				first: { ...first, author: { ...jane, articles: [{ ...first, author: jane }] } },
+				second: { ...second, author: { ...bob, articles: [{ ...second, author: bob }] } },
+			},
+			node: (
+				<>
+					<EntitySubTree entity={`Article(id = '${articleId}')`} alias="first">{fields}</EntitySubTree>
+					<EntitySubTree entity={`Article(id = '${secondArticleId}')`} alias="second">{fields}</EntitySubTree>
+				</>
+			),
+		})
+	}
+
+	for (const isNestedRendered of [true, false]) {
+		describe(`the nested one ${isNestedRendered ? 'rendered' : 'not rendered'}`, () => {
+			it('counts and persists a disconnection once', async () => {
+				const h = await mountNested(isNestedRendered)
+				await h.update(() => {
+					h.getEntity('first').disconnectEntityAtField('author')
+				})
+				expect(h.getEntity('first').getEntity('author').existsOnServer).toBe(false)
+				const state = h.treeStore.getSubTreeState('entity', undefined, 'first', h.environment)
+				expect(state.type === 'entityRealm' && state.unpersistedChangesCount).toBe(1)
+
+				await h.persist()
+				expect(sentMutations(h)).toEqual(['updateArticle'])
+				expect(JSON.stringify(h.server.requests.findLast(it => it.type === 'mutation')?.variables)).toContain('{"author":{"disconnect":true}}')
+			})
+
+			it('persists a connection', async () => {
+				const h = await mountNested(isNestedRendered)
+				await h.update(() => {
+					h.getEntity('first').connectEntityAtField('author', h.getEntity('second').getEntity('author'))
+				})
+				await h.persist()
+
+				expect(sentMutations(h)).toEqual(['updateArticle'])
+				expect(JSON.stringify(h.server.requests.findLast(it => it.type === 'mutation')?.variables)).toContain(
+					`{"author":{"connect":{"id":"${bobId}"}}}`,
+				)
+			})
+
+			it('deletes the related entity', async () => {
+				const h = await mountNested(isNestedRendered)
+				await h.update(() => {
+					h.getEntity('first').getEntity('author').deleteEntity()
+				})
+				expect(h.getEntity('first').getEntity('author').existsOnServer).toBe(false)
+			})
+
+			it('does not bring back a discarded edit of the related entity', async () => {
+				const h = await mountNested(isNestedRendered)
+				await h.update(() => {
+					h.getEntity('first').connectEntityAtField('author', h.getEntity('second').getEntity('author'))
+				})
+				await h.update(() => {
+					h.getEntity('first').getField('author.name').updateValue('typo')
+				})
+				await h.update(() => {
+					h.getEntity('first').disconnectEntityAtField('author')
+				})
+				await h.update(() => {
+					h.getEntity('second').disconnectEntityAtField('author')
+				})
+				const getLate = await h.extendWithEntity(
+					'late',
+					<EntitySubTree entity={`Author(id = '${bobId}')`} alias="late">
+						<Field field="name" />
+					</EntitySubTree>,
+					{ late: bob },
+				)
+				expect(getLate().getField('name').value).toBe('Bob')
+				expect(getLate().hasUnpersistedChanges).toBe(false)
+
+				await h.persist()
+				expect(JSON.stringify(h.server.requests)).not.toContain('typo')
+			})
+		})
+	}
+})

@@ -30,6 +30,12 @@ namespace Model {
 		alt = c.stringColumn()
 		type = c.stringColumn()
 		thumbnail = c.manyHasOne(Image)
+		labels = c.oneHasMany(Label, 'image')
+	}
+
+	export class Label {
+		text = c.stringColumn()
+		image = c.manyHasOne(Image, 'labels')
 	}
 
 	export class Tag {
@@ -84,18 +90,25 @@ const Unrendered = Component<{ children?: ReactNode }>(() => null, ({ children }
 
 let harness: BindingHarness | undefined
 afterEach(() => {
+	// A negative count would silently swallow the changes made later on.
+	for (const realm of harness?.treeStore.entityRealmStore.values() ?? []) {
+		if (realm.type === 'entityRealm') {
+			expect(realm.unpersistedChangesCount).toBeGreaterThanOrEqual(0)
+		}
+	}
 	harness?.unmount()
 	harness = undefined
 })
 
 type Order = 'edited path first' | 'edited path last'
 
-const mount = async ({ order, article = emptyArticle, edited = articleFields, other = articleFields, isOtherRendered = true }: {
+const mount = async ({ order, article = emptyArticle, edited = articleFields, other = articleFields, isOtherRendered = true, extra }: {
 	order: Order
 	article?: EntityFixture
 	edited?: ReactNode
 	other?: ReactNode
 	isOtherRendered?: boolean
+	extra?: ReactNode
 }) => {
 	const otherArticles = <HasMany field="articles">{other}</HasMany>
 	const editedTree = <EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">{edited}</EntitySubTree>
@@ -123,6 +136,7 @@ const mount = async ({ order, article = emptyArticle, edited = articleFields, ot
 				<EntitySubTree entity={`Tag(id = '${otherTagId}')`} alias="tag">
 					<Field field="label" />
 				</EntitySubTree>
+				{extra}
 			</>
 		),
 	})
@@ -397,6 +411,66 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'default.png' } } })
 			})
 
+			it('initializes a new entity just once', async () => {
+				const cover = (
+					<HasOne
+						field="cover"
+						onInitialize={getEntity => {
+							if (!getEntity().existsOnServer) {
+								getEntity().getField('id').updateValue(crypto.randomUUID())
+								getEntity().getEntityList('labels').createNewEntity(getLabel => getLabel().getField('text').updateValue('main'))
+							}
+						}}
+					>
+						<Field field="id" />
+						<Field field="url" />
+						<HasMany field="labels">
+							<Field field="text" />
+						</HasMany>
+					</HasOne>
+				)
+				const h = await mount({ order, edited: cover, other: cover })
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({
+					cover: { create: { id: expect.any(String), url: 'new.png', labels: [{ create: { text: 'main' } }] } },
+				})
+			})
+
+			it('initializes a new entity even if the other path has nothing to initialize it with', async () => {
+				const h = await mount({
+					order,
+					other: (
+						<HasOne field="cover" onInitialize={getEntity => getEntity().getField('type').updateValue('photo')}>
+							<Field field="type" />
+						</HasOne>
+					),
+				})
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'new.png', type: 'photo' } } })
+			})
+
+			it('persists a replacement of a deleted entity that the other path does not contain', async () => {
+				const h = await mount({ order, article: articleWithCover, other: <Field field="title" /> })
+				await h.update(() => {
+					editedArticle(h).getField('title').updateValue('Goodbye')
+					editedArticle(h).getEntity('cover').deleteEntity()
+				})
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+
+				expect((await persistArticleInSteps(h)).sent).toEqual([
+					{ cover: { delete: true } },
+					{ title: 'Goodbye', cover: { create: { url: 'new.png' } } },
+				])
+			})
+
 			for (const replacedThrough of [editedArticle, otherArticle]) {
 				describe(`deleting an entity and replacing it through the ${replacedThrough === editedArticle ? 'same' : 'other'} path`, () => {
 					it('persists the deletion and the new entity', async () => {
@@ -517,6 +591,64 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 				})
 
 				expect((await persistArticle(h)).sent).toEqual({ tags: [{ delete: { id: tagId } }] })
+			})
+
+			it('does not initialize an entity that has already been filled in', async () => {
+				const fields = (
+					<>
+						<Field field="url" />
+						<Field field="type" />
+					</>
+				)
+				const h = await mount({
+					order,
+					isOtherRendered: false,
+					edited: <HasOne field="cover">{fields}</HasOne>,
+					other: <HasOne field="cover" onInitialize={getEntity => getEntity().getField('type').updateValue('photo')}>{fields}</HasOne>,
+				})
+				await h.update(() => {
+					editedArticle(h).getField('cover.type').updateValue('video')
+				})
+				await h.update(() => {
+					expect(otherArticle(h).getField('cover.type').value).toBe('video')
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { type: 'video' } } })
+			})
+
+			it('does not replace a persisted value with a default one', async () => {
+				const h = await mount({
+					order,
+					isOtherRendered: false,
+					edited: (
+						<>
+							<Field field="title" />
+							<HasOne field="cover">
+								<Field field="type" />
+							</HasOne>
+						</>
+					),
+					other: (
+						<>
+							<Field field="title" />
+							<HasOne field="cover">
+								<Field field="type" defaultValue="photo" />
+							</HasOne>
+						</>
+					),
+				})
+				await h.update(() => {
+					editedArticle(h).getField('cover.type').updateValue('video')
+				})
+				await h.update(() => {
+					expect(otherArticle(h).getField('cover.type').value).toBe('video')
+				})
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { type: 'video' } } })
+				await h.update(() => {
+					editedArticle(h).getField('title').updateValue('Goodbye')
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({ title: 'Goodbye' })
 			})
 
 			it('shows a value entered before the other path was asked for', async () => {
@@ -871,6 +1003,33 @@ describe('a has-one relation read with and without a filter', () => {
 		})
 	}
 
+	it('ignores the default values of the occurrence that was left alone', async () => {
+		for (const isFilteredFirst of [true, false]) {
+			const plain = (
+				<HasOne field="cover">
+					<Field field="url" />
+				</HasOne>
+			)
+			const withDefault = (
+				<HasOne field={filtered}>
+					<Field field="url" />
+					<Field field="type" defaultValue="photo" />
+				</HasOne>
+			)
+			const h = await mount({
+				order: 'edited path first',
+				edited: isFilteredFirst ? <>{withDefault}{plain}</> : <>{plain}{withDefault}</>,
+				other: <Field field="title" />,
+			})
+			await h.update(() => {
+				editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+			})
+
+			expect(await persistArticle(h)).toEqual({ result: 'justSuccess', sent: { cover: { create: { url: 'new.png' } } } })
+			h.unmount()
+		}
+	})
+
 	it('refuses to persist two different entities', async () => {
 		const h = await mountFiltered(emptyArticle)
 		await h.update(() => {
@@ -916,6 +1075,34 @@ describe('a path added to the page later on', () => {
 		expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'new.png', alt: 'Later' } } })
 	})
 
+	it('persists its edit after an item has been removed from its list by a persist', async () => {
+		const h = await mount({ order: 'edited path first', article: articleWithTag })
+		await h.update(() => {
+			const tags = editedArticle(h).getEntityList('tags')
+			tags.disconnectEntity(only(tags))
+		})
+		const getLate = await extend(h)
+		expect(getLate().getEntityList('tags').length).toBe(1)
+		expect((await persistArticle(h)).sent).toEqual({ tags: [{ disconnect: { id: tagId } }] })
+		expect(getLate().getEntityList('tags').length).toBe(0)
+		await h.update(() => {
+			getLate().getField('title').updateValue('Later')
+		})
+
+		expect((await persistArticle(h)).sent).toEqual({ title: 'Later' })
+	})
+
+	it('is not read back if the mutation has already loaded everything it contains', async () => {
+		const h = await mount({ order: 'edited path first' })
+		await extend(h)
+		await h.update(() => {
+			editedArticle(h).getField('title').updateValue('Goodbye')
+		})
+		await h.persist()
+
+		expect(h.server.requests.findLast(it => it.type === 'mutation')?.query).not.toContain('getArticle')
+	})
+
 	it('reflects a has-one connection changed before, and also its undoing', async () => {
 		const h = await mount({ order: 'edited path first' })
 		await h.update(() => {
@@ -932,4 +1119,46 @@ describe('a path added to the page later on', () => {
 		expect(getLate().hasUnpersistedChanges).toBe(false)
 		expect(await persistArticle(h)).toEqual({ result: 'nothingToPersist', sent: undefined })
 	})
+})
+
+it('initializes an unsaved entity again where it gets connected, but not what is nested in it', async () => {
+	let thumbnailsCount = 0
+	const initializeThumbnail = (getEntity: EntityAccessor.GetEntityAccessor) => {
+		thumbnailsCount++
+		getEntity().getField('id').updateValue(crypto.randomUUID())
+	}
+	const h = await mount({
+		order: 'edited path first',
+		edited: (
+			<HasOne field="cover">
+				<Field field="url" />
+				<Field field="type" />
+				<HasOne field="thumbnail" onInitialize={initializeThumbnail}>
+					<Field field="id" />
+				</HasOne>
+			</HasOne>
+		),
+		other: <Field field="title" />,
+		extra: (
+			<EntitySubTree entity="Article" isCreating alias="new">
+				<HasOne field="cover" onInitialize={getEntity => getEntity().getField('type').updateValue('photo')}>
+					<Field field="url" />
+					<Field field="type" />
+					<HasOne field="thumbnail" onInitialize={initializeThumbnail}>
+						<Field field="id" />
+					</HasOne>
+				</HasOne>
+			</EntitySubTree>
+		),
+	})
+	await h.update(() => {
+		editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+	})
+	const initialThumbnailsCount = thumbnailsCount
+	await h.update(() => {
+		h.getEntity('new').connectEntityAtField('cover', editedArticle(h).getEntity('cover'))
+	})
+
+	expect(thumbnailsCount).toBe(initialThumbnailsCount)
+	expect(editedArticle(h).getField('cover.type').value).toBe('photo')
 })

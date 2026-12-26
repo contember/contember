@@ -468,6 +468,12 @@ export class EventManager {
 	private triggerOnInitialize() {
 		this.syncTransaction(() => {
 			for (const state of this.newlyInitializedWithListeners) {
+				if (state.type === 'entityRealm' && !state.entity.id.existsOnServer && state.entity.isPlaceholder) {
+					if (state.entity.isPlaceholderInitialized) {
+						continue
+					}
+					state.entity.isPlaceholderInitialized = true
+				}
 				// yes, the calls are same, but this way we can avoid type casting
 				const listeners = state.type === 'field'
 					? this.getEventDispatchers(state, { type: 'initialize' }, [state.getAccessor, this.batchUpdatesOptions])

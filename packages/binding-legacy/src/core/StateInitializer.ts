@@ -250,14 +250,21 @@ export class StateInitializer {
 		const pathBack = this.treeStore.getPathBackToParent(entityRealm)
 		let changesDelta = 0
 
+		if (Array.from(entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount > 0)) {
+			entity.isPlaceholderInitialized = true
+		}
+
 		for (const [placeholderName, field] of marker.fields.markers) {
 			const fieldDatum = persistedData?.get(placeholderName)?.value
 
 			if (field instanceof FieldMarker) {
 				const changedField = this.getChangedFieldFromSibling(entityRealm, placeholderName)
 				const fieldState = this.initializeFromFieldMarker(entityRealm, field, fieldDatum, changedField)
-				if (changedField !== undefined && OperationsHelpers.influencesChangesCount(fieldState)) {
-					changesDelta++
+				if (changedField !== undefined) {
+					entity.isPlaceholderInitialized = true
+					if (OperationsHelpers.influencesChangesCount(fieldState)) {
+						changesDelta++
+					}
 				}
 			} else if (field instanceof HasManyRelationMarker) {
 				// if (pathBack?.fieldBackToParent === field.parameters.field) {
@@ -372,6 +379,8 @@ export class StateInitializer {
 			hasIdSetInStone: id instanceof ServerId,
 			id,
 			isScheduledForDeletion: false,
+			isPlaceholder: id instanceof UnpersistedEntityDummyId,
+			isPlaceholderInitialized: false,
 			maidenId: id instanceof UnpersistedEntityDummyId ? id : undefined,
 			realms: new Map(),
 		}

@@ -48,6 +48,7 @@ export class EntityOperations {
 	public connectEntityAtField(outerState: EntityRealmState, fieldName: FieldName, entityToConnect: EntityAccessor) {
 		this.eventManager.syncOperation(() => {
 			const stateToConnect = OperationsHelpers.resolveAndPrepareEntityToConnect(this.treeStore, entityToConnect)
+			stateToConnect.entity.isPlaceholder = false
 			const fieldsToConnect = getEntityMarker(stateToConnect).fields
 			const persistedData = this.treeStore.persistedEntityData.get(outerState.entity.id.uniqueValue)
 

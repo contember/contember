@@ -64,6 +64,7 @@ export class ListOperations {
 			const persistedEntityIds = this.treeStore.getEntityListPersistedIds(outerState)
 			const stateToConnect = OperationsHelpers.resolveAndPrepareEntityToConnect(this.treeStore, entityToConnect)
 			const idToConnect = stateToConnect.entity.id
+			stateToConnect.entity.isPlaceholder = false
 
 			// TODO disable this at the top-level.
 			const states = this.getInitializedSiblings(outerState)
@@ -182,8 +183,11 @@ export class ListOperations {
 				} else if (disconnectedChildRealm.entity.id.existsOnServer) {
 					// Disconnecting unpersisted entities doesn't constitute a change.
 
-					// It wasn't on the list, then it was, and now we're removing it again.
-					changesDelta--
+					// It wasn't on the list, then it was, and now we're removing it again. If there are no changes though, it is
+					// the server that has removed it from the list.
+					if (state.unpersistedChangesCount > 0) {
+						changesDelta--
+					}
 				}
 
 				if (disconnectedChildRealm.type === 'entityRealm') {
@@ -204,6 +208,7 @@ export class ListOperations {
 		return this.eventManager.syncOperation((): RuntimeId => {
 			// All siblings need to have the same id.
 			const id = new UnpersistedEntityDummyId()
+			this.stateInitializer.initializeEntityState(id, outerState.entityName).isPlaceholder = false
 
 			const states = Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, outerState))
 			const newRealms = states.map(state =>

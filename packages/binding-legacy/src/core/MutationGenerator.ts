@@ -2,7 +2,13 @@ import { ContentMutation, ContentQuery, ContentQueryBuilder, Input } from '@cont
 import { ClientGeneratedUuid, ReceivedEntityData, ServerId } from '@contember/binding-common'
 import { BindingError } from '@contember/binding-common'
 import { PRIMARY_KEY_NAME, TYPENAME_KEY_NAME } from '@contember/binding-common'
-import { EntityFieldMarkers, HasManyRelationMarker, HasOneRelationMarker } from '@contember/binding-common'
+import {
+	EntityFieldMarkers,
+	EntityFieldMarkersContainer,
+	HasManyRelationMarker,
+	HasOneRelationMarker,
+	MarkerComparator,
+} from '@contember/binding-common'
 import type { EntityId, EntityName, FieldName, PlaceholderName, RemovalType, UniqueWhere } from '@contember/binding-common'
 import { isEmptyObject } from '../utils/index.js'
 import { assertNever } from '@contember/binding-common'
@@ -27,7 +33,7 @@ type RealmChild = FieldState | EntityListState | EntityRealmState | EntityRealmS
 
 type ProcessedPlaceholdersByEntity = Map<EntityState, Set<PlaceholderName>>
 
-type OneRelationInputs<Input> = Map<FieldName, Input>
+type OneRelationInputs<Input> = Map<FieldName, { input: Input; isChanged: boolean }>
 
 export type SubMutationOperation =
 	& {
@@ -63,6 +69,8 @@ export class MutationGenerator {
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
 	private processedDeletes = new Set<string>()
 	private readonly precedingDeletions: PersistMutationResult['precedingDeletions'] = {}
+	private updatedRealms: EntityRealmState[] = []
+	private readonly returnedFieldsByEntity = new Map<EntityState, EntityFieldMarkersContainer[]>()
 	private readBackCandidates: { subTreePlaceholder: PlaceholderName; subTreeType: 'list' | 'single'; realmState: EntityRealmState }[] = []
 
 	private constructor(
@@ -230,13 +238,22 @@ export class MutationGenerator {
 				},
 			]
 		}
+		this.updatedRealms = []
 		const builder = this.createUpdateMutation(
 			realmState,
 			fieldMarkers,
 		)
 		if (!builder) {
-			this.readBackCandidates.push({ subTreePlaceholder, subTreeType, realmState })
+			const { fields } = getEntityMarker(realmState)
+			const returnedFields = this.returnedFieldsByEntity.get(realmState.entity) ?? []
+			if (!returnedFields.some(it => MarkerComparator.areEntityMarkersSubsetOf(fields, it))) {
+				this.readBackCandidates.push({ subTreePlaceholder, subTreeType, realmState })
+			}
 			return undefined
+		}
+		for (const updatedRealm of this.updatedRealms) {
+			const returnedFields = this.returnedFieldsByEntity.get(updatedRealm.entity) ?? []
+			this.returnedFieldsByEntity.set(updatedRealm.entity, [...returnedFields, getEntityMarker(updatedRealm).fields])
 		}
 		return [
 			builder,
@@ -314,7 +331,9 @@ export class MutationGenerator {
 
 		const result: Input.CreateDataInput = {}
 		const oneRelationInputs: OneRelationInputs<Input.CreateOneRelationInput> = new Map()
-		const siblings = Array.from(StateIterator.eachSiblingRealm(currentState), state => ({
+		// As long as an empty has-one is left alone, the default values of the other realms are no reason to create it.
+		const states = !currentState.entity.isPlaceholder || this.hasChanges(currentState) ? StateIterator.eachSiblingRealm(currentState) : [currentState]
+		const siblings = Array.from(states, state => ({
 			state,
 			hasBearingField: getEntityMarker(state).fields.hasAtLeastOneBearingField,
 			nonbearingFields: new Map<PlaceholderName, RealmChild>(),
@@ -453,7 +472,8 @@ export class MutationGenerator {
 				if (fieldBackToParent === field) {
 					return
 				}
-				const input = this.getCreateOneRelationInput(this.resolveRealm(fieldState), marker)
+				const target = this.resolveRealm(fieldState)
+				const input = this.getCreateOneRelationInput(target, marker)
 				if (input === undefined) {
 					return
 				}
@@ -461,7 +481,7 @@ export class MutationGenerator {
 					const current = result[field]
 					result[field] = Array.isArray(current) ? [...current, ...input] : input
 				} else {
-					result[field] = this.addOneRelationInput(oneRelationInputs, parentState, field, input)
+					result[field] = this.addOneRelationInput(oneRelationInputs, parentState, field, input, this.hasChanges(target))
 				}
 				return
 			}
@@ -492,14 +512,18 @@ export class MutationGenerator {
 		parentState: EntityRealmState,
 		field: FieldName,
 		input: Input,
+		isChanged: boolean,
 	): Input {
 		const current = inputs.get(field)
-		if (current === undefined || 'disconnect' in current || JSON.stringify(current) === JSON.stringify(input)) {
-			inputs.set(field, input)
+		if (
+			current === undefined || 'disconnect' in current.input || (isChanged && !current.isChanged)
+			|| JSON.stringify(current.input) === JSON.stringify(input)
+		) {
+			inputs.set(field, { input, isChanged })
 			return input
 		}
-		if ('disconnect' in input) {
-			return current
+		if ('disconnect' in input || !isChanged) {
+			return current.input
 		}
 		throw new ConflictingChangesError(
 			`Cannot persist two different changes of the has-one relation '${parentState.entity.entityName}.${field}'. `
@@ -507,6 +531,12 @@ export class MutationGenerator {
 				+ `Entity located at: ${ErrorLocator.locateInternalState(parentState)}.`,
 			parentState,
 		)
+	}
+
+	/** Whether there is more to the target of a relation than just its default values. */
+	private hasChanges({ entity }: EntityRealmState | EntityRealmStateStub): boolean {
+		return entity.id.existsOnServer
+			|| Array.from(entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount > 0)
 	}
 
 	/**
@@ -518,7 +548,7 @@ export class MutationGenerator {
 			return state
 		}
 		for (const sibling of state.entity.realms.values()) {
-			if (sibling.type === 'entityRealm' && (sibling.unpersistedChangesCount > 0 || !state.entity.id.existsOnServer)) {
+			if (sibling.type === 'entityRealm' && (sibling.unpersistedChangesCount > 0 || (!state.entity.id.existsOnServer && !state.entity.isPlaceholder))) {
 				state.getAccessor() // Force init
 				return state.entity.realms.get(state.realmKey) ?? state
 			}
@@ -617,6 +647,7 @@ export class MutationGenerator {
 	}
 
 	private getUpdateDataInput(currentState: EntityRealmState): Input.UpdateDataInput | undefined {
+		this.updatedRealms.push(currentState)
 		let processedPlaceholders = this.processedPlaceholdersByEntity.get(currentState.entity)
 
 		if (processedPlaceholders === undefined) {
@@ -675,7 +706,7 @@ export class MutationGenerator {
 							}
 							const relationData = this.getUpdateOneRelationInput(realmState, isDeleted ? null : persistedValue)
 							if (relationData !== undefined) {
-								result[field] = this.addOneRelationInput(oneRelationInputs, siblingState, field, relationData)
+								result[field] = this.addOneRelationInput(oneRelationInputs, siblingState, field, relationData, this.hasChanges(realmState))
 							}
 						} else {
 							const relationData = this.getUpdateManyRelationForReducedInput(

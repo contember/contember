@@ -164,8 +164,10 @@ With `--json` the same error becomes an envelope on stderr, while stdout stays e
 ```
 
 `code` is a stable machine readable slug — for tenant failures it is the tenant API error code
-verbatim, for example `PERSON_NOT_FOUND` or `ALREADY_MEMBER`. `retryable` tells a caller whether
-repeating the same call can succeed; it is `true` for the transient failures that exit with `4`.
+verbatim, for example `PERSON_NOT_FOUND` or `ALREADY_MEMBER`. A migration the server rejected carries
+the System API error code, for example `MIGRATION_FAILED`, and the server's errors in `details`.
+`retryable` tells a caller whether repeating the same call can succeed; it is `true` for the transient
+failures that exit with `4`.
 
 A nonzero exit does not by itself mean that stderr contains an error. Domain checks and partial batch
 results use stdout as described in [Output](#output).

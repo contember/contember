@@ -57,6 +57,7 @@ const coverId = 'cccccccc-0000-0000-0000-000000000001'
 const otherImageId = 'cccccccc-0000-0000-0000-000000000002'
 const newImageId = 'cccccccc-0000-4000-8000-000000000003'
 const tagId = 'dddddddd-0000-0000-0000-000000000001'
+const otherTagId = 'dddddddd-0000-0000-0000-000000000002'
 const articleLocaleId = 'eeeeeeee-0000-0000-0000-000000000001'
 const localeId = 'ffffffff-0000-0000-0000-000000000001'
 
@@ -110,6 +111,7 @@ const mount = async ({ order, article = emptyArticle, edited = articleFields, ot
 			article,
 			author: { id: authorId, name: 'Jane', articles: [article] },
 			image: { id: otherImageId, url: 'other.png', alt: 'Other' },
+			tag: { id: otherTagId, label: 'sport' },
 		},
 		node: (
 			<>
@@ -117,6 +119,9 @@ const mount = async ({ order, article = emptyArticle, edited = articleFields, ot
 				<EntitySubTree entity={`Image(id = '${otherImageId}')`} alias="image">
 					<Field field="url" />
 					<Field field="alt" />
+				</EntitySubTree>
+				<EntitySubTree entity={`Tag(id = '${otherTagId}')`} alias="tag">
+					<Field field="label" />
 				</EntitySubTree>
 			</>
 		),
@@ -140,21 +145,32 @@ const withoutAliases = (value: unknown): unknown => {
 	return value
 }
 
-/** Persists and returns what has been sent for the article, regardless of the path that the mutation went through. */
-const persistArticle = async (h: BindingHarness) => {
+const get = (value: unknown, ...path: (string | number)[]): unknown =>
+	path.reduce<unknown>(
+		(it, key) => typeof it === 'object' && it !== null ? Object.entries(it).find(([name]) => name === String(key))?.[1] : undefined,
+		value,
+	)
+
+/** Persists and returns what has been sent for the article, regardless of the path that the mutations went through. */
+const persistArticleInSteps = async (h: BindingHarness) => {
 	const requestCount = h.server.requests.length
 	const result = await h.persist()
 	const mutations = h.server.requests.slice(requestCount).filter(it => it.type === 'mutation')
-	if (mutations.length === 0) {
-		return { result: result.type, sent: undefined }
-	}
-	expect(mutations).toHaveLength(1)
-	const { query, variables } = mutations[0]
-	const inputs = Array.from(query.matchAll(/\$(\w+): \w+UpdateInput!/g), ([, name]) => withoutAliases(variables[name]) as Record<string, unknown>)
-		.map(it => 'articles' in it ? (it.articles as { update: { data: unknown } }[])[0].update.data : it)
-	expect(inputs).toHaveLength(1)
-	return { result: result.type, sent: inputs[0] }
+	const sent = mutations.flatMap(({ query, variables }) =>
+		Array.from(query.matchAll(/data: \$(\w+UpdateInput_\d+)/g), ([, name]) => withoutAliases(variables[name]))
+			.map(it => get(it, 'articles', 0, 'update', 'data') ?? it)
+	)
+	return { result: result.type, sent }
 }
+
+const persistArticle = async (h: BindingHarness) => {
+	const { result, sent } = await persistArticleInSteps(h)
+	expect(sent.length).toBeLessThanOrEqual(1)
+	return { result, sent: sent[0] }
+}
+
+const sentMutations = (h: BindingHarness) =>
+	h.server.requests.filter(it => it.type === 'mutation').flatMap(it => it.query.match(/(?:create|update|delete)\w+(?=\()/g) ?? [])
 
 for (const order of ['edited path first', 'edited path last'] as const) {
 	describe(`a row read through two paths, ${order}`, () => {
@@ -331,9 +347,110 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 				})
 				await h.persist()
 
-				const mutation = h.server.requests.find(it => it.type === 'mutation')!
-				expect(mutation.query).toContain('updateArticle')
-				expect(mutation.query).not.toContain('updateAuthor')
+				expect(sentMutations(h)).toEqual(['updateArticle'])
+			})
+
+			it('persists it through that path even after an unrelated change has been undone', async () => {
+				const h = await mount({ order })
+				await h.update(() => {
+					h.getEntity('author').getField('name').updateValue('John')
+				})
+				await h.update(() => {
+					h.getEntity('author').getField('name').updateValue('Jane')
+				})
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+				await h.persist()
+
+				expect(sentMutations(h)).toEqual(['updateArticle'])
+			})
+
+			it('does not let setOnCreate of the other path override an entered value', async () => {
+				const h = await mount({
+					order,
+					other: (
+						<HasOne field="cover" setOnCreate={{ url: 'default.png', type: 'photo' }}>
+							<Field field="alt" />
+						</HasOne>
+					),
+				})
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'new.png', type: 'photo' } } })
+			})
+
+			it('lets setOnCreate override the value of its own path', async () => {
+				const cover = (
+					<HasOne field="cover" setOnCreate={{ url: 'default.png' }}>
+						<Field field="url" />
+						<Field field="alt" />
+					</HasOne>
+				)
+				const h = await mount({ order, edited: cover, other: cover })
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'default.png' } } })
+			})
+
+			for (const replacedThrough of [editedArticle, otherArticle]) {
+				describe(`deleting an entity and replacing it through the ${replacedThrough === editedArticle ? 'same' : 'other'} path`, () => {
+					it('persists the deletion and the new entity', async () => {
+						const h = await mount({ order, article: articleWithCover })
+						await h.update(() => {
+							editedArticle(h).getEntity('cover').deleteEntity()
+						})
+						await h.update(() => {
+							replacedThrough(h).getEntity('cover').getField('url').updateValue('new.png')
+						})
+
+						expect(await persistArticleInSteps(h)).toEqual({
+							result: 'justSuccess',
+							sent: [{ cover: { delete: true } }, { cover: { create: { url: 'new.png' } } }],
+						})
+						expect(editedArticle(h).getField('cover.url').value).toBe('new.png')
+						expect(otherArticle(h).getEntity('cover').id).toBe(editedArticle(h).getEntity('cover').id)
+						expect(await persistArticle(h)).toEqual({ result: 'nothingToPersist', sent: undefined })
+					})
+
+					it('persists the deletion and the connection', async () => {
+						const h = await mount({ order, article: articleWithCover })
+						await h.update(() => {
+							editedArticle(h).getEntity('cover').deleteEntity()
+						})
+						await h.update(() => {
+							replacedThrough(h).connectEntityAtField('cover', h.getEntity('image'))
+						})
+
+						expect((await persistArticleInSteps(h)).sent).toEqual([
+							{ cover: { delete: true } },
+							{ cover: { connect: { id: otherImageId } } },
+						])
+					})
+				})
+			}
+
+			it('reports a refused deletion on the row', async () => {
+				const h = await mount({ order, article: articleWithCover })
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').deleteEntity()
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+				h.server.failNextMutation({
+					errorMessage: 'Execution has failed',
+					errors: [{ paths: [[]], type: 'ForeignKeyConstraintViolation', message: 'The image is in use' }],
+				})
+
+				await expect(h.persist()).rejects.toMatchObject({
+					type: 'invalidInput',
+					errors: expect.arrayContaining([{ type: 'execution', code: 'ForeignKeyConstraintViolation', developerMessage: 'The image is in use' }]),
+				})
+				expect(editedArticle(h).getField('cover.url').value).toBe('new.png')
+				expect((await persistArticleInSteps(h)).sent).toHaveLength(2)
 			})
 		})
 
@@ -402,6 +519,73 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 				expect((await persistArticle(h)).sent).toEqual({ tags: [{ delete: { id: tagId } }] })
 			})
 
+			it('shows a value entered before the other path was asked for', async () => {
+				const h = await mount({ order, isOtherRendered: false })
+				await h.update(() => {
+					editedArticle(h).getEntity('cover').getField('url').updateValue('new.png')
+				})
+				expect(otherArticle(h).getField('cover.url').value).toBe('new.png')
+
+				await h.update(() => {
+					otherArticle(h).getField('cover.url').updateValue(null)
+				})
+				expect(editedArticle(h).hasUnpersistedChanges).toBe(false)
+				expect(h.getEntity('author').hasUnpersistedChanges).toBe(false)
+			})
+
+			it('persists a nonbearing value that is bearing in the other path', async () => {
+				const h = await mount({
+					order,
+					isOtherRendered: false,
+					edited: (
+						<HasOne field="cover">
+							<Field field="url" isNonbearing />
+							<Field field="alt" />
+						</HasOne>
+					),
+				})
+				await h.update(() => {
+					editedArticle(h).getField('cover.url').updateValue('new.png')
+					editedArticle(h).getField('cover.alt').updateValue('Hello')
+				})
+				expect(otherArticle(h).getField('cover.url').value).toBe('new.png')
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { create: { url: 'new.png', alt: 'Hello' } } })
+			})
+
+			it('persists an edit of an existing entity that the other path has loaded since', async () => {
+				const h = await mount({ order, article: articleWithCover, isOtherRendered: false })
+				await h.update(() => {
+					editedArticle(h).getField('cover.url').updateValue('edited.png')
+				})
+				expect(otherArticle(h).getField('cover.url').value).toBe('edited.png')
+
+				expect((await persistArticle(h)).sent).toEqual({ cover: { update: { url: 'edited.png' } } })
+			})
+
+			for (const isAuthorChanged of [false, true]) {
+				it(`persists a connected list item${isAuthorChanged ? ' along with a change of the other path' : ''}`, async () => {
+					const h = await mount({
+						order,
+						isOtherRendered: false,
+						edited: (
+							<HasMany field="tags">
+								<Field field="label" />
+							</HasMany>
+						),
+					})
+					await h.update(() => {
+						editedArticle(h).getEntityList('tags').connectEntity(h.getEntity('tag'))
+						if (isAuthorChanged) {
+							h.getEntity('author').getField('name').updateValue('John')
+						}
+					})
+					expect(editedArticle(h).getEntityList('tags').length).toBe(1)
+
+					expect((await persistArticleInSteps(h)).sent).toContainEqual({ tags: [{ connect: { id: otherTagId } }] })
+				})
+			}
+
 			it('persists the changes through the path where they were made', async () => {
 				const h = await mount({ order, article: articleWithTag, isOtherRendered: false })
 				await h.update(() => {
@@ -463,6 +647,25 @@ for (const order of ['edited path first', 'edited path last'] as const) {
 
 				expect(only(otherArticle(h).getEntityList('tags')).getField('label').value).toBe('new')
 				expect((await persistArticle(h)).sent).toEqual({ tags: [{ create: { label: 'new' } }] })
+			})
+
+			it('connects an item to both paths or to none', async () => {
+				const h = await mount({
+					order,
+					edited: (
+						<HasMany field="tags">
+							<Field field="label" />
+						</HasMany>
+					),
+				})
+				await expect(
+					h.update(() => {
+						editedArticle(h).getEntityList('tags').connectEntity(h.getEntity('tag'))
+					}),
+				).rejects.toThrow("The field 'note' is missing")
+
+				expect(editedArticle(h).getEntityList('tags').length).toBe(0)
+				expect(editedArticle(h).hasUnpersistedChanges).toBe(false)
 			})
 
 			for (const editedThrough of [editedArticle, otherArticle]) {
@@ -602,6 +805,35 @@ describe('a row read as a list item and as a reduced has-one', () => {
 			})
 		})
 	}
+})
+
+it('deletes a reduced has-one entity and creates its replacement', async () => {
+	const field = "locales(locale.code = 'en')"
+	const h = await mount({
+		order: 'edited path first',
+		article: { ...emptyArticle, locales: [{ id: articleLocaleId, locale: { id: localeId, code: 'en' }, cover: null }] },
+		edited: (
+			<HasOne field={field}>
+				<HasOne field="cover">
+					<Field field="url" />
+				</HasOne>
+			</HasOne>
+		),
+		other: <Field field="title" />,
+	})
+	await h.update(() => {
+		editedArticle(h).getEntity(field).deleteEntity()
+	})
+	await h.update(() => {
+		editedArticle(h).getEntity(field).getField('cover.url').updateValue('new.png')
+	})
+
+	expect((await persistArticle(h)).sent).toEqual({
+		locales: [
+			{ delete: { locale: { code: 'en' } } },
+			{ create: { cover: { create: { url: 'new.png' } }, locale: { connect: { code: 'en' } } } },
+		],
+	})
 })
 
 describe('a has-one relation read with and without a filter', () => {

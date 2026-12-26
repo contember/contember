@@ -226,8 +226,9 @@ export class EventManager {
 
 				if (parent === undefined) {
 					this.rootsWithPendingUpdates.add(justUpdated)
-					if (changesDelta > 0 && !isMirrored) {
-						this.treeStore.directlyChangedRoots.add(justUpdated)
+					if (!isMirrored) {
+						const directChangesCount = (this.treeStore.directChangesCountByRoot.get(justUpdated) ?? 0) + changesDelta
+						this.treeStore.directChangesCountByRoot.set(justUpdated, Math.max(directChangesCount, 0))
 					}
 
 					if (

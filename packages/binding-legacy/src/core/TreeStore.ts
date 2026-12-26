@@ -33,8 +33,8 @@ export class TreeStore {
 	public readonly markerTrees: Map<TreeRootId | undefined, MarkerTreeRoot> = new Map()
 	public readonly subTreeStatesByRoot: Map<TreeRootId | undefined, Map<PlaceholderName, RootStateNode>> = new Map()
 
-	// Roots with changes that are not just mirrored from another root, see isMirror.
-	public readonly directlyChangedRoots: Set<RootStateNode> = new Set()
+	// How many changes of a root are its own, not just mirrored from another root, see isMirror.
+	public readonly directChangesCountByRoot: Map<RootStateNode, number> = new Map()
 
 	// Realms that nothing has asked for yet, only initialized so that they reflect a change made through a sibling.
 	public readonly realmsInitializedAsMirrors: WeakSet<EntityRealmState> = new WeakSet()

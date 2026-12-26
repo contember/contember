@@ -4,7 +4,7 @@ import { BindingError } from '@contember/binding-common'
 import { PRIMARY_KEY_NAME } from '@contember/binding-common'
 import { EventManager } from '../EventManager.js'
 import { RealmKeyGenerator } from '../RealmKeyGenerator.js'
-import type { EntityRealmState, EntityRealmStateStub, EntityState } from '../state/index.js'
+import { type EntityRealmState, type EntityRealmStateStub, type EntityState, type FieldState, getEntityMarker } from '../state/index.js'
 import type { StateInitializer } from '../StateInitializer.js'
 import type { TreeStore } from '../TreeStore.js'
 
@@ -13,6 +13,12 @@ export class OperationsHelpers {
 		throw new BindingError(
 			`The accessor tree does not correspond to the MarkerTree. This should absolutely never happen.`,
 		)
+	}
+
+	public static influencesChangesCount(field: FieldState): boolean {
+		return !field.fieldMarker.isNonbearing
+			|| field.persistedValue !== undefined
+			|| !getEntityMarker(field.parent).fields.hasAtLeastOneBearingField
 	}
 
 	public static resolveAndPrepareEntityToConnect(

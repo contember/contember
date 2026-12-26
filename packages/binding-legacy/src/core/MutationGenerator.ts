@@ -27,6 +27,8 @@ type RealmChild = FieldState | EntityListState | EntityRealmState | EntityRealmS
 
 type ProcessedPlaceholdersByEntity = Map<EntityState, Set<PlaceholderName>>
 
+type OneRelationInputs<Input> = Map<FieldName, Input>
+
 export type SubMutationOperation =
 	& {
 		alias: string
@@ -48,6 +50,11 @@ export type PersistMutationResult = {
 	 */
 	readBackQueries: Record<string, ContentQuery<Record<string, unknown> | null>>
 	readBackOperations: SubMutationOperation[]
+	/**
+	 * Deletions of has-one entities that are being replaced at the same time. The API only accepts one operation per relation,
+	 * and so these precede the other mutations. `state` is the row that the deleted entity belongs to.
+	 */
+	precedingDeletions: Record<string, { mutation: ContentMutation<unknown>; state: EntityRealmState }>
 }
 
 // TODO enforce correct expected mutations in dev mode.
@@ -55,6 +62,7 @@ export class MutationGenerator {
 	private aliasCounter = 1
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
 	private processedDeletes = new Set<string>()
+	private readonly precedingDeletions: PersistMutationResult['precedingDeletions'] = {}
 	private readBackCandidates: { subTreePlaceholder: PlaceholderName; subTreeType: 'list' | 'single'; realmState: EntityRealmState }[] = []
 
 	private constructor(
@@ -156,7 +164,7 @@ export class MutationGenerator {
 			}
 		}
 
-		return { mutations, operations, readBackQueries, readBackOperations }
+		return { mutations, operations, readBackQueries, readBackOperations, precedingDeletions: this.precedingDeletions }
 	}
 
 	private getChangedRoots(): [PlaceholderName, RootStateNode][] {
@@ -164,10 +172,12 @@ export class MutationGenerator {
 			.flatMap(rootStates => Array.from(rootStates).reverse())
 			.filter(([, state]) => state.unpersistedChangesCount > 0)
 
+		const hasDirectChanges = (state: RootStateNode) => (this.treeStore.directChangesCountByRoot.get(state) ?? 0) > 0
+
 		// Whatever a root merely mirrors is to be persisted through the root where the change was actually made.
 		return [
-			...roots.filter(([, state]) => this.treeStore.directlyChangedRoots.has(state)),
-			...roots.filter(([, state]) => !this.treeStore.directlyChangedRoots.has(state)),
+			...roots.filter(([, state]) => hasDirectChanges(state)),
+			...roots.filter(([, state]) => !hasDirectChanges(state)),
 		]
 	}
 
@@ -303,6 +313,7 @@ export class MutationGenerator {
 		}
 
 		const result: Input.CreateDataInput = {}
+		const oneRelationInputs: OneRelationInputs<Input.CreateOneRelationInput> = new Map()
 		const siblings = Array.from(StateIterator.eachSiblingRealm(currentState), state => ({
 			state,
 			hasBearingField: getEntityMarker(state).fields.hasAtLeastOneBearingField,
@@ -319,7 +330,7 @@ export class MutationGenerator {
 					continue
 				}
 				processedPlaceholders.add(placeholderName)
-				this.addToCreateDataInput(result, state, fieldState, false)
+				this.addToCreateDataInput(result, oneRelationInputs, state, fieldState, false)
 			}
 		}
 
@@ -341,30 +352,58 @@ export class MutationGenerator {
 					continue
 				}
 				processedPlaceholders.add(placeholderName)
-				this.addToCreateDataInput(result, state, fieldState, true)
+				this.addToCreateDataInput(result, oneRelationInputs, state, fieldState, true)
 			}
 		}
 
-		for (const { state } of siblings) {
-			const setOnCreate = getEntityMarker(state).parameters.setOnCreate
-			if (setOnCreate && !isEmptyObject(result)) {
-				for (const key in setOnCreate) {
-					const field = setOnCreate[key]
-
-					if (
-						typeof field === 'string'
-						|| typeof field === 'number'
-						|| field === null
-					) {
-						result[key] = field
-					} else {
-						result[key] = { connect: field }
-					}
-				}
-			}
+		if (!isEmptyObject(result)) {
+			this.addSetOnCreate(result, siblings.map(it => it.state))
 		}
 
 		return isEmptyObject(result) ? undefined : result
+	}
+
+	/**
+	 * A path's `setOnCreate` overrides whatever was entered through that very path. It must not override a value entered through
+	 * a path that doesn't set the field, though: there, nothing would tell the user that the value won't be saved.
+	 */
+	private addSetOnCreate(result: Input.CreateDataInput, siblings: EntityRealmState[]): void {
+		const processedFields = new Set<FieldName>()
+
+		for (const state of siblings) {
+			const setOnCreate = getEntityMarker(state).parameters.setOnCreate
+			for (const fieldName in setOnCreate) {
+				if (processedFields.has(fieldName)) {
+					continue
+				}
+				processedFields.add(fieldName)
+
+				const isEnteredElsewhere = fieldName in result && siblings.some(sibling => {
+					const siblingSetOnCreate = getEntityMarker(sibling).parameters.setOnCreate
+					return (siblingSetOnCreate === undefined || !(fieldName in siblingSetOnCreate)) && this.hasEnteredValue(sibling, fieldName)
+				})
+				if (isEnteredElsewhere) {
+					continue
+				}
+				const value = setOnCreate[fieldName]
+				result[fieldName] = typeof value === 'string' || typeof value === 'number' || value === null ? value : { connect: value }
+			}
+		}
+	}
+
+	private hasEnteredValue(state: EntityRealmState, fieldName: FieldName): boolean {
+		for (const child of state.children.values()) {
+			if (child.type === 'field') {
+				if (child.fieldMarker.fieldName === fieldName && child.hasUnpersistedChanges) {
+					return true
+				}
+			} else if (child.type !== 'entityList' && this.getHasOneMarker(child).parameters.field === fieldName) {
+				if (child.entity.id.existsOnServer || (child.type === 'entityRealm' && child.unpersistedChangesCount > 0)) {
+					return true
+				}
+			}
+		}
+		return false
 	}
 
 	private isNonbearing(fieldState: RealmChild): boolean {
@@ -383,6 +422,7 @@ export class MutationGenerator {
 
 	private addToCreateDataInput(
 		result: Input.CreateDataInput,
+		oneRelationInputs: OneRelationInputs<Input.CreateOneRelationInput>,
 		parentState: EntityRealmState,
 		fieldState: RealmChild,
 		includeNull: boolean,
@@ -417,11 +457,11 @@ export class MutationGenerator {
 				if (input === undefined) {
 					return
 				}
-				const current = result[field]
 				if (Array.isArray(input)) {
+					const current = result[field]
 					result[field] = Array.isArray(current) ? [...current, ...input] : input
 				} else {
-					result[field] = this.mergeOneRelationInputs(parentState, field, current as Input.CreateOneRelationInput | undefined, input)
+					result[field] = this.addOneRelationInput(oneRelationInputs, parentState, field, input)
 				}
 				return
 			}
@@ -447,13 +487,15 @@ export class MutationGenerator {
 	 * A has-one relation may be present several times with different filters, each occurrence having a placeholder of its
 	 * own, but the API only accepts one operation per relation.
 	 */
-	private mergeOneRelationInputs<Input extends object>(
+	private addOneRelationInput<Input extends object>(
+		inputs: OneRelationInputs<Input>,
 		parentState: EntityRealmState,
 		field: FieldName,
-		current: Input | undefined,
 		input: Input,
 	): Input {
+		const current = inputs.get(field)
 		if (current === undefined || 'disconnect' in current || JSON.stringify(current) === JSON.stringify(input)) {
+			inputs.set(field, input)
 			return input
 		}
 		if ('disconnect' in input) {
@@ -585,6 +627,8 @@ export class MutationGenerator {
 		const entityData = this.treeStore.persistedEntityData.get(currentState.entity.id.uniqueValue)
 
 		const result: Input.UpdateDataInput = {}
+		const oneRelationInputs: OneRelationInputs<Input.UpdateOneRelationInput> = new Map()
+		const deletedOneRelations = new Set<FieldName>()
 
 		for (const siblingState of StateIterator.eachSiblingRealm(currentState)) {
 			for (const [placeholderName, fieldState] of siblingState.children) {
@@ -624,14 +668,14 @@ export class MutationGenerator {
 
 						const persistedValue = entityData?.get?.(placeholderName)?.value
 						if (reducedBy === undefined) {
-							const relationData = this.getUpdateOneRelationInput(siblingState, realmState, persistedValue, placeholderName)
+							const { field } = marker.parameters
+							const isDeleted = this.isPersistedOneDeleted(siblingState, realmState, persistedValue, placeholderName)
+							if (isDeleted && this.registerDelete(persistedValue)) {
+								deletedOneRelations.add(field)
+							}
+							const relationData = this.getUpdateOneRelationInput(realmState, isDeleted ? null : persistedValue)
 							if (relationData !== undefined) {
-								result[marker.parameters.field] = this.mergeOneRelationInputs(
-									siblingState,
-									marker.parameters.field,
-									result[marker.parameters.field] as Input.UpdateOneRelationInput | undefined,
-									relationData,
-								)
+								result[field] = this.addOneRelationInput(oneRelationInputs, siblingState, field, relationData)
 							}
 						} else {
 							const relationData = this.getUpdateManyRelationForReducedInput(
@@ -676,7 +720,43 @@ export class MutationGenerator {
 			}
 		}
 
+		for (const field of deletedOneRelations) {
+			if (result[field] === undefined) {
+				result[field] = { delete: true }
+			} else {
+				this.precedingDeletions[this.createAlias()] = {
+					mutation: this.qb.update(currentState.entity.entityName, {
+						by: { [PRIMARY_KEY_NAME]: currentState.entity.id.value },
+						data: { [field]: { delete: true } },
+					}),
+					state: currentState,
+				}
+			}
+		}
+
 		return isEmptyObject(result) ? undefined : result
+	}
+
+	/** Whether the user has deleted the has-one entity that is still there on the server. */
+	private isPersistedOneDeleted(
+		parentState: EntityRealmState,
+		currentTarget: EntityRealmState | EntityRealmStateStub,
+		persistedValue: EntityFieldPersistedValue | undefined,
+		placeholderName: PlaceholderName,
+	): persistedValue is ServerId {
+		return persistedValue instanceof ServerId
+			&& persistedValue.value !== currentTarget.entity.id.value
+			&& parentState.plannedHasOneDeletions?.get(placeholderName) !== undefined
+	}
+
+	/** Returns false if the entity is already being deleted elsewhere. */
+	private registerDelete({ entityName, value }: ServerId): boolean {
+		const key = `${entityName}#${value}`
+		if (this.processedDeletes.has(key)) {
+			return false
+		}
+		this.processedDeletes.add(key)
+		return true
 	}
 
 	private getHasOneMarker(state: EntityRealmState | EntityRealmStateStub): HasOneRelationMarker {
@@ -696,10 +776,8 @@ export class MutationGenerator {
 	}
 
 	private getUpdateOneRelationInput(
-		currentState: EntityRealmState,
 		fieldState: EntityRealmState | EntityRealmStateStub,
 		persistedValue: EntityFieldPersistedValue | undefined,
-		placeholderName: PlaceholderName,
 	): Input.UpdateOneRelationInput | undefined {
 		const runtimeId = fieldState.entity.id
 		if (persistedValue instanceof ServerId) {
@@ -719,20 +797,6 @@ export class MutationGenerator {
 
 			// There was a referenced entity but currently, there is a different one. Let's investigate:
 
-			const plannedDeletion = currentState.plannedHasOneDeletions?.get(placeholderName)
-			if (plannedDeletion !== undefined) {
-				const key = `${persistedValue.entityName}#${persistedValue.value}`
-				if (this.processedDeletes.has(key)) {
-					return undefined
-				}
-				this.processedDeletes.add(key)
-
-				// It's planned for deletion.
-				// TODO also potentially do something about the current entity
-				return {
-					delete: true,
-				}
-			}
 			if (runtimeId.existsOnServer) {
 				// This isn't the persisted entity but it does exist on the server. Thus this is a connect.
 				// TODO also potentially update
@@ -797,17 +861,10 @@ export class MutationGenerator {
 					},
 				}]
 			}
-			const plannedDeletion = currentState.plannedHasOneDeletions?.get(placeholderName)
-			if (plannedDeletion !== undefined) {
-				const key = `${persistedValue.entityName}#${persistedValue.value}`
-				if (this.processedDeletes.has(key)) {
-					return undefined
-				}
-				this.processedDeletes.add(key)
-				return [{
-					alias,
-					delete: reducedBy,
-				}]
+			if (this.isPersistedOneDeleted(currentState, fieldState, persistedValue, placeholderName)) {
+				const input: Input.UpdateManyRelationInput = this.registerDelete(persistedValue) ? [{ alias, delete: reducedBy }] : []
+				const replacement = this.getUpdateManyRelationForReducedInput(currentState, fieldState, null, placeholderName, reducedBy) ?? []
+				return input.length + replacement.length === 0 ? undefined : [...input, ...replacement]
 			}
 			if (runtimeId.existsOnServer) {
 				// TODO will re-using the alias like this work?
@@ -897,11 +954,9 @@ export class MutationGenerator {
 		for (const [removedId, removalType] of plannedRemovals) {
 			const alias = MutationAlias.encodeEntityId(new ServerId(removedId, fieldState.entityName))
 			if (removalType === 'delete') {
-				const key = `${fieldState.entityName}#${removedId}`
-				if (this.processedDeletes.has(key)) {
+				if (!this.registerDelete(new ServerId(removedId, fieldState.entityName))) {
 					continue
 				}
-				this.processedDeletes.add(key)
 
 				input.push({
 					alias,

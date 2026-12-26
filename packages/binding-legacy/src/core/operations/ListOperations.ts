@@ -66,7 +66,8 @@ export class ListOperations {
 			const idToConnect = stateToConnect.entity.id
 
 			// TODO disable this at the top-level.
-			for (const state of StateIterator.eachSiblingRealmChild(this.treeStore, outerState)) {
+			const states = this.getInitializedSiblings(outerState)
+			for (const state of states) {
 				if (state.entityName !== stateToConnect.entity.entityName) {
 					throw new BindingError(
 						`EntityListAccessor.connectEntity: Attempting to connect at an entity of type `
@@ -94,7 +95,9 @@ export class ListOperations {
 					}
 					throw error
 				}
+			}
 
+			for (const state of states) {
 				if (state.children.has(idToConnect.value)) {
 					continue
 				}
@@ -125,6 +128,21 @@ export class ListOperations {
 					state !== outerState && this.treeStore.isMirror(state),
 				)
 			}
+		})
+	}
+
+	/**
+	 * Leaves out the lists that nothing has asked for yet. These may well be incompatible with the connected entity, and they
+	 * don't need to know: {@link MutationGenerator} puts the lists of all the siblings together.
+	 */
+	private getInitializedSiblings(state: EntityListState): EntityListState[] {
+		const { parent, marker } = state.blueprint
+		if (parent === undefined) {
+			return Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, state))
+		}
+		return Array.from(parent.entity.realms.values()).flatMap(realm => {
+			const child = realm.type === 'entityRealm' ? realm.children.get(marker.placeholderName) : undefined
+			return child?.type === 'entityList' ? [child] : []
 		})
 	}
 

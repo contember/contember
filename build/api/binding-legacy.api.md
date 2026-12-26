@@ -365,6 +365,10 @@ export type PersistMutationResult = {
     operations: SubMutationOperation[];
     readBackQueries: Record<string, ContentQuery<Record<string, unknown> | null>>;
     readBackOperations: SubMutationOperation[];
+    precedingDeletions: Record<string, {
+        mutation: ContentMutation<unknown>;
+        state: EntityRealmState;
+    }>;
 };
 
 // @public (undocumented)
@@ -440,7 +444,7 @@ export class TreeAugmenter {
 export class TreeStore {
     constructor(_schema: Schema);
     // (undocumented)
-    readonly directlyChangedRoots: Set<RootStateNode>;
+    readonly directChangesCountByRoot: Map<RootStateNode, number>;
     // (undocumented)
     disposeOfEntity(entity: EntityState): void;
     // (undocumented)

@@ -11,7 +11,7 @@ import {
 } from '@contember/binding-common'
 import type { AccessorErrorManager } from '../AccessorErrorManager.js'
 import { EventManager } from '../EventManager.js'
-import { FieldState, getEntityMarker, StateIterator } from '../state/index.js'
+import { FieldState, StateIterator } from '../state/index.js'
 import type { StateInitializer } from '../StateInitializer.js'
 import type { TreeStore } from '../TreeStore.js'
 import { OperationsHelpers } from './OperationsHelpers.js'
@@ -88,7 +88,8 @@ export class FieldOperations {
 					new ClientGeneratedUuid(newValue),
 				)
 			}
-			for (const field of StateIterator.eachSiblingRealmChild(this.treeStore, fieldState)) {
+			// Initialize all the siblings first, so that none of them is created from a half-made change.
+			for (const field of Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, fieldState))) {
 				if (newValue === field.value) {
 					continue
 				}
@@ -108,13 +109,9 @@ export class FieldOperations {
 				const hasUnpersistedChangesNow = resolvedValue !== normalizedPersistedValue
 				field.hasUnpersistedChanges = hasUnpersistedChangesNow
 
-				const shouldInfluenceUpdateCount = !getEntityMarker(field.parent).fields.hasAtLeastOneBearingField
-					|| !field.fieldMarker.isNonbearing
-					|| field.persistedValue !== undefined
-
 				let changesDelta = EventManager.NO_CHANGES_DIFFERENCE
 
-				if (shouldInfluenceUpdateCount) {
+				if (OperationsHelpers.influencesChangesCount(field)) {
 					if (!hadUnpersistedChangesBefore && hasUnpersistedChangesNow) {
 						changesDelta++
 					} else if (hadUnpersistedChangesBefore && !hasUnpersistedChangesNow) {

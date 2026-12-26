@@ -23,6 +23,9 @@ export type FixtureValue = string | number | boolean | null | EntityId | EntityF
 /** Read fixtures, keyed by sub-tree alias. Fields are addressed by their name, not by a placeholder. */
 export type SubTreeFixtures = { [alias: string]: EntityFixture | EntityFixture[] | null }
 
+const isEntityFixture = (value: FixtureValue | undefined): value is EntityFixture =>
+	typeof value === 'object' && value !== null && !Array.isArray(value)
+
 export interface RecordedRequest {
 	type: 'query' | 'mutation'
 	query: string
@@ -115,7 +118,10 @@ export class FakeContentApi {
 	}
 
 	private respondToMutation() {
-		const { operations, readBackOperations } = MutationGenerator.getPersistMutation(this.context.treeStore, this.context.queryBuilder)
+		const { operations, readBackOperations, precedingDeletions } = MutationGenerator.getPersistMutation(
+			this.context.treeStore,
+			this.context.queryBuilder,
+		)
 		const failure = this.nextFailure
 		this.nextFailure = undefined
 		const results: Record<string, unknown> = {}
@@ -138,8 +144,18 @@ export class FakeContentApi {
 				}
 		}
 
-		for (const operation of readBackOperations) {
-			results[operation.alias] = failure === undefined ? { value: this.nodeForOperation(operation) } : null
+		for (const alias of Object.keys(precedingDeletions)) {
+			results[alias] = {
+				ok: failure === undefined,
+				errorMessage: failure?.errorMessage ?? null,
+				errors: failure?.errors ?? [],
+				validation: failure === undefined ? null : this.validationResult(failure),
+			}
+		}
+		if (readBackOperations.length > 0) {
+			results.query = failure === undefined
+				? Object.fromEntries(readBackOperations.map(operation => [operation.alias, this.nodeForOperation(operation)]))
+				: null
 		}
 
 		return {
@@ -227,12 +243,11 @@ export class FakeContentApi {
 				result[placeholder] = (fixture[marker.fieldName] ?? null) as WireValue
 			} else if (marker instanceof HasOneRelationMarker) {
 				const relation = fixture[marker.parameters.field]
-				const child = marker.parameters.reducedBy === undefined
-					? relation
-					: (relation as EntityFixture[]).find(it => this.matches(it, marker.parameters.reducedBy!))
-				result[placeholder] = child == null
-					? null
-					: this.fromFixture(marker.fields.markers, child as EntityFixture, this.entityNameOfRelation(marker))
+				const { reducedBy } = marker.parameters
+				const child = Array.isArray(relation) && reducedBy !== undefined ? relation.find(it => this.matches(it, reducedBy)) : relation
+				result[placeholder] = isEntityFixture(child)
+					? this.fromFixture(marker.fields.markers, child, this.entityNameOfRelation(marker))
+					: null
 			} else if (marker instanceof HasManyRelationMarker) {
 				const children = (fixture[marker.parameters.field] ?? []) as EntityFixture[]
 				result[placeholder] = wireConnection(
@@ -245,11 +260,12 @@ export class FakeContentApi {
 	}
 
 	private matches(fixture: EntityFixture, where: UniqueWhere): boolean {
-		return Object.entries(where).every(([field, value]) =>
-			typeof value === 'object' && value !== null
-				? this.matches(fixture[field] as EntityFixture, value as UniqueWhere)
-				: fixture[field] === value
-		)
+		return Object.entries(where).every(([field, value]) => {
+			const actual = fixture[field]
+			return typeof value === 'object' && value !== null
+				? isEntityFixture(actual) && this.matches(actual, value)
+				: actual === value
+		})
 	}
 
 	private entityNameOfRelation(marker: HasOneRelationMarker | HasManyRelationMarker): string {

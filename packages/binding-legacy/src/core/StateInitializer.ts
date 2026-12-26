@@ -18,6 +18,7 @@ import { assertNever } from '@contember/binding-common'
 import type { AccessorErrorManager } from './AccessorErrorManager.js'
 import type { EventManager } from './EventManager.js'
 import { EntityOperations, FieldOperations, ListOperations } from './operations/index.js'
+import { OperationsHelpers } from './operations/OperationsHelpers.js'
 import { RealmKeyGenerator } from './RealmKeyGenerator.js'
 import {
 	EntityListBlueprint,
@@ -253,7 +254,11 @@ export class StateInitializer {
 			const fieldDatum = persistedData?.get(placeholderName)?.value
 
 			if (field instanceof FieldMarker) {
-				this.initializeFromFieldMarker(entityRealm, field, fieldDatum)
+				const changedField = this.getChangedFieldFromSibling(entityRealm, placeholderName)
+				const fieldState = this.initializeFromFieldMarker(entityRealm, field, fieldDatum, changedField)
+				if (changedField !== undefined && OperationsHelpers.influencesChangesCount(fieldState)) {
+					changesDelta++
+				}
 			} else if (field instanceof HasManyRelationMarker) {
 				// if (pathBack?.fieldBackToParent === field.parameters.field) {
 				// 	// TODO this is probably wrong?
@@ -312,6 +317,20 @@ export class StateInitializer {
 			break
 		}
 		return persistedId ?? new UnpersistedEntityDummyId()
+	}
+
+	/** A value that has already been entered through a sibling realm belongs to the row, and so to all of its realms. */
+	private getChangedFieldFromSibling(realm: EntityRealmState, placeholderName: PlaceholderName): FieldState | undefined {
+		for (const sibling of realm.entity.realms.values()) {
+			if (sibling === realm || sibling.type === 'entityRealmStub') {
+				continue
+			}
+			const field = sibling.children.get(placeholderName)
+			if (field?.type === 'field' && field.hasUnpersistedChanges) {
+				return field
+			}
+		}
+		return undefined
 	}
 
 	private getUnsavedIdsFromSiblingList(realm: EntityRealmState, placeholderName: PlaceholderName): RuntimeId[] {
@@ -470,7 +489,7 @@ export class StateInitializer {
 		field: FieldMarker,
 		persistedValue: EntityFieldPersistedValue | undefined,
 		copyFromState?: FieldState,
-	) {
+	): FieldState {
 		if (persistedValue instanceof Set) {
 			throw new BindingError(
 				`Received a collection of referenced entities where a single '${field.fieldName}' field was expected. `
@@ -483,10 +502,9 @@ export class StateInitializer {
 					+ `Perhaps you wanted to use <HasOne />?`,
 			)
 		}
-		parent.children.set(
-			field.placeholderName,
-			this.initializeFieldState(parent, field.placeholderName, field, persistedValue, copyFromState),
-		)
+		const fieldState = this.initializeFieldState(parent, field.placeholderName, field, persistedValue, copyFromState)
+		parent.children.set(field.placeholderName, fieldState)
+		return fieldState
 	}
 
 	private initializeFromHasOneRelationMarker(

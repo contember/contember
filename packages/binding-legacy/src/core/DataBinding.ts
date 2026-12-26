@@ -1,4 +1,4 @@
-import { ContentClient, ContentQueryBuilder, GraphQlClient, GraphQlClientError } from '@contember/client'
+import { ContentClient, ContentQueryBuilder, GraphQlClient, GraphQlClientError, MutationResult } from '@contember/client'
 import type {
 	DataBindingEventListenerMap,
 	DataBindingTransactionResult,
@@ -31,7 +31,7 @@ import { createBatchUpdatesOptions } from './factories/index.js'
 import { ConflictingChangesError } from './exceptions/ConflictingChangesError.js'
 import { MutationGenerator, PersistMutationResult, SubMutationOperation } from './MutationGenerator.js'
 import { QueryGenerator } from './QueryGenerator.js'
-import { StateIterator } from './state/index.js'
+import { type EntityRealmState, StateIterator } from './state/index.js'
 import { StateInitializer } from './StateInitializer.js'
 import { TreeAugmenter } from './TreeAugmenter.js'
 import { TreeStore } from './TreeStore.js'
@@ -143,13 +143,18 @@ export class DataBinding<Node> {
 				return await this.processEmptyPersistMutation(onPersistSuccess)
 			}
 
-			const { mutations, operations, readBackQueries, readBackOperations } = mutationResult
+			const { mutations, operations, readBackQueries, readBackOperations, precedingDeletions } = mutationResult
 
 			let response: DataBindingTransactionResult
 			let readBackData: ReceivedDataTree
+			let failedDeletions: { result: MutationResult; state: EntityRealmState }[]
 			try {
 				const { data, ...transactionResult } = await this.contentClient.mutate(
-					this.queryBuilder.transaction({ ...mutations, ...readBackQueries }, {
+					this.queryBuilder.transaction({
+						...Object.fromEntries(Object.entries(precedingDeletions).map(([alias, { mutation }]) => [alias, mutation])),
+						...mutations,
+						...readBackQueries,
+					}, {
 						deferForeignKeyConstraints: true,
 					}),
 					{
@@ -163,6 +168,7 @@ export class DataBinding<Node> {
 					...transactionResult,
 					data: Object.fromEntries(operations.map(({ alias }) => [alias, data[alias]])),
 				}
+				failedDeletions = Object.entries(precedingDeletions).flatMap(([alias, { state }]) => data[alias].ok ? [] : [{ result: data[alias], state }])
 				readBackData = Object.fromEntries(readBackOperations.map(({ alias }) => [alias, data[alias]]))
 			} catch (e) {
 				if (e instanceof GraphQlClientError) {
@@ -176,14 +182,24 @@ export class DataBinding<Node> {
 				}
 			}
 
-			if (response.ok && Object.values(response.data).every(it => it.ok)) {
+			if (response.ok && failedDeletions.length === 0 && Object.values(response.data).every(it => it.ok)) {
 				return await this.processSuccessfulPersistResult(response, readBackData, [...operations, ...readBackOperations], onPersistSuccess)
 			} else {
 				if (response.errorMessage) {
 					console.debug(response.errorMessage)
 				}
 
-				this.eventManager.syncTransaction(() => this.accessorErrorManager.replaceErrors(response, operations))
+				this.eventManager.syncTransaction(() => {
+					this.accessorErrorManager.replaceErrors(response, operations)
+					for (const { result, state } of failedDeletions) {
+						for (const { type, message } of result.errors) {
+							this.accessorErrorManager.addError(state, { type: 'execution', code: type, developerMessage: message })
+						}
+						for (const { message } of result.validation?.errors ?? []) {
+							this.accessorErrorManager.addError(state, { type: 'validation', code: undefined, message: message.text })
+						}
+					}
+				})
 
 				await this.eventManager.triggerOnPersistError(this.bindingOperations)
 				await onPersistError?.(this.bindingOperations)
@@ -426,7 +442,7 @@ export class DataBinding<Node> {
 		this.eventManager.syncTransaction(() => {
 			this.accessorErrorManager.clearErrors()
 			this.dirtinessTracker.reset()
-			this.treeStore.directlyChangedRoots.clear()
+			this.treeStore.directChangesCountByRoot.clear()
 
 			for (const [, rootState] of StateIterator.eachRootState(this.treeStore)) {
 				for (const state of StateIterator.depthFirstAllNodes(rootState)) {

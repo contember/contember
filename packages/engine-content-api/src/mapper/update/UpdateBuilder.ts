@@ -63,11 +63,11 @@ export class UpdateBuilder {
 	 * Checks the row against the predicates of the written fields. {@link execute} skips the statement when there is no
 	 * column to set. It has to run before any relation is written: a relation write may change what the predicates read.
 	 */
-	public async verifyPredicates(mapper: Mapper): Promise<boolean> {
-		if (this.predicateFields.length === 0) {
+	public async verifyPredicates(mapper: Mapper, fields: string[] = this.predicateFields): Promise<boolean> {
+		if (fields.length === 0) {
 			return true
 		}
-		return await this.verifyRow(mapper, this.predicateFactory.create(this.entity, Acl.Operation.update, this.scope, this.predicateFields))
+		return await this.verifyRow(mapper, this.predicateFactory.create(this.entity, Acl.Operation.update, this.scope, fields))
 	}
 
 	/** Whether {@link execute} would find the row as it is now. */

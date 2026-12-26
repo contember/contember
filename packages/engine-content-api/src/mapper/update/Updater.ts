@@ -18,6 +18,11 @@ import { MapperInput } from '../types.js'
 import { AclScope, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../../acl/index.js'
 import { RelatedRowPredicateFactory } from './RelatedRowPredicateFactory.js'
 
+const isRequiredInverseHasOne = (entity: Model.Entity, field: string): boolean => {
+	const relation = entity.fields[field]
+	return relation.type === Model.RelationType.OneHasOne && 'ownedBy' in relation && !relation.nullable
+}
+
 export class Updater {
 	constructor(
 		private readonly schema: Model.Schema,
@@ -52,7 +57,8 @@ export class Updater {
 		// One message for both cases: a role could tell from the difference whether a related row it may not read exists.
 		const refusal = new MutationNoResultError([], 'for input ' + JSON.stringify(input))
 		const resultList: MutationResultList = []
-		const postUpdates: Exclude<SqlUpdateInputProcessorResult, MutationResultList>[] = []
+		const postUpdates: { field: string; run: Exclude<SqlUpdateInputProcessorResult, MutationResultList> }[] = []
+		const allowedByRelatedRowOnly = new Set<string>()
 
 		// Asked before the nested writes: a failed one aborts the transaction.
 		const mayTellErrors = !predicateFields.some(it => this.isErrorAboutLinkedRow(entity, it, data[it])) || await updateBuilder.verifyOldRow(mapper)
@@ -66,7 +72,7 @@ export class Updater {
 			)
 			for (const result of resultSet) {
 				if (typeof result === 'function') {
-					postUpdates.push(result)
+					postUpdates.push({ field: key, run: result })
 				} else {
 					for (const resultItem of await result) {
 						resultList.push(resultItem)
@@ -86,6 +92,11 @@ export class Updater {
 				const predicate = this.relatedRowPredicateFactory.create(entity, data, scope)
 				if (predicate === undefined || !(await updateBuilder.verifyRow(mapper, predicate))) {
 					return [refusal]
+				}
+				for (const field of predicateFields.filter(it => isRequiredInverseHasOne(entity, it))) {
+					if (!(await updateBuilder.verifyPredicates(mapper, [field]))) {
+						allowedByRelatedRowOnly.add(field)
+					}
 				}
 			}
 			if (filter && Object.keys(filter).length > 0) {
@@ -111,8 +122,8 @@ export class Updater {
 			resultList.unshift(okResult)
 		}
 
-		for (const postUpdate of postUpdates) {
-			const postInsertResult = await postUpdate({ primary: primaryValue })
+		for (const { field, run } of postUpdates) {
+			const postInsertResult = await run({ primary: primaryValue, isAllowedByRelatedRowOnly: allowedByRelatedRowOnly.has(field) })
 			for (const result of postInsertResult) {
 				resultList.push(result)
 				if (result.error) {

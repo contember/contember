@@ -12,7 +12,12 @@ import { ManyHasOneUpdateInputProcessor } from './relations/ManyHasOneUpdateInpu
 import { MapperInput } from '../types.js'
 import { AclScope } from '../../acl/index.js'
 
-export type SqlUpdateInputProcessorResult = MutationResultList | ((ctx: { primary: Input.PrimaryValue }) => Promise<MutationResultList>)
+export type PostUpdateContext = {
+	primary: Input.PrimaryValue
+	/** Set for a required inverse has-one the role may not update in this row: only the permission of the related row allows the write. */
+	isAllowedByRelatedRowOnly?: boolean
+}
+export type SqlUpdateInputProcessorResult = MutationResultList | ((ctx: PostUpdateContext) => Promise<MutationResultList>)
 
 export class SqlUpdateInputProcessor implements UpdateInputProcessor<SqlUpdateInputProcessorResult> {
 	private oneHasOneInverseUpdateInputProcessor: OneHasOneInverseUpdateInputProcessor

@@ -40,6 +40,7 @@ namespace FolderModel {
 		cover = def.manyHasOne(Cover, 'folders')
 		files = def.oneHasMany(File, 'folder')
 		notes = def.oneHasMany(Note, 'folder')
+		sheet = def.oneHasOne(Sheet, 'folder')
 		letters = def.oneHasMany(Letter, 'folder')
 	}
 
@@ -61,6 +62,14 @@ namespace FolderModel {
 		text = def.stringColumn()
 		deletedAt = def.dateTimeColumn()
 		folder = def.manyHasOne(Folder, 'letters')
+	}
+
+	@acl.allow(keeper, { read: ['kind'] })
+	@acl.allow(keeper, { when: { folder: { state: { eq: 'visible' } } }, read: ['text'] })
+	export class Sheet {
+		kind = def.stringColumn()
+		text = def.stringColumn()
+		folder = def.oneHasOneInverse(Folder, 'sheet')
 	}
 
 	@acl.allow(keeper, { when: { folder: { state: { eq: 'visible' } }, kind: { eq: 'public' } }, read: true })
@@ -98,7 +107,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 					folder(
 						'labelled',
 						'visible',
-						', cover: { create: { title: "t" } }, files: [{ create: { name: "a", label: "x" } }], notes: [{ create: { text: "a", kind: "public" } }]',
+						', sheet: { create: { text: "x" } }, cover: { create: { title: "t" } }, files: [{ create: { name: "a", label: "x" } }], notes: [{ create: { text: "a", kind: "public" } }]',
 					),
 					folder(
 						'unlabelled',
@@ -108,7 +117,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 					folder(
 						'hidden',
 						'hidden',
-						', cover: { create: { title: "t" } }, files: [{ create: { name: "c", label: "x" } }], notes: [{ create: { text: "a", kind: "public" } }]',
+						', sheet: { create: { text: "x" } }, cover: { create: { title: "t" } }, files: [{ create: { name: "c", label: "x" } }], notes: [{ create: { text: "a", kind: "public" } }]',
 					),
 					folder('hidden empty', 'hidden', ''),
 					`createShelf(data: { name: "tagged", tags: [
@@ -138,6 +147,12 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			expect(await ask('Folder', 'not: { files: { id: { isNull: true } } }')).toEqual(['labelled', 'unlabelled'])
 			expect(await ask('Folder', 'cover: { id: { isNull: true } }')).toEqual(['empty'])
 			expect(await ask('Folder', 'cover: { title: { isNull: true } }')).toEqual(['empty', 'unlabelled'])
+		})
+
+		test('a row without the related one is found by isNull of a column with a rule of its own', async () => {
+			expect(await ask('Folder', 'sheet: { text: { isNull: true } }')).toEqual(['empty', 'unlabelled'])
+			expect(await ask('Folder', 'not: { sheet: { text: { isNull: true } } }')).toEqual(['labelled'])
+			expect(await ask('Shelf', 'folders: { sheet: { text: { eq: "x" } } }')).toEqual(['labelled'])
 		})
 
 		test('a hidden child is not told from none', async () => {

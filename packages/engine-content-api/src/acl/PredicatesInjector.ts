@@ -123,19 +123,19 @@ export class PredicatesInjector {
 		}
 		// The first hop leads from a query root, which is verified under the root permissions.
 		const isSourceRoot = ancestorPath.length === 0
-		return this.createTargetRule(relationContext, isSourceRoot)
+		return this.createTargetRule(undefined, relationContext, isSourceRoot)
 	}
 
 	/**
-	 * The rule of a related row, without what the source row proves. The own rule of a query root counts only where it proves the
-	 * whole of it: of a rule that also asks for something else, the rest alone may hold on a missing row.
+	 * The rule of a related row or of its fields, without what the source row proves. The own rule of a query root counts only where
+	 * it proves the whole of it: of a rule that also asks for something else, the rest alone may hold on a missing row.
 	 */
-	private createTargetRule(relationContext: Model.AnyRelationContext, isSourceRoot: boolean): Input.OptionalWhere {
+	private createTargetRule(fields: string[] | undefined, relationContext: Model.AnyRelationContext, isSourceRoot: boolean): Input.OptionalWhere {
 		const { targetEntity, targetRelation, entity } = relationContext
-		const rootRule = this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, relationContext, false, isSourceRoot)
+		const rootRule = this.predicateFactory.create(targetEntity, Acl.Operation.read, fields, relationContext, false, isSourceRoot)
 		return !isSourceRoot || holdsAlways(rootRule, targetEntity, { name: targetRelation?.name, entity })
 			? rootRule
-			: this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, relationContext, false)
+			: this.predicateFactory.create(targetEntity, Acl.Operation.read, fields, relationContext, false)
 	}
 
 	/**
@@ -198,18 +198,21 @@ export class PredicatesInjector {
 		isRoot: boolean,
 		relationContext: Model.AnyRelationContext | undefined,
 		ancestorPath: readonly Model.AnyRelationContext[],
+		isSourceRoot: boolean = isRoot,
 	): Input.OptionalWhere {
 		const resultWhere: Writable<Input.OptionalWhere> = {}
 		if (where.and) {
 			resultWhere.and = where.and.filter((it): it is Input.Where => !!it).map(it =>
-				this.injectToWhere(it, entity, isRoot, relationContext, ancestorPath)
+				this.injectToWhere(it, entity, isRoot, relationContext, ancestorPath, isSourceRoot)
 			)
 		}
 		if (where.or) {
-			resultWhere.or = where.or.filter((it): it is Input.Where => !!it).map(it => this.injectToWhere(it, entity, isRoot, relationContext, ancestorPath))
+			resultWhere.or = where.or.filter((it): it is Input.Where => !!it).map(it =>
+				this.injectToWhere(it, entity, isRoot, relationContext, ancestorPath, isSourceRoot)
+			)
 		}
 		if (where.not) {
-			resultWhere.not = this.injectToWhere(where.not, entity, isRoot, relationContext, ancestorPath)
+			resultWhere.not = this.injectToWhere(where.not, entity, isRoot, relationContext, ancestorPath, isSourceRoot)
 		}
 
 		const fields = Object.keys(where).filter(it => !['and', 'or', 'not'].includes(it))
@@ -221,7 +224,10 @@ export class PredicatesInjector {
 		// row-level predicate is enforced once — in the WHERE of the injection root, or in the guarded source of a
 		// relation hop. An empty condition (`{}`) holds where the role reads the field, so it keeps the guard as well.
 		const isCellLevel = (field: string) => this.predicateFactory.shouldApplyCellLevelPredicate(entity, Acl.Operation.read, field, isRoot)
-		const fieldGuard = (field: string) => this.predicateFactory.create(entity, Acl.Operation.read, [field], relationContext, isRoot)
+		const fieldGuard = (field: string) =>
+			relationContext === undefined
+				? this.predicateFactory.create(entity, Acl.Operation.read, [field], undefined, isRoot)
+				: this.createTargetRule([field], relationContext, isSourceRoot)
 		for (let field of fields) {
 			resultWhere[field] = acceptFieldVisitor(this.schema, entity, field, {
 				visitColumn: () => where[field] ?? {},
@@ -231,7 +237,7 @@ export class PredicatesInjector {
 						return null
 					}
 					const nestedAncestorPath: Model.AnyRelationContext[] = [...ancestorPath, context]
-					const nestedWhere = this.injectToWhere(relationWhere, context.targetEntity, false, context, nestedAncestorPath)
+					const nestedWhere = this.injectToWhere(relationWhere, context.targetEntity, false, context, nestedAncestorPath, isRoot)
 					const guard = this.createReadGuard(context, ancestorPath)
 					const nothingHidden = isRoot ? undefined : this.getNothingHiddenRule(context, guard)
 					return {

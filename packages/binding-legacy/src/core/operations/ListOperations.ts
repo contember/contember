@@ -119,7 +119,11 @@ export class ListOperations {
 					changesDelta += stateToConnect.unpersistedChangesCount
 				}
 
-				this.eventManager.registerJustUpdated(state, changesDelta)
+				this.eventManager.registerJustUpdated(
+					state,
+					changesDelta,
+					state !== outerState && this.treeStore.isMirror(state),
+				)
 			}
 		})
 	}
@@ -169,7 +173,11 @@ export class ListOperations {
 					changesDelta -= disconnectedChildRealm.unpersistedChangesCount
 				}
 
-				this.eventManager.registerJustUpdated(state, changesDelta)
+				this.eventManager.registerJustUpdated(
+					state,
+					changesDelta,
+					state !== listState && this.treeStore.isMirror(state),
+				)
 			}
 		})
 	}
@@ -179,14 +187,16 @@ export class ListOperations {
 			// All siblings need to have the same id.
 			const id = new UnpersistedEntityDummyId()
 
-			for (const state of StateIterator.eachSiblingRealmChild(this.treeStore, outerState)) {
-				const newEntity = this.stateInitializer.initializeEntityRealm(id, state.entityName, {
+			const states = Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, outerState))
+			const newRealms = states.map(state =>
+				this.stateInitializer.initializeEntityRealm(id, state.entityName, {
 					type: 'listEntity',
 					parent: state,
 				})
+			)
+			this.stateInitializer.runImmediateUserInitialization(newRealms, newRealms[states.indexOf(outerState)] ?? newRealms[0], initialize)
 
-				this.stateInitializer.runImmediateUserInitialization(newEntity, initialize)
-
+			for (const state of states) {
 				// The act of creating the entity doesn't constitute a change unless there's something inside to persist.
 				// TODO forceCreate
 				// TODO defaultValue

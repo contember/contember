@@ -52,7 +52,7 @@ export class FieldOperations {
 		{ agent = 'user' }: FieldAccessor.UpdateOptions = {},
 	) {
 		this.eventManager.syncOperation(() => {
-			const { placeholderName, parent } = fieldState
+			const { placeholderName } = fieldState
 			if (placeholderName === PRIMARY_KEY_NAME) {
 				const entity = fieldState.parent.entity
 
@@ -108,7 +108,7 @@ export class FieldOperations {
 				const hasUnpersistedChangesNow = resolvedValue !== normalizedPersistedValue
 				field.hasUnpersistedChanges = hasUnpersistedChangesNow
 
-				const shouldInfluenceUpdateCount = !getEntityMarker(parent).fields.hasAtLeastOneBearingField
+				const shouldInfluenceUpdateCount = !getEntityMarker(field.parent).fields.hasAtLeastOneBearingField
 					|| !field.fieldMarker.isNonbearing
 					|| field.persistedValue !== undefined
 
@@ -122,7 +122,11 @@ export class FieldOperations {
 					}
 				}
 
-				this.eventManager.registerJustUpdated(field, changesDelta)
+				this.eventManager.registerJustUpdated(
+					field,
+					changesDelta,
+					field !== fieldState && this.treeStore.isMirror(field.parent),
+				)
 			}
 		})
 	}

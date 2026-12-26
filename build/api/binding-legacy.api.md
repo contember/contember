@@ -272,7 +272,7 @@ export class EventManager {
     // (undocumented)
     persistOperation(operation: () => Promise<SuccessfulPersistResult>): Promise<SuccessfulPersistResult>;
     // (undocumented)
-    registerJustUpdated(justUpdated: StateNode, changesDelta: number): void;
+    registerJustUpdated(justUpdated: StateNode, changesDelta: number, isMirrored?: boolean): void;
     // Warning: (ae-forgotten-export) The symbol "StateNode" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -363,6 +363,8 @@ export type PersistedEntityDataStore = Map<UniqueEntityId, SingleEntityPersisted
 export type PersistMutationResult = {
     mutations: Record<string, ContentMutation<ReceivedEntityData>>;
     operations: SubMutationOperation[];
+    readBackQueries: Record<string, ContentQuery<Record<string, unknown> | null>>;
+    readBackOperations: SubMutationOperation[];
 };
 
 // @public (undocumented)
@@ -397,7 +399,7 @@ export class StateInitializer {
     // (undocumented)
     initializeSubTree(tree: EntitySubTreeMarker | EntityListSubTreeMarker): RootStateNode;
     // (undocumented)
-    runImmediateUserInitialization(realm: EntityRealmState | EntityRealmStateStub, initialize: EntityAccessor.BatchUpdatesHandler | undefined): void;
+    runImmediateUserInitialization(realms: (EntityRealmState | EntityRealmStateStub)[], primaryRealm: EntityRealmState | EntityRealmStateStub, initialize: EntityAccessor.BatchUpdatesHandler | undefined): void;
 }
 
 // @public (undocumented)
@@ -438,6 +440,8 @@ export class TreeAugmenter {
 export class TreeStore {
     constructor(_schema: Schema);
     // (undocumented)
+    readonly directlyChangedRoots: Set<RootStateNode>;
+    // (undocumented)
     disposeOfEntity(entity: EntityState): void;
     // (undocumented)
     disposeOfRealm(realmToDisposeOf: EntityRealmState | EntityRealmStateStub): void;
@@ -458,6 +462,7 @@ export class TreeStore {
     getSubTreeState(mode: 'entity', treeRootId: TreeRootId | undefined, aliasOrParameters: Alias | SugaredQualifiedSingleEntity | SugaredUnconstrainedQualifiedSingleEntity, environment: Environment): EntityRealmState;
     // (undocumented)
     getSubTreeState(mode: 'entityList', treeRootId: TreeRootId | undefined, aliasOrParameters: Alias | SugaredQualifiedEntityList | SugaredUnconstrainedQualifiedEntityList, environment: Environment): EntityListState;
+    isMirror(state: EntityRealmState | EntityListState): boolean;
     // (undocumented)
     readonly markerTrees: Map<TreeRootId | undefined, MarkerTreeRoot>;
     // (undocumented)
@@ -468,6 +473,8 @@ export class TreeStore {
     readonly persistedData: NormalizedPersistedData;
     // (undocumented)
     get persistedEntityData(): PersistedEntityDataStore;
+    // (undocumented)
+    readonly realmsInitializedAsMirrors: WeakSet<EntityRealmState>;
     // (undocumented)
     get schema(): Schema;
     // (undocumented)

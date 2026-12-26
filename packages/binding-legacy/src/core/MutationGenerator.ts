@@ -1,16 +1,29 @@
-import { ContentMutation, ContentQueryBuilder, Input } from '@contember/client'
+import { ContentMutation, ContentQuery, ContentQueryBuilder, Input } from '@contember/client'
 import { ClientGeneratedUuid, ReceivedEntityData, ServerId } from '@contember/binding-common'
 import { BindingError } from '@contember/binding-common'
 import { PRIMARY_KEY_NAME, TYPENAME_KEY_NAME } from '@contember/binding-common'
-import { EntityFieldMarkers, FieldMarker, HasManyRelationMarker, HasOneRelationMarker } from '@contember/binding-common'
-import type { EntityId, EntityName, PlaceholderName, UniqueWhere } from '@contember/binding-common'
+import { EntityFieldMarkers, HasManyRelationMarker, HasOneRelationMarker } from '@contember/binding-common'
+import type { EntityId, EntityName, FieldName, PlaceholderName, RemovalType, UniqueWhere } from '@contember/binding-common'
 import { isEmptyObject } from '../utils/index.js'
 import { assertNever } from '@contember/binding-common'
 import { QueryGenerator } from './QueryGenerator.js'
 import { MutationAlias } from './requestAliases/index.js'
-import { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, FieldState, getEntityMarker, StateIterator } from './state/index.js'
+import {
+	EntityListState,
+	EntityRealmState,
+	EntityRealmStateStub,
+	EntityState,
+	FieldState,
+	getEntityMarker,
+	RootStateNode,
+	StateIterator,
+} from './state/index.js'
 import type { TreeStore } from './TreeStore.js'
 import { EntityFieldPersistedData, EntityFieldPersistedValue } from '../accessorTree/index.js'
+import { ConflictingChangesError } from './exceptions/ConflictingChangesError.js'
+import { ErrorLocator } from './exceptions/ErrorLocator.js'
+
+type RealmChild = FieldState | EntityListState | EntityRealmState | EntityRealmStateStub
 
 type ProcessedPlaceholdersByEntity = Map<EntityState, Set<PlaceholderName>>
 
@@ -29,6 +42,12 @@ export type SubMutationOperation =
 export type PersistMutationResult = {
 	mutations: Record<string, ContentMutation<ReceivedEntityData>>
 	operations: SubMutationOperation[]
+	/**
+	 * Reads of the changed sub-trees that got no mutation because another sub-tree has already covered all their changes.
+	 * The response to that mutation lacks the fields which only these sub-trees contain.
+	 */
+	readBackQueries: Record<string, ContentQuery<Record<string, unknown> | null>>
+	readBackOperations: SubMutationOperation[]
 }
 
 // TODO enforce correct expected mutations in dev mode.
@@ -36,6 +55,7 @@ export class MutationGenerator {
 	private aliasCounter = 1
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
 	private processedDeletes = new Set<string>()
+	private readBackCandidates: { subTreePlaceholder: PlaceholderName; subTreeType: 'list' | 'single'; realmState: EntityRealmState }[] = []
 
 	private constructor(
 		private readonly treeStore: TreeStore,
@@ -51,80 +71,104 @@ export class MutationGenerator {
 		const mutations: Record<string, ContentMutation<any>> = {}
 		const operations: SubMutationOperation[] = []
 
-		for (const [treeRootId, rootStates] of this.treeStore.subTreeStatesByRoot.entries()) {
-			for (const [placeholderName, subTreeState] of Array.from(rootStates.entries()).reverse()) {
-				if (subTreeState.unpersistedChangesCount <= 0) {
+		for (const [placeholderName, subTreeState] of this.getChangedRoots()) {
+			if (subTreeState.type === 'entityRealm') {
+				if (
+					subTreeState.blueprint.type === 'subTree' && subTreeState.blueprint.marker.parameters.isCreating
+					&& subTreeState.blueprint.marker.parameters.isUnpersisted
+				) {
 					continue
 				}
-				if (subTreeState.type === 'entityRealm') {
-					if (
-						subTreeState.blueprint.type === 'subTree' && subTreeState.blueprint.marker.parameters.isCreating
-						&& subTreeState.blueprint.marker.parameters.isUnpersisted
-					) {
+				const subMutation = this.createMutation(
+					placeholderName,
+					'single',
+					subTreeState.entity.id.value,
+					subTreeState,
+				)
+				if (subMutation) {
+					mutations[subMutation[1].alias] = subMutation[0]
+					operations.push(subMutation[1])
+				}
+			} else if (subTreeState.type === 'entityList') {
+				if (
+					subTreeState.blueprint.type === 'subTree' && subTreeState.blueprint.marker.parameters.isCreating
+					&& subTreeState.blueprint.marker.parameters.isUnpersisted
+				) {
+					continue
+				}
+				for (const childState of subTreeState.children.values()) {
+					if (childState.type === 'entityRealmStub') {
+						// TODO there can be a forceCreate somewhere in there that we're hereby ignoring.
 						continue
 					}
 					const subMutation = this.createMutation(
 						placeholderName,
-						'single',
-						subTreeState.entity.id.value,
-						subTreeState,
+						'list',
+						childState.entity.id.value,
+						childState,
 					)
 					if (subMutation) {
 						mutations[subMutation[1].alias] = subMutation[0]
 						operations.push(subMutation[1])
 					}
-				} else if (subTreeState.type === 'entityList') {
-					if (
-						subTreeState.blueprint.type === 'subTree' && subTreeState.blueprint.marker.parameters.isCreating
-						&& subTreeState.blueprint.marker.parameters.isUnpersisted
-					) {
-						continue
-					}
-					for (const childState of subTreeState.children.values()) {
-						if (childState.type === 'entityRealmStub') {
-							// TODO there can be a forceCreate somewhere in there that we're hereby ignoring.
+				}
+				if (subTreeState.plannedRemovals) {
+					for (const [removedId, removalType] of subTreeState.plannedRemovals) {
+						if (removalType === 'disconnect') {
 							continue
 						}
-						const subMutation = this.createMutation(
-							placeholderName,
-							'list',
-							childState.entity.id.value,
-							childState,
-						)
-						if (subMutation) {
-							mutations[subMutation[1].alias] = subMutation[0]
-							operations.push(subMutation[1])
-						}
-					}
-					if (subTreeState.plannedRemovals) {
-						for (const [removedId, removalType] of subTreeState.plannedRemovals) {
-							if (removalType === 'disconnect') {
+						if (removalType === 'delete') {
+							const key = `${subTreeState.entityName}#${removedId}`
+							if (this.processedDeletes.has(key)) {
 								continue
 							}
-							if (removalType === 'delete') {
-								const key = `${subTreeState.entityName}#${removedId}`
-								if (this.processedDeletes.has(key)) {
-									continue
-								}
-								this.processedDeletes.add(key)
-								const alias = this.createAlias()
-								mutations[alias] = this.createDeleteMutation(
-									subTreeState.entityName,
-									removedId,
-								)
-								operations.push({ alias, subTreePlaceholder: placeholderName, subTreeType: 'list', type: 'delete', id: removedId })
-							} else {
-								assertNever(removalType)
-							}
+							this.processedDeletes.add(key)
+							const alias = this.createAlias()
+							mutations[alias] = this.createDeleteMutation(
+								subTreeState.entityName,
+								removedId,
+							)
+							operations.push({ alias, subTreePlaceholder: placeholderName, subTreeType: 'list', type: 'delete', id: removedId })
+						} else {
+							assertNever(removalType)
 						}
 					}
-				} else {
-					assertNever(subTreeState)
 				}
+			} else {
+				assertNever(subTreeState)
 			}
 		}
 
-		return { mutations, operations }
+		const readBackQueries: PersistMutationResult['readBackQueries'] = {}
+		const readBackOperations: SubMutationOperation[] = []
+		if (operations.length > 0) {
+			for (const { subTreePlaceholder, subTreeType, realmState } of this.readBackCandidates) {
+				const alias = this.createAlias()
+				const { entityName, id } = realmState.entity
+				const markers = getEntityMarker(realmState).fields.markers
+
+				readBackQueries[alias] = this.qb.get(
+					entityName,
+					{ by: { [PRIMARY_KEY_NAME]: id.value } },
+					it => QueryGenerator.registerQueryPart(markers, it),
+				)
+				readBackOperations.push({ alias, subTreePlaceholder, subTreeType, type: 'update', markers, id: id.value })
+			}
+		}
+
+		return { mutations, operations, readBackQueries, readBackOperations }
+	}
+
+	private getChangedRoots(): [PlaceholderName, RootStateNode][] {
+		const roots = Array.from(this.treeStore.subTreeStatesByRoot.values())
+			.flatMap(rootStates => Array.from(rootStates).reverse())
+			.filter(([, state]) => state.unpersistedChangesCount > 0)
+
+		// Whatever a root merely mirrors is to be persisted through the root where the change was actually made.
+		return [
+			...roots.filter(([, state]) => this.treeStore.directlyChangedRoots.has(state)),
+			...roots.filter(([, state]) => !this.treeStore.directlyChangedRoots.has(state)),
+		]
 	}
 
 	private createMutation(
@@ -181,6 +225,7 @@ export class MutationGenerator {
 			fieldMarkers,
 		)
 		if (!builder) {
+			this.readBackCandidates.push({ subTreePlaceholder, subTreeType, realmState })
 			return undefined
 		}
 		return [
@@ -258,155 +303,50 @@ export class MutationGenerator {
 		}
 
 		const result: Input.CreateDataInput = {}
-		for (const siblingState of StateIterator.eachSiblingRealm(currentState)) {
-			const pathBack = this.treeStore.getPathBackToParent(siblingState)
+		const siblings = Array.from(StateIterator.eachSiblingRealm(currentState), state => ({
+			state,
+			hasBearingField: getEntityMarker(state).fields.hasAtLeastOneBearingField,
+			nonbearingFields: new Map<PlaceholderName, RealmChild>(),
+		}))
 
-			const nonbearingFields: Array<
-				| { type: 'field'; marker: FieldMarker; fieldState: FieldState }
-				| { type: 'hasOne'; marker: HasOneRelationMarker; fieldState: EntityRealmState | EntityRealmStateStub }
-				| { type: 'hasMany'; marker: HasManyRelationMarker; fieldState: EntityListState }
-			> = []
+		for (const { state, nonbearingFields } of siblings) {
+			for (const [placeholderName, fieldState] of state.children) {
+				if (processedPlaceholders.has(placeholderName)) {
+					continue
+				}
+				if (this.isNonbearing(fieldState)) {
+					nonbearingFields.set(placeholderName, fieldState)
+					continue
+				}
+				processedPlaceholders.add(placeholderName)
+				this.addToCreateDataInput(result, state, fieldState, false)
+			}
+		}
 
-			for (const [placeholderName, fieldState] of siblingState.children) {
+		// Nonbearing fields are only added once the bearing fields of *all* the siblings are known. The siblings without any
+		// bearing field go first since these may cause the entity to be created on their own.
+		const isWithoutBearingField = siblings.every(it => !it.hasBearingField)
+		for (
+			const { state, hasBearingField, nonbearingFields } of [
+				...siblings.filter(it => !it.hasBearingField),
+				...siblings.filter(it => it.hasBearingField),
+			]
+		) {
+			const isCreatedOnItsOwn = isWithoutBearingField || (!hasBearingField && state.unpersistedChangesCount > 0)
+			if (isEmptyObject(result) && !isCreatedOnItsOwn) {
+				continue
+			}
+			for (const [placeholderName, fieldState] of nonbearingFields) {
 				if (processedPlaceholders.has(placeholderName)) {
 					continue
 				}
 				processedPlaceholders.add(placeholderName)
-
-				switch (fieldState.type) {
-					case 'field': {
-						const marker = fieldState.fieldMarker
-						const placeholderName = marker.placeholderName
-
-						if (
-							placeholderName === TYPENAME_KEY_NAME
-							|| (placeholderName === PRIMARY_KEY_NAME && !(siblingState.entity.id instanceof ClientGeneratedUuid))
-						) {
-							continue
-						}
-						if (marker.isNonbearing) {
-							nonbearingFields.push({
-								type: 'field',
-								marker,
-								fieldState,
-							})
-							continue
-						}
-						const accessor = fieldState.getAccessor()
-						const value = accessor.value ?? accessor.defaultValue ?? null
-						if (value !== undefined && value !== null) {
-							result[marker.fieldName] = value
-						}
-						break
-					}
-					case 'entityRealmStub':
-					case 'entityRealm': {
-						const marker = getEntityMarker(fieldState)
-						if (!(marker instanceof HasOneRelationMarker)) {
-							throw new BindingError()
-						}
-						if (pathBack?.fieldBackToParent === marker.parameters.field) {
-							continue
-						}
-						if (marker.parameters.isNonbearing) {
-							nonbearingFields.push({
-								type: 'hasOne',
-								marker,
-								fieldState,
-							})
-							continue
-						}
-						const input = this.getCreateOneRelationInput(fieldState, marker)
-						if (input !== undefined) {
-							const current = result[marker.parameters.field]
-							if (Array.isArray(input) && Array.isArray(current)) {
-								current.push(...input)
-							} else {
-								result[marker.parameters.field] = input
-							}
-						}
-						break
-					}
-					case 'entityList': {
-						const marker = fieldState.blueprint.marker
-						if (!(marker instanceof HasManyRelationMarker)) {
-							throw new BindingError()
-						}
-						if (pathBack?.fieldBackToParent === marker.parameters.field) {
-							continue
-						}
-						if (marker.parameters.isNonbearing) {
-							nonbearingFields.push({
-								type: 'hasMany',
-								marker,
-								fieldState,
-							})
-							continue
-						}
-						const input = this.getCreateManyRelationInput(fieldState)
-						if (input !== undefined) {
-							const current = result[marker.parameters.field]
-							if (Array.isArray(current)) {
-								current.push(...input)
-							} else {
-								result[marker.parameters.field] = input
-							}
-						}
-						break
-					}
-					default: {
-						return assertNever(fieldState)
-					}
-				}
+				this.addToCreateDataInput(result, state, fieldState, true)
 			}
+		}
 
-			if ((!isEmptyObject(result)) || !getEntityMarker(siblingState).fields.hasAtLeastOneBearingField) {
-				for (const field of nonbearingFields) {
-					switch (field.type) {
-						case 'field': {
-							const accessor = field.fieldState.getAccessor()
-							const value = accessor.value ?? accessor.defaultValue ?? null
-							if (value !== undefined) {
-								result[field.marker.fieldName] = value
-							}
-							break
-						}
-						case 'hasOne': {
-							const input = this.getCreateOneRelationInput(
-								field.fieldState,
-								field.marker,
-							)
-							if (input !== undefined) {
-								const current = result[field.marker.parameters.field]
-								if (Array.isArray(input) && Array.isArray(current)) {
-									current.push(...input)
-								} else {
-									result[field.marker.parameters.field] = input
-								}
-							}
-							break
-						}
-						case 'hasMany': {
-							const input = this.getCreateManyRelationInput(
-								field.fieldState,
-							)
-							if (input !== undefined) {
-								const current = result[field.marker.parameters.field]
-								if (Array.isArray(current)) {
-									current.push(...input)
-								} else {
-									result[field.marker.parameters.field] = input
-								}
-							}
-							break
-						}
-						default:
-							assertNever(field)
-					}
-				}
-			}
-
-			const setOnCreate = getEntityMarker(siblingState).parameters.setOnCreate
+		for (const { state } of siblings) {
+			const setOnCreate = getEntityMarker(state).parameters.setOnCreate
 			if (setOnCreate && !isEmptyObject(result)) {
 				for (const key in setOnCreate) {
 					const field = setOnCreate[key]
@@ -425,6 +365,148 @@ export class MutationGenerator {
 		}
 
 		return isEmptyObject(result) ? undefined : result
+	}
+
+	private isNonbearing(fieldState: RealmChild): boolean {
+		switch (fieldState.type) {
+			case 'field':
+				return fieldState.fieldMarker.isNonbearing
+			case 'entityRealm':
+			case 'entityRealmStub':
+				return getEntityMarker(fieldState).parameters.isNonbearing
+			case 'entityList':
+				return fieldState.blueprint.marker.parameters.isNonbearing
+			default:
+				return assertNever(fieldState)
+		}
+	}
+
+	private addToCreateDataInput(
+		result: Input.CreateDataInput,
+		parentState: EntityRealmState,
+		fieldState: RealmChild,
+		includeNull: boolean,
+	): void {
+		const fieldBackToParent = this.treeStore.getPathBackToParent(parentState)?.fieldBackToParent
+
+		switch (fieldState.type) {
+			case 'field': {
+				const marker = fieldState.fieldMarker
+
+				if (
+					marker.placeholderName === TYPENAME_KEY_NAME
+					|| (marker.placeholderName === PRIMARY_KEY_NAME && !(parentState.entity.id instanceof ClientGeneratedUuid))
+				) {
+					return
+				}
+				const accessor = fieldState.getAccessor()
+				const value = accessor.value ?? accessor.defaultValue ?? null
+				if (value !== null || includeNull) {
+					result[marker.fieldName] = value
+				}
+				return
+			}
+			case 'entityRealmStub':
+			case 'entityRealm': {
+				const marker = this.getHasOneMarker(fieldState)
+				const field = marker.parameters.field
+				if (fieldBackToParent === field) {
+					return
+				}
+				const input = this.getCreateOneRelationInput(this.resolveRealm(fieldState), marker)
+				if (input === undefined) {
+					return
+				}
+				const current = result[field]
+				if (Array.isArray(input)) {
+					result[field] = Array.isArray(current) ? [...current, ...input] : input
+				} else {
+					result[field] = this.mergeOneRelationInputs(parentState, field, current as Input.CreateOneRelationInput | undefined, input)
+				}
+				return
+			}
+			case 'entityList': {
+				const marker = this.getHasManyMarker(fieldState)
+				const field = marker.parameters.field
+				if (fieldBackToParent === field) {
+					return
+				}
+				const input = this.getCreateManyRelationInput(parentState, marker.placeholderName)
+				if (input !== undefined) {
+					const current = result[field]
+					result[field] = Array.isArray(current) ? [...current, ...input] : input
+				}
+				return
+			}
+			default:
+				return assertNever(fieldState)
+		}
+	}
+
+	/**
+	 * A has-one relation may be present several times with different filters, each occurrence having a placeholder of its
+	 * own, but the API only accepts one operation per relation.
+	 */
+	private mergeOneRelationInputs<Input extends object>(
+		parentState: EntityRealmState,
+		field: FieldName,
+		current: Input | undefined,
+		input: Input,
+	): Input {
+		if (current === undefined || 'disconnect' in current || JSON.stringify(current) === JSON.stringify(input)) {
+			return input
+		}
+		if ('disconnect' in input) {
+			return current
+		}
+		throw new ConflictingChangesError(
+			`Cannot persist two different changes of the has-one relation '${parentState.entity.entityName}.${field}'. `
+				+ `It is present several times with different filters, and only one of these may be changed at a time.\n\n`
+				+ `Entity located at: ${ErrorLocator.locateInternalState(parentState)}.`,
+			parentState,
+		)
+	}
+
+	/**
+	 * A stub has no changes of its own but the entity may have been changed through another realm, which will not get
+	 * its turn anymore: the relation is only processed once.
+	 */
+	private resolveRealm(state: EntityRealmState | EntityRealmStateStub): EntityRealmState | EntityRealmStateStub {
+		if (state.type === 'entityRealm') {
+			return state
+		}
+		for (const sibling of state.entity.realms.values()) {
+			if (sibling.type === 'entityRealm' && (sibling.unpersistedChangesCount > 0 || !state.entity.id.existsOnServer)) {
+				state.getAccessor() // Force init
+				return state.entity.realms.get(state.realmKey) ?? state
+			}
+		}
+		return state
+	}
+
+	/** The lists may differ if one of them was only initialized after the other one had been changed. */
+	private getSiblingLists(parentState: EntityRealmState, placeholderName: PlaceholderName) {
+		const children = new Map<EntityId, EntityRealmState | EntityRealmStateStub>()
+		const plannedRemovals = new Map<EntityId, RemovalType>()
+
+		for (const sibling of StateIterator.eachSiblingRealm(parentState, placeholderName)) {
+			const list = sibling.children.get(placeholderName)
+			if (list?.type !== 'entityList') {
+				continue
+			}
+			for (const [id, child] of list.children) {
+				if (!children.has(id)) {
+					children.set(id, child)
+				}
+			}
+			for (const [id, removalType] of list.plannedRemovals ?? []) {
+				plannedRemovals.set(id, removalType)
+			}
+		}
+		for (const id of plannedRemovals.keys()) {
+			children.delete(id)
+		}
+		return { children: Array.from(children.values(), it => this.resolveRealm(it)), plannedRemovals }
 	}
 
 	private getCreateOneRelationInput(
@@ -458,9 +540,12 @@ export class MutationGenerator {
 		return [{ create: createData, alias }]
 	}
 
-	private getCreateManyRelationInput(fieldState: EntityListState): Input.CreateManyRelationInput | undefined {
+	private getCreateManyRelationInput(
+		parentState: EntityRealmState,
+		placeholderName: PlaceholderName,
+	): Input.CreateManyRelationInput | undefined {
 		const result: Input.CreateManyRelationInput = []
-		for (const entityRealm of fieldState.children.values()) {
+		for (const entityRealm of this.getSiblingLists(parentState, placeholderName).children) {
 			const runtimeId = entityRealm.entity.id
 			const alias = MutationAlias.encodeEntityId(runtimeId)
 			if (this.shouldConnectInsteadOfCreate(entityRealm)) {
@@ -509,38 +594,53 @@ export class MutationGenerator {
 				if (processedPlaceholders.has(placeholderName)) {
 					continue
 				}
+				if (fieldState.type !== 'field') {
+					const { field } = fieldState.type === 'entityList'
+						? this.getHasManyMarker(fieldState).parameters
+						: this.getHasOneMarker(fieldState).parameters
+					if (pathBack?.fieldBackToParent === field) {
+						continue // Not processed, another sub-tree may still get to this entity differently.
+					}
+				}
 				processedPlaceholders.add(placeholderName)
 
 				switch (fieldState.type) {
 					case 'field': {
-						if (fieldState.persistedValue !== undefined) {
-							const accessor = fieldState.getAccessor()
-							const resolvedValue = accessor.value ?? accessor.defaultValue ?? null
-							if (fieldState.persistedValue !== resolvedValue) {
-								result[placeholderName] = resolvedValue
-							}
+						const accessor = fieldState.getAccessor()
+						const resolvedValue = accessor.value ?? accessor.defaultValue ?? null
+						const isChanged = fieldState.persistedValue === undefined
+							? fieldState.hasUnpersistedChanges // The server hasn't told us the persisted value.
+							: fieldState.persistedValue !== resolvedValue
+						if (isChanged) {
+							result[placeholderName] = resolvedValue
 						}
 						break
 					}
 					case 'entityRealmStub':
 					case 'entityRealm': {
-						const marker = getEntityMarker(fieldState)
-						if (!(marker instanceof HasOneRelationMarker)) {
-							throw new BindingError()
-						}
-						if (pathBack?.fieldBackToParent === marker.parameters.field) {
-							continue
-						}
+						const marker = this.getHasOneMarker(fieldState)
+						const realmState = this.resolveRealm(fieldState)
 						const reducedBy = marker.parameters.reducedBy
 
 						const persistedValue = entityData?.get?.(placeholderName)?.value
 						if (reducedBy === undefined) {
-							const relationData = this.getUpdateOneRelationInput(currentState, fieldState, persistedValue, placeholderName)
+							const relationData = this.getUpdateOneRelationInput(siblingState, realmState, persistedValue, placeholderName)
 							if (relationData !== undefined) {
-								result[marker.parameters.field] = relationData
+								result[marker.parameters.field] = this.mergeOneRelationInputs(
+									siblingState,
+									marker.parameters.field,
+									result[marker.parameters.field] as Input.UpdateOneRelationInput | undefined,
+									relationData,
+								)
 							}
 						} else {
-							const relationData = this.getUpdateManyRelationForReducedInput(currentState, fieldState, persistedValue, placeholderName, reducedBy)
+							const relationData = this.getUpdateManyRelationForReducedInput(
+								siblingState,
+								realmState,
+								persistedValue,
+								placeholderName,
+								reducedBy,
+							)
 							if (relationData !== undefined) {
 								const current = result[marker.parameters.field]
 								if (Array.isArray(current)) {
@@ -553,19 +653,13 @@ export class MutationGenerator {
 						break
 					}
 					case 'entityList': {
-						const marker = fieldState.blueprint.marker
-						if (!(marker instanceof HasManyRelationMarker)) {
-							throw new BindingError()
-						}
-						if (pathBack?.fieldBackToParent === marker.parameters.field) {
-							continue
-						}
+						const marker = this.getHasManyMarker(fieldState)
 						const persistedEntityIds = entityData?.get?.(placeholderName)?.value ?? new Set()
 
 						if (!(persistedEntityIds instanceof Set)) {
 							continue
 						}
-						const relationData = this.getUpdateManyRelationInput(fieldState, persistedEntityIds)
+						const relationData = this.getUpdateManyRelationInput(siblingState, fieldState, persistedEntityIds)
 						if (relationData !== undefined) {
 							const current = result[marker.parameters.field]
 							if (Array.isArray(current)) {
@@ -583,6 +677,22 @@ export class MutationGenerator {
 		}
 
 		return isEmptyObject(result) ? undefined : result
+	}
+
+	private getHasOneMarker(state: EntityRealmState | EntityRealmStateStub): HasOneRelationMarker {
+		const marker = getEntityMarker(state)
+		if (!(marker instanceof HasOneRelationMarker)) {
+			throw new BindingError()
+		}
+		return marker
+	}
+
+	private getHasManyMarker(state: EntityListState): HasManyRelationMarker {
+		const marker = state.blueprint.marker
+		if (!(marker instanceof HasManyRelationMarker)) {
+			throw new BindingError()
+		}
+		return marker
 	}
 
 	private getUpdateOneRelationInput(
@@ -743,11 +853,13 @@ export class MutationGenerator {
 	}
 
 	private getUpdateManyRelationInput(
+		parentState: EntityRealmState,
 		fieldState: EntityListState,
 		persistedEntityIds: Set<EntityId>,
 	): Input.UpdateManyRelationInput | undefined {
 		const input: Input.UpdateManyRelationInput = []
-		for (const childState of fieldState.children.values()) {
+		const { children, plannedRemovals } = this.getSiblingLists(parentState, fieldState.blueprint.marker.placeholderName)
+		for (const childState of children) {
 			const runtimeId = childState.entity.id
 			const alias = MutationAlias.encodeEntityId(runtimeId)
 
@@ -782,30 +894,28 @@ export class MutationGenerator {
 				}
 			}
 		}
-		if (fieldState.plannedRemovals) {
-			for (const [removedId, removalType] of fieldState.plannedRemovals) {
-				const alias = MutationAlias.encodeEntityId(new ServerId(removedId, fieldState.entityName))
-				if (removalType === 'delete') {
-					const key = `${fieldState.entityName}#${removedId}`
-					if (this.processedDeletes.has(key)) {
-						continue
-					}
-					this.processedDeletes.add(key)
-
-					input.push({
-						alias,
-						delete: { [PRIMARY_KEY_NAME]: removedId },
-					})
-				} else if (removalType === 'disconnect') {
-					// TODO also potentially update
-
-					input.push({
-						alias,
-						disconnect: { [PRIMARY_KEY_NAME]: removedId },
-					})
-				} else {
-					assertNever(removalType)
+		for (const [removedId, removalType] of plannedRemovals) {
+			const alias = MutationAlias.encodeEntityId(new ServerId(removedId, fieldState.entityName))
+			if (removalType === 'delete') {
+				const key = `${fieldState.entityName}#${removedId}`
+				if (this.processedDeletes.has(key)) {
+					continue
 				}
+				this.processedDeletes.add(key)
+
+				input.push({
+					alias,
+					delete: { [PRIMARY_KEY_NAME]: removedId },
+				})
+			} else if (removalType === 'disconnect') {
+				// TODO also potentially update
+
+				input.push({
+					alias,
+					disconnect: { [PRIMARY_KEY_NAME]: removedId },
+				})
+			} else {
+				assertNever(removalType)
 			}
 		}
 

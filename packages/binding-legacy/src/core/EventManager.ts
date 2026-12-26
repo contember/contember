@@ -198,7 +198,10 @@ export class EventManager {
 		}
 	}
 
-	public registerJustUpdated(justUpdated: StateNode, changesDelta: number) {
+	/**
+	 * @param isMirrored - The change was made through a sibling and is to be persisted through its root, see {@link TreeStore.isMirror}.
+	 */
+	public registerJustUpdated(justUpdated: StateNode, changesDelta: number, isMirrored: boolean = false) {
 		const beforeUpdateListeners = this.getEventListeners(justUpdated, { type: 'beforeUpdate' })
 		if (beforeUpdateListeners !== undefined) {
 			this.pendingWithBeforeUpdate.add(justUpdated)
@@ -223,6 +226,9 @@ export class EventManager {
 
 				if (parent === undefined) {
 					this.rootsWithPendingUpdates.add(justUpdated)
+					if (changesDelta > 0 && !isMirrored) {
+						this.treeStore.directlyChangedRoots.add(justUpdated)
+					}
 
 					if (
 						!(justUpdated.blueprint.type === 'subTree' && justUpdated.blueprint.marker.parameters.isCreating
@@ -235,7 +241,7 @@ export class EventManager {
 						parent.childrenWithPendingUpdates = new Set()
 					}
 					parent.childrenWithPendingUpdates.add(justUpdated as any)
-					this.registerJustUpdated(parent, changesDelta)
+					this.registerJustUpdated(parent, changesDelta, isMirrored)
 				}
 				break
 			}
@@ -245,7 +251,7 @@ export class EventManager {
 					parent.childrenWithPendingUpdates = new Set()
 				}
 				parent.childrenWithPendingUpdates.add(justUpdated as any)
-				this.registerJustUpdated(justUpdated.parent, changesDelta)
+				this.registerJustUpdated(justUpdated.parent, changesDelta, isMirrored)
 				break
 			}
 		}

@@ -10,6 +10,7 @@ import {
 	MarkerTreeRoot,
 	PRIMARY_KEY_NAME,
 	TreeStore,
+	UniqueWhere,
 } from '@contember/binding-legacy'
 import { MutationGenerator, SubMutationOperation } from '@contember/binding-legacy'
 import { ContentQueryBuilder, MutationError, Result, ValidationError } from '@contember/client'
@@ -114,7 +115,7 @@ export class FakeContentApi {
 	}
 
 	private respondToMutation() {
-		const { operations } = MutationGenerator.getPersistMutation(this.context.treeStore, this.context.queryBuilder)
+		const { operations, readBackOperations } = MutationGenerator.getPersistMutation(this.context.treeStore, this.context.queryBuilder)
 		const failure = this.nextFailure
 		this.nextFailure = undefined
 		const results: Record<string, unknown> = {}
@@ -135,6 +136,10 @@ export class FakeContentApi {
 					validation: this.validationResult(failure),
 					node: null,
 				}
+		}
+
+		for (const operation of readBackOperations) {
+			results[operation.alias] = failure === undefined ? { value: this.nodeForOperation(operation) } : null
 		}
 
 		return {
@@ -188,7 +193,7 @@ export class FakeContentApi {
 				result[placeholder] = entity.getField({ hasOneRelationPath: [], field: marker.fieldName }).value as WireValue
 			} else if (marker instanceof HasOneRelationMarker) {
 				const child = entity.getEntity({ hasOneRelationPath: [marker.parameters] })
-				result[placeholder] = child.existsOnServer || child.hasUnpersistedChanges
+				result[placeholder] = child.existsOnServer || this.isBeingCreated(child)
 					? this.fromAccessor(child, marker.fields.markers)
 					: null
 			} else if (marker instanceof HasManyRelationMarker) {
@@ -198,6 +203,13 @@ export class FakeContentApi {
 		}
 
 		return result
+	}
+
+	/** Unlike `hasUnpersistedChanges`, this is not true of the empty placeholder left behind by a disconnected entity. */
+	private isBeingCreated(entity: EntityAccessor): boolean {
+		const state = entity.key === undefined ? undefined : this.context.treeStore.entityRealmStore.get(entity.key)
+		const realms = state?.entity.realms.values() ?? []
+		return Array.from(realms).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount > 0)
 	}
 
 	private fromFixture(markers: EntityFieldMarkers, fixture: EntityFixture, entityName: string): WireEntity {
@@ -214,7 +226,10 @@ export class FakeContentApi {
 				}
 				result[placeholder] = (fixture[marker.fieldName] ?? null) as WireValue
 			} else if (marker instanceof HasOneRelationMarker) {
-				const child = fixture[marker.parameters.field]
+				const relation = fixture[marker.parameters.field]
+				const child = marker.parameters.reducedBy === undefined
+					? relation
+					: (relation as EntityFixture[]).find(it => this.matches(it, marker.parameters.reducedBy!))
 				result[placeholder] = child == null
 					? null
 					: this.fromFixture(marker.fields.markers, child as EntityFixture, this.entityNameOfRelation(marker))
@@ -227,6 +242,14 @@ export class FakeContentApi {
 		}
 
 		return result
+	}
+
+	private matches(fixture: EntityFixture, where: UniqueWhere): boolean {
+		return Object.entries(where).every(([field, value]) =>
+			typeof value === 'object' && value !== null
+				? this.matches(fixture[field] as EntityFixture, value as UniqueWhere)
+				: fixture[field] === value
+		)
 	}
 
 	private entityNameOfRelation(marker: HasOneRelationMarker | HasManyRelationMarker): string {

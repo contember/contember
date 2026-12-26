@@ -11,6 +11,7 @@ import type {
 	FieldEventListenerStore,
 	FieldName,
 	FieldValue,
+	PlaceholderName,
 } from '@contember/binding-common'
 import { EventListenersStore } from '@contember/binding-common'
 import { assertNever } from '@contember/binding-common'
@@ -139,7 +140,7 @@ export class StateInitializer {
 					if (!value || (value.type !== 'entityRealm' && value.type !== 'entityRealmStub')) {
 						throw new BindingError()
 					}
-					runtimeId = !(value.entity.id instanceof UnpersistedEntityDummyId) ? value.entity.id : new UnpersistedEntityDummyId()
+					runtimeId = value.entity.id
 					if (value.type === 'entityRealm') {
 						subCopyFrom = value
 					}
@@ -246,6 +247,7 @@ export class StateInitializer {
 
 		const marker = getEntityMarker(state)
 		const pathBack = this.treeStore.getPathBackToParent(entityRealm)
+		let changesDelta = 0
 
 		for (const [placeholderName, field] of marker.fields.markers) {
 			const fieldDatum = persistedData?.get(placeholderName)?.value
@@ -259,13 +261,22 @@ export class StateInitializer {
 				// 	const newData = this.treeStore.persistedEntityData.get(pathBack.parent.entity.id.value)
 				// 	console.log('many?', pathBack, field, entityRealm, fieldDatum, ids)
 				// }
-				this.initializeFromHasManyRelationMarker(entityRealm, field, fieldDatum instanceof Set ? fieldDatum : new Set())
+				this.initializeFromHasManyRelationMarker(
+					entityRealm,
+					field,
+					fieldDatum instanceof Set ? fieldDatum : new Set(),
+					this.getUnsavedIdsFromSiblingList(entityRealm, placeholderName),
+				)
 			} else if (field instanceof HasOneRelationMarker) {
 				let runtimeId: RuntimeId
 				if (pathBack?.fieldBackToParent === field.parameters.field && !field.parameters.reducedBy) {
 					runtimeId = pathBack.parent.entity.id
 				} else {
-					runtimeId = fieldDatum instanceof ServerId ? fieldDatum : new UnpersistedEntityDummyId()
+					const persistedId = fieldDatum instanceof ServerId ? fieldDatum : undefined
+					runtimeId = this.resolveHasOneTarget(entityRealm, placeholderName, persistedId)
+					if (persistedId !== undefined ? persistedId.value !== runtimeId.value : runtimeId.existsOnServer) {
+						changesDelta++ // A sibling realm has already changed the connection.
+					}
 				}
 				this.initializeFromHasOneRelationMarker(entityRealm, field, runtimeId)
 			} else {
@@ -274,8 +285,46 @@ export class StateInitializer {
 		}
 
 		this.eventManager.registerNewlyInitialized(entityRealm)
+		if (changesDelta > 0) {
+			this.eventManager.registerJustUpdated(entityRealm, changesDelta, true)
+		}
 
 		return entityRealm
+	}
+
+	/**
+	 * All realms of a row must agree on the row that its has-one relation points to. If each realm made up its own
+	 * placeholder for an empty relation, the data filled in through all but one of them would be lost on persist.
+	 */
+	private resolveHasOneTarget(realm: EntityRealmState, placeholderName: PlaceholderName, persistedId: ServerId | undefined): RuntimeId {
+		for (const sibling of realm.entity.realms.values()) {
+			if (sibling === realm || sibling.type === 'entityRealmStub') {
+				continue
+			}
+			const target = sibling.children.get(placeholderName)
+			if (target?.type !== 'entityRealm' && target?.type !== 'entityRealmStub') {
+				continue
+			}
+			// While a persist response is being processed, a sibling without changes may still point to the previous row.
+			if (sibling.unpersistedChangesCount > 0 || (persistedId === undefined && !target.entity.id.existsOnServer)) {
+				return target.entity.id
+			}
+			break
+		}
+		return persistedId ?? new UnpersistedEntityDummyId()
+	}
+
+	private getUnsavedIdsFromSiblingList(realm: EntityRealmState, placeholderName: PlaceholderName): RuntimeId[] {
+		for (const sibling of realm.entity.realms.values()) {
+			if (sibling === realm || sibling.type === 'entityRealmStub') {
+				continue
+			}
+			const list = sibling.children.get(placeholderName)
+			if (list?.type === 'entityList') {
+				return Array.from(list.children.values(), it => it.entity.id).filter(it => !it.existsOnServer)
+			}
+		}
+		return []
 	}
 
 	private registerEntityRealm(entityRealm: EntityRealmState | EntityRealmStateStub) {
@@ -316,6 +365,7 @@ export class StateInitializer {
 		blueprint: EntityListBlueprint,
 		entityName: EntityName,
 		initialEntityIds: Set<EntityId>,
+		unsavedSiblingIds: RuntimeId[] = [],
 	): EntityListState {
 		const entityListState: EntityListState = {
 			type: 'entityList',
@@ -348,12 +398,12 @@ export class StateInitializer {
 			},
 		}
 
-		const initialData: Iterable<EntityId | undefined> = initialEntityIds.size === 0
-			? Array.from({ length: blueprint.marker.parameters.initialEntityCount })
-			: initialEntityIds
-		for (const entityId of initialData) {
+		const initialIds: RuntimeId[] = initialEntityIds.size === 0
+			? Array.from({ length: blueprint.marker.parameters.initialEntityCount }, (_, i) => unsavedSiblingIds[i] ?? new UnpersistedEntityDummyId())
+			: Array.from(initialEntityIds, it => new ServerId(it, entityName))
+		for (const id of initialIds) {
 			this.initializeEntityRealm(
-				entityId ? new ServerId(entityId, entityName) : new UnpersistedEntityDummyId(),
+				id,
 				entityListState.entityName,
 				{
 					type: 'listEntity',
@@ -474,6 +524,7 @@ export class StateInitializer {
 		parent: EntityRealmState,
 		field: HasManyRelationMarker,
 		persistedEntityIds: Set<EntityId>,
+		unsavedSiblingIds?: RuntimeId[],
 	) {
 		parent.children.set(
 			field.placeholderName,
@@ -481,6 +532,7 @@ export class StateInitializer {
 				{ type: 'hasMany', marker: field, parent },
 				this.getRelationTargetEntityName(parent, field),
 				persistedEntityIds,
+				unsavedSiblingIds,
 			),
 		)
 		// const relation = field.parameters
@@ -510,20 +562,23 @@ export class StateInitializer {
 		return targetField.targetEntity
 	}
 
+	/**
+	 * @param realms - All the realms of the new row. They share its data, so the handler runs just once, on the primary one.
+	 */
 	public runImmediateUserInitialization(
-		realm: EntityRealmState | EntityRealmStateStub,
+		realms: (EntityRealmState | EntityRealmStateStub)[],
+		primaryRealm: EntityRealmState | EntityRealmStateStub,
 		initialize: EntityAccessor.BatchUpdatesHandler | undefined,
 	) {
 		if (initialize === undefined) {
 			return
 		}
-		const entityRealm = this.materializeEntityRealm(realm)
+		const entityRealms = realms.map(it => this.materializeEntityRealm(it))
 
-		realm.getAccessor().batchUpdates(initialize)
+		primaryRealm.getAccessor().batchUpdates(initialize)
 
-		const initializeListeners = this.eventManager.getEventListeners(entityRealm, { type: 'initialize' })
-		if (initializeListeners === undefined || initializeListeners.size === 0) {
-			realm.entity.hasIdSetInStone = true
+		if (entityRealms.every(it => !this.eventManager.getEventListeners(it, { type: 'initialize' })?.size)) {
+			primaryRealm.entity.hasIdSetInStone = true
 		}
 	}
 

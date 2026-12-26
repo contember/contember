@@ -33,6 +33,12 @@ export class TreeStore {
 	public readonly markerTrees: Map<TreeRootId | undefined, MarkerTreeRoot> = new Map()
 	public readonly subTreeStatesByRoot: Map<TreeRootId | undefined, Map<PlaceholderName, RootStateNode>> = new Map()
 
+	// Roots with changes that are not just mirrored from another root, see isMirror.
+	public readonly directlyChangedRoots: Set<RootStateNode> = new Set()
+
+	// Realms that nothing has asked for yet, only initialized so that they reflect a change made through a sibling.
+	public readonly realmsInitializedAsMirrors: WeakSet<EntityRealmState> = new WeakSet()
+
 	public readonly persistedData: NormalizedPersistedData = new NormalizedPersistedData(new Map(), new Map())
 
 	public constructor(
@@ -102,6 +108,22 @@ export class TreeStore {
 			parent,
 			fieldBackToParent: fieldBack,
 		}
+	}
+
+	/**
+	 * Whether a change of `state` that was made through its sibling should leave persisting it up to that sibling's root.
+	 * The root matters because the user may be allowed to update the row through just one of them.
+	 */
+	public isMirror(state: EntityRealmState | EntityListState): boolean {
+		for (let current: EntityRealmState | EntityListState | undefined = state; current !== undefined; current = current.blueprint.parent) {
+			if (current.type !== 'entityRealm') {
+				continue
+			}
+			if (this.realmsInitializedAsMirrors.has(current) || (current.blueprint.type === 'hasOne' && !current.entity.id.existsOnServer)) {
+				return true
+			}
+		}
+		return false
 	}
 
 	public getSubTreeState(

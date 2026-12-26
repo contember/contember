@@ -28,7 +28,8 @@ import { Config } from './Config.js'
 import { DirtinessTracker } from './DirtinessTracker.js'
 import { EventManager } from './EventManager.js'
 import { createBatchUpdatesOptions } from './factories/index.js'
-import { MutationGenerator, SubMutationOperation } from './MutationGenerator.js'
+import { ConflictingChangesError } from './exceptions/ConflictingChangesError.js'
+import { MutationGenerator, PersistMutationResult, SubMutationOperation } from './MutationGenerator.js'
 import { QueryGenerator } from './QueryGenerator.js'
 import { StateIterator } from './state/index.js'
 import { StateInitializer } from './StateInitializer.js'
@@ -127,18 +128,28 @@ export class DataBinding<Node> {
 
 			await this.checkErrorsBeforePersist(onPersistError, silentErrors)
 
-			const mutationResult = MutationGenerator.getPersistMutation(this.treeStore, this.queryBuilder)
+			let mutationResult: PersistMutationResult
+			try {
+				mutationResult = MutationGenerator.getPersistMutation(this.treeStore, this.queryBuilder)
+			} catch (e) {
+				if (e instanceof ConflictingChangesError) {
+					this.accessorErrorManager.addError(e.state, { type: 'validation', code: undefined, message: e.message })
+					await this.checkErrorsBeforePersist(onPersistError, silentErrors)
+				}
+				throw e
+			}
 
 			if (mutationResult.operations.length === 0) {
 				return await this.processEmptyPersistMutation(onPersistSuccess)
 			}
 
-			const { mutations, operations } = mutationResult
+			const { mutations, operations, readBackQueries, readBackOperations } = mutationResult
 
 			let response: DataBindingTransactionResult
+			let readBackData: ReceivedDataTree
 			try {
-				response = await this.contentClient.mutate(
-					this.queryBuilder.transaction(mutations, {
+				const { data, ...transactionResult } = await this.contentClient.mutate(
+					this.queryBuilder.transaction({ ...mutations, ...readBackQueries }, {
 						deferForeignKeyConstraints: true,
 					}),
 					{
@@ -148,6 +159,11 @@ export class DataBinding<Node> {
 						},
 					},
 				)
+				response = {
+					...transactionResult,
+					data: Object.fromEntries(operations.map(({ alias }) => [alias, data[alias]])),
+				}
+				readBackData = Object.fromEntries(readBackOperations.map(({ alias }) => [alias, data[alias]]))
 			} catch (e) {
 				if (e instanceof GraphQlClientError) {
 					this.onError(e, this)
@@ -161,7 +177,7 @@ export class DataBinding<Node> {
 			}
 
 			if (response.ok && Object.values(response.data).every(it => it.ok)) {
-				return await this.processSuccessfulPersistResult(response, operations, onPersistSuccess)
+				return await this.processSuccessfulPersistResult(response, readBackData, [...operations, ...readBackOperations], onPersistSuccess)
 			} else {
 				if (response.errorMessage) {
 					console.debug(response.errorMessage)
@@ -206,6 +222,7 @@ export class DataBinding<Node> {
 
 	private async processSuccessfulPersistResult(
 		mutationData: DataBindingTransactionResult,
+		readBackData: ReceivedDataTree,
 		operations: SubMutationOperation[],
 		onPersistSuccess: PersistOptions['onPersistSuccess'],
 	) {
@@ -219,12 +236,15 @@ export class DataBinding<Node> {
 			await this.eventManager.asyncTransaction(async () => {
 				this.resetTreeAfterSuccessfulPersist()
 				this.treeAugmenter.updatePersistedData(
-					Object.fromEntries(
-						Object.entries(mutationData.data).map(([placeholderName, subTreeResponse]) => [
-							placeholderName,
-							subTreeResponse.node,
-						]),
-					),
+					{
+						...Object.fromEntries(
+							Object.entries(mutationData.data).map(([placeholderName, subTreeResponse]) => [
+								placeholderName,
+								subTreeResponse.node,
+							]),
+						),
+						...readBackData,
+					},
 					operations,
 				)
 				const persistSuccessOptions: PersistSuccessOptions = {
@@ -406,6 +426,7 @@ export class DataBinding<Node> {
 		this.eventManager.syncTransaction(() => {
 			this.accessorErrorManager.clearErrors()
 			this.dirtinessTracker.reset()
+			this.treeStore.directlyChangedRoots.clear()
 
 			for (const [, rootState] of StateIterator.eachRootState(this.treeStore)) {
 				for (const state of StateIterator.depthFirstAllNodes(rootState)) {

@@ -18,6 +18,12 @@ export const READ_GUARD_KEY = '$readGuard'
 export const FIELD_GUARD_KEY = '$fieldGuard'
 
 /**
+ * Internal where key next to a read guard, carrying in a list a where over the SOURCE entity. Where that holds, the guard holds
+ * on every related row, so none is hidden and a test of a missing row may hold as well.
+ */
+export const NOTHING_HIDDEN_KEY = '$nothingHidden'
+
+/**
  * Internal where key carrying, for each cell-level column of a where level, its condition (`where`, a single-field
  * where) together with the column's read predicate (`guard`). The WhereBuilder compiles each so that neither the
  * condition nor its negation holds on a masked cell, also not `isNull`. The cells sit next to the other keys of the level, so the level keeps the shape the user wrote.
@@ -47,12 +53,22 @@ export const splitFieldGuard = (where: Input.OptionalWhere): { fieldGuard: Input
 	return { fieldGuard: isWhere(fieldGuard) ? fieldGuard : undefined, where: rest }
 }
 
-export type HopGuards = { guard: Input.OptionalWhere; fieldGuard: Input.OptionalWhere; where: Input.OptionalWhere }
+export type HopGuards = {
+	guard: Input.OptionalWhere
+	fieldGuard: Input.OptionalWhere
+	nothingHidden: Input.OptionalWhere | undefined
+	where: Input.OptionalWhere
+}
 
 /** Separates the hop's read guards from the user-authored remainder; a guard is empty when absent. */
 export const splitReadGuard = (where: Input.OptionalWhere): HopGuards => {
-	const { [READ_GUARD_KEY]: guard, [FIELD_GUARD_KEY]: fieldGuard, ...rest } = where
-	return { guard: isWhere(guard) ? guard : {}, fieldGuard: isWhere(fieldGuard) ? fieldGuard : {}, where: rest }
+	const { [READ_GUARD_KEY]: guard, [FIELD_GUARD_KEY]: fieldGuard, [NOTHING_HIDDEN_KEY]: nothingHidden, ...rest } = where
+	return {
+		guard: isWhere(guard) ? guard : {},
+		fieldGuard: isWhere(fieldGuard) ? fieldGuard : {},
+		nothingHidden: Array.isArray(nothingHidden) ? nothingHidden.find(isWhere) : undefined,
+		where: rest,
+	}
 }
 
 /** Whether nothing of a rule is left to ask. The way back over `backRelation` leads to a row that is there. */
@@ -120,6 +136,23 @@ export class PredicatesInjector {
 		return !isSourceRoot || holdsAlways(rootRule, targetEntity, { name: targetRelation?.name, entity })
 			? rootRule
 			: this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, relationContext, false)
+	}
+
+	/**
+	 * The rule of the source rows of a query root, where the `guard` of a hop behind a relation still asks for what that rule proves.
+	 * It proves only a target whose rule over this relation is the very same rule: nothing is derived from a part of a rule.
+	 */
+	private getNothingHiddenRule(context: Model.AnyRelationContext, guard: Input.OptionalWhere): Input.OptionalWhere | undefined {
+		const { entity, relation, targetEntity, targetRelation } = context
+		if (Object.keys(guard).length === 0 || !targetRelation || targetEntity.view) {
+			return undefined
+		}
+		const sourceRule = this.predicateFactory.create(entity, Acl.Operation.read, [entity.primary, relation.name], undefined, true)
+		const targetRule = this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, undefined, false)
+		const rootGuard = this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, context, false, true)
+		// The guard keeps the whole rule where its SQL might reject what holds for the source row, so there is no proof then.
+		const isProven = isDeepStrictEqual(targetRule, { [targetRelation.name]: sourceRule }) && !isDeepStrictEqual(rootGuard, targetRule)
+		return isProven && !isDeepStrictEqual(guard, rootGuard) ? sourceRule : undefined
 	}
 
 	/**
@@ -200,10 +233,13 @@ export class PredicatesInjector {
 					const nestedAncestorPath: Model.AnyRelationContext[] = [...ancestorPath, context]
 					const nestedWhere = this.injectToWhere(relationWhere, context.targetEntity, false, context, nestedAncestorPath)
 					const guard = this.createReadGuard(context, ancestorPath)
+					const nothingHidden = isRoot ? undefined : this.getNothingHiddenRule(context, guard)
 					return {
 						...nestedWhere,
 						...(Object.keys(guard).length > 0 ? { [READ_GUARD_KEY]: guard } : {}),
 						...(isCellLevel(field) ? { [FIELD_GUARD_KEY]: fieldGuard(field) } : {}),
+						// In a list, so that code which walks the nested conditions of a where passes it by.
+						...(nothingHidden ? { [NOTHING_HIDDEN_KEY]: [nothingHidden] } : {}),
 					}
 				},
 			})

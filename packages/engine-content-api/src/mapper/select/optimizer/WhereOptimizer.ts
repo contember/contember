@@ -9,6 +9,7 @@ import {
 	isWhere,
 	MASKED_CELL_KEY,
 	MaskedCell,
+	NOTHING_HIDDEN_KEY,
 	parseMaskedCells,
 	READ_GUARD_KEY,
 	splitFieldGuard,
@@ -257,7 +258,7 @@ export class WhereOptimizer {
 	}
 
 	private optimizeWhere(where: Input.OptionalWhere, entity: Model.Entity, relationPath: ExtendedRelationContext[]): Input.OptionalWhere | boolean {
-		const { guard, where: rest } = splitReadGuard(where ?? {})
+		const { guard, nothingHidden, where: rest } = splitReadGuard(where ?? {})
 		const optimizedRest = this.optimizeWhereOperands(rest, entity, relationPath)
 		if (Object.keys(guard).length === 0 || optimizedRest === false) {
 			return optimizedRest
@@ -270,7 +271,11 @@ export class WhereOptimizer {
 		}
 		const guardWhere = optimizedGuard === false ? { [entity.primary]: { never: true } } : optimizedGuard
 		// A condition that always holds does so on a readable row only, so it stays next to the guard.
-		return { ...(optimizedRest === true ? { [entity.primary]: { always: true } } : optimizedRest), [READ_GUARD_KEY]: guardWhere }
+		return {
+			...(optimizedRest === true ? { [entity.primary]: { always: true } } : optimizedRest),
+			[READ_GUARD_KEY]: guardWhere,
+			...(nothingHidden ? { [NOTHING_HIDDEN_KEY]: [nothingHidden] } : {}),
+		}
 	}
 
 	/**
@@ -606,7 +611,7 @@ export class WhereOptimizer {
 	/** Whether `where` holds where nothing of the row can be read: no test of a value holds there, so its negation does. */
 	private holdsOnHiddenRow(where: Input.OptionalWhere, entity: Model.Entity): boolean {
 		return Object.entries(where).every(([key, value]) => {
-			if (value === undefined || value === null || key === READ_GUARD_KEY || key === FIELD_GUARD_KEY) {
+			if (value === undefined || value === null || [READ_GUARD_KEY, FIELD_GUARD_KEY, NOTHING_HIDDEN_KEY].includes(key)) {
 				return true
 			}
 			if ((key === 'and' || key === 'or') && Array.isArray(value)) {
@@ -640,7 +645,7 @@ export class WhereOptimizer {
 
 const toManyRelations = new Set<Model.AnyRelationContext['type']>(['oneHasMany', 'manyHasManyOwning', 'manyHasManyInverse'])
 
-const guardKeys = new Set<string>([READ_GUARD_KEY, FIELD_GUARD_KEY, MASKED_CELL_KEY])
+const guardKeys = new Set<string>([READ_GUARD_KEY, FIELD_GUARD_KEY, NOTHING_HIDDEN_KEY, MASKED_CELL_KEY])
 
 const hasGuards = (value: unknown): boolean => {
 	if (Array.isArray(value)) {

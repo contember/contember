@@ -113,6 +113,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 					folder('hidden empty', 'hidden', ''),
 					`createShelf(data: { name: "tagged", tags: [
 						{ create: { name: "seen", state: "visible", slips: [{ create: { text: "x" } }] } },
+						{ create: { name: "seen none", state: "visible" } },
 						{ create: { name: "hidden x", state: "hidden", slips: [{ create: { text: "x" } }] } },
 						{ create: { name: "hidden y", state: "hidden", slips: [{ create: { text: "y" } }] } },
 						{ create: { name: "hidden null", state: "hidden", slips: [{ create: {} }] } },
@@ -172,8 +173,13 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 		}
 
 		test('a filter of a nested many-to-many list finds no hidden child', async () => {
-			expect(await askTags('')).toEqual([...hiddenTags, 'seen'])
+			expect(await askTags('')).toEqual([...hiddenTags, 'seen', 'seen none'])
 			expect(await askTags('slips: { text: { eq: "x" } }')).toEqual(['seen'])
+		})
+
+		test('a filter of a nested many-to-many list finds a visible row without a child', async () => {
+			expect(await askTags('slips: { text: { isNull: true } }')).toEqual(['seen none'])
+			expect(await askTags('not: { slips: { text: { isNull: true } } }')).toEqual([...hiddenTags, 'seen'])
 		})
 
 		test.each(['slips: { text: { isNull: true } }', 'slips: { id: { isNull: true } }', 'not: { slips: { text: { eq: "x" } } }'])(

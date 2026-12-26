@@ -1,6 +1,6 @@
 import { Input, Writable } from '@contember/schema'
 import deepEqual from 'fast-deep-equal'
-import { FIELD_GUARD_KEY, READ_GUARD_KEY } from '../../../acl/PredicatesInjector'
+import { FIELD_GUARD_KEY, NOTHING_HIDDEN_KEY, READ_GUARD_KEY } from '../../../acl/PredicatesInjector'
 
 /** Replaces every part of `subject` equal to `find`, a condition known to be TRUE (or FALSE) on the row, following `and`, `or` and `not`. */
 export const replaceWhere = (subject: Input.OptionalWhere, find: Input.OptionalWhere, replace: Input.OptionalWhere): Input.OptionalWhere =>
@@ -36,7 +36,8 @@ export const hasEmptyPart = (value: unknown): boolean => {
 		return cached
 	}
 	const entries = Object.entries(value)
-	const result = entries.every(([key]) => key === READ_GUARD_KEY || key === FIELD_GUARD_KEY) || entries.some(([, part]) => hasEmptyPart(part))
+	const result = entries.every(([key]) => [READ_GUARD_KEY, FIELD_GUARD_KEY, NOTHING_HIDDEN_KEY].includes(key))
+		|| entries.some(([, part]) => hasEmptyPart(part))
 	emptyPartCache.set(value, result)
 	return result
 }

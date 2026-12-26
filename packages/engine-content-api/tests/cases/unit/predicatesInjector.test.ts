@@ -1,6 +1,7 @@
 import {
 	FIELD_GUARD_KEY,
 	MASKED_CELL_KEY,
+	NOTHING_HIDDEN_KEY,
 	PermissionFactory,
 	PredicateFactory,
 	PredicatesInjector,
@@ -1701,7 +1702,13 @@ describe('predicates injector - the rule a source row has met', () => {
 
 	it('is the through one for a row behind a relation', () => {
 		assert.deepStrictEqual(injector.inject(Shelf, { folders: { files: { name: { eq: 'x' } } } }), {
-			folders: { files: { name: { eq: 'x' }, [READ_GUARD_KEY]: { folder: { isVisible: { eq: true } } } } },
+			folders: {
+				files: {
+					name: { eq: 'x' },
+					[READ_GUARD_KEY]: { folder: { isVisible: { eq: true } } },
+					[NOTHING_HIDDEN_KEY]: [{ isVisible: { eq: true } }],
+				},
+			},
 		})
 	})
 
@@ -1712,7 +1719,13 @@ describe('predicates injector - the rule a source row has met', () => {
 			},
 			visitRelation: it => it,
 		})
-		const expected = { files: { name: { eq: 'x' }, [READ_GUARD_KEY]: { folder: { isVisible: { eq: true } } } } }
+		const expected = {
+			files: {
+				name: { eq: 'x' },
+				[READ_GUARD_KEY]: { folder: { isVisible: { eq: true } } },
+				[NOTHING_HIDDEN_KEY]: [{ isVisible: { eq: true } }],
+			},
+		}
 		assert.deepStrictEqual(injector.inject(Folder, { files: { name: { eq: 'x' } } }, context, [context]), expected)
 		assert.deepStrictEqual(injector.inject(Folder, { files: { name: { eq: 'x' } } }, context), expected)
 	})

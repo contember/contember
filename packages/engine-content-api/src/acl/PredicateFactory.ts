@@ -111,12 +111,14 @@ export class PredicateFactory {
 		return this.buildPredicates(entity, [deletePredicate])
 	}
 
+	/** `isSourceRoot` tells the context of the row the relation leads from, when it differs from the one of its target. */
 	public create(
 		entity: Model.Entity,
 		operation: Acl.Operation.update | Acl.Operation.read | Acl.Operation.create,
 		fieldNames: string[] = [getRowLevelPredicatePseudoField(entity)],
 		relationContext?: Model.AnyRelationContext,
 		isRoot?: boolean,
+		isSourceRoot: boolean | undefined = isRoot,
 	): Input.OptionalWhere {
 		const perms = this.getPermissionsForContext(isRoot)
 		const entityPermissions: Acl.EntityPermissions = perms[entity.name]
@@ -138,7 +140,7 @@ export class PredicateFactory {
 			return neverCondition
 		}
 
-		return this.buildPredicates(entity, operationPredicates, relationContext, isRoot)
+		return this.buildPredicates(entity, operationPredicates, relationContext, isRoot, isSourceRoot)
 	}
 
 	public buildPredicates(
@@ -146,6 +148,7 @@ export class PredicateFactory {
 		predicates: Acl.PredicateReference[],
 		relationContext?: Model.AnyRelationContext,
 		isRoot?: boolean,
+		isSourceRoot: boolean | undefined = isRoot,
 	): Input.OptionalWhere {
 		const perms = this.getPermissionsForContext(isRoot)
 		const entityPermissions: Acl.EntityPermissions = perms[entity.name] ?? {}
@@ -164,7 +167,7 @@ export class PredicateFactory {
 			return {}
 		}
 		const where: Input.Where = predicatesWhere.length === 1 ? predicatesWhere[0] : { and: predicatesWhere }
-		return this.optimizePredicates(where, relationContext, isRoot)
+		return this.optimizePredicates(where, relationContext, isSourceRoot)
 	}
 
 	private getRequiredPredicates(
@@ -187,11 +190,11 @@ export class PredicateFactory {
 		return predicates
 	}
 
-	public optimizePredicates(where: Input.OptionalWhere, relationContext?: Model.AnyRelationContext, isRoot?: boolean) {
+	public optimizePredicates(where: Input.OptionalWhere, relationContext?: Model.AnyRelationContext, isSourceRoot?: boolean) {
 		if (!relationContext || !relationContext.targetRelation) {
 			return where
 		}
-		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, [relationContext.relation.name], undefined, isRoot)
+		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, [relationContext.relation.name], undefined, isSourceRoot)
 		// An empty part compiles to no SQL, so as an operand of an `or` it is left out, not true.
 		if (hasEmptyPart(sourcePredicate)) {
 			return where

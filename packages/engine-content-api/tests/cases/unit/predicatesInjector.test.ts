@@ -1657,6 +1657,67 @@ describe('predicates injector - root vs through (noRoot) relation target permiss
 	})
 })
 
+namespace ParentReadAlsoThroughModel {
+	export const keeperRole = acl.createRole('keeper')
+	export const helperRole = acl.createRole('helper')
+
+	@acl.allow(keeperRole, { read: true })
+	export class Shelf {
+		folders = def.oneHasMany(Folder, 'shelf')
+	}
+
+	@acl.allow(keeperRole, { when: { isVisible: { eq: true } }, read: true })
+	@acl.allow(helperRole, { through: true, read: true })
+	export class Folder {
+		isVisible = def.boolColumn()
+		shelf = def.manyHasOne(Shelf, 'folders')
+		files = def.oneHasMany(File, 'folder')
+	}
+
+	@acl.allow(keeperRole, { when: { folder: { isVisible: { eq: true } } }, read: true })
+	export class File {
+		name = def.stringColumn()
+		folder = def.manyHasOne(Folder, 'files')
+	}
+}
+
+describe('predicates injector - the rule a source row has met', () => {
+	const schema = createSchema(ParentReadAlsoThroughModel)
+	const { Folder, Shelf } = schema.model.entities
+	const contextual = new PermissionFactory().createContextual(schema, ['keeper', 'helper'])
+	const injector = new PredicatesInjector(
+		schema.model,
+		new PredicateFactory(contextual.root, schema.model, new VariableInjector(schema.model, {}), contextual.all),
+	)
+
+	it('is the root one for a row of the query', () => {
+		assert.deepStrictEqual(injector.inject(Folder, { files: { name: { eq: 'x' } } }), {
+			and: [
+				{ files: { name: { eq: 'x' }, [READ_GUARD_KEY]: { folder: { id: { always: true } } } } },
+				{ isVisible: { eq: true } },
+			],
+		})
+	})
+
+	it('is the through one for a row behind a relation', () => {
+		assert.deepStrictEqual(injector.inject(Shelf, { folders: { files: { name: { eq: 'x' } } } }), {
+			folders: { files: { name: { eq: 'x' }, [READ_GUARD_KEY]: { folder: { isVisible: { eq: true } } } } },
+		})
+	})
+
+	it('is the through one for a query of rows reached over a relation', () => {
+		const context = acceptFieldVisitor<Model.AnyRelationContext>(schema.model, Shelf, 'folders', {
+			visitColumn: () => {
+				throw new Error()
+			},
+			visitRelation: it => it,
+		})
+		const expected = { files: { name: { eq: 'x' }, [READ_GUARD_KEY]: { folder: { isVisible: { eq: true } } } } }
+		assert.deepStrictEqual(injector.inject(Folder, { files: { name: { eq: 'x' } } }, context, [context]), expected)
+		assert.deepStrictEqual(injector.inject(Folder, { files: { name: { eq: 'x' } } }, context), expected)
+	})
+})
+
 // SECURITY (SEC-1 x SEC-3 intersection): a self-referencing entity whose cell-level status DIVERGES between
 // the root and the through (`all`) permission sets, reached through a back-reference. `secret` is readable at
 // the query root only via `editor` (when isEditor), while `label`/`parent`/`children` are also readable THROUGH

@@ -1,5 +1,6 @@
 import { Acl, Input, Model, Writable } from '@contember/schema'
 import { acceptFieldVisitor, isColumn } from '@contember/schema-utils'
+import { isDeepStrictEqual } from 'node:util'
 import { PredicateFactory } from './PredicateFactory'
 
 /**
@@ -54,6 +55,19 @@ export const splitReadGuard = (where: Input.OptionalWhere): HopGuards => {
 	return { guard: isWhere(guard) ? guard : {}, fieldGuard: isWhere(fieldGuard) ? fieldGuard : {}, where: rest }
 }
 
+/** Whether nothing of a rule is left to ask. The way back over `backRelation` leads to a row that is there. */
+const holdsAlways = (rule: Input.OptionalWhere, entity: Model.Entity, backRelation?: { name: string | undefined; entity: Model.Entity }): boolean =>
+	Object.keys(rule).length > 0 && Object.entries(rule).every(([key, value]) => {
+		if ((key === 'and' || key === 'or') && Array.isArray(value)) {
+			const parts = value.map(it => isWhere(it) && holdsAlways(it, entity, backRelation))
+			return key === 'and' ? parts.every(it => it) : parts.some(it => it)
+		}
+		if (backRelation !== undefined && key === backRelation.name && isWhere(value)) {
+			return holdsAlways(value, backRelation.entity)
+		}
+		return key === entity.primary && isDeepStrictEqual(value, { always: true })
+	})
+
 export class PredicatesInjector {
 	/**
 	 * Back-reference simplification is only sound for to-one back-hops. A to-one round-trip
@@ -75,7 +89,7 @@ export class PredicatesInjector {
 		entity: Model.Entity,
 		where: Input.OptionalWhere,
 		relationContext?: Model.AnyRelationContext,
-		ancestorPath: readonly Model.AnyRelationContext[] = [],
+		ancestorPath: readonly Model.AnyRelationContext[] = relationContext === undefined ? [] : [relationContext],
 	): Input.OptionalWhere {
 		const isRoot = relationContext === undefined && ancestorPath.length === 0
 		const restrictedWhere = this.injectToWhere(where, entity, isRoot, relationContext, ancestorPath)
@@ -91,7 +105,21 @@ export class PredicatesInjector {
 		if (this.canSimplifyBackReference(ancestorPath, relationContext)) {
 			return {}
 		}
-		return this.predicateFactory.create(relationContext.targetEntity, Acl.Operation.read, undefined, relationContext, false)
+		// The first hop leads from a query root, which is verified under the root permissions.
+		const isSourceRoot = ancestorPath.length === 0
+		return this.createTargetRule(relationContext, isSourceRoot)
+	}
+
+	/**
+	 * The rule of a related row, without what the source row proves. The own rule of a query root counts only where it proves the
+	 * whole of it: of a rule that also asks for something else, the rest alone may hold on a missing row.
+	 */
+	private createTargetRule(relationContext: Model.AnyRelationContext, isSourceRoot: boolean): Input.OptionalWhere {
+		const { targetEntity, targetRelation, entity } = relationContext
+		const rootRule = this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, relationContext, false, isSourceRoot)
+		return !isSourceRoot || holdsAlways(rootRule, targetEntity, { name: targetRelation?.name, entity })
+			? rootRule
+			: this.predicateFactory.create(targetEntity, Acl.Operation.read, undefined, relationContext, false)
 	}
 
 	/**

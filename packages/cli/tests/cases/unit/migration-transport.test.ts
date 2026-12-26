@@ -132,8 +132,11 @@ describe('SystemClientProvider transport boundary', () => {
 	const rejectedMigration = {
 		code: 'MIGRATION_FAILED',
 		migration: '2024-01-01-120000',
-		message: '2024-01-01-120000: ALTER TABLE "article"\n\tADD "title" text: canceling statement due to lock timeout',
+		message:
+			'2024-01-01-120000: Database query error: canceling statement due to lock timeout\nSQL: ALTER TABLE "article" ADD "title" text;\nparameters: undefined',
 	}
+	const printedMessage =
+		'2024-01-01-120000: Database query error: canceling statement due to lock timeout | SQL: ALTER TABLE "article" ADD "title" text; | parameters: undefined'
 	const rejectedOperations = clientOperations.filter(it => it.name === 'migrate' || it.name === 'migrateFromSnapshot')
 
 	for (const operation of rejectedOperations) {
@@ -145,7 +148,7 @@ describe('SystemClientProvider transport boundary', () => {
 
 			expect(exitCode).toBe(ExitCode.InputError)
 			expect(io.stderr.text).toContain(
-				'Error [MIGRATION_FAILED]: 2024-01-01-120000: ALTER TABLE "article" ADD "title" text: canceling statement due to lock timeout',
+				`Error [MIGRATION_FAILED]: ${printedMessage}`,
 			)
 		})
 
@@ -160,7 +163,7 @@ describe('SystemClientProvider transport boundary', () => {
 				ok: false,
 				error: {
 					code: 'MIGRATION_FAILED',
-					message: '2024-01-01-120000: ALTER TABLE "article" ADD "title" text: canceling statement due to lock timeout',
+					message: printedMessage,
 					retryable: false,
 					details: [rejectedMigration],
 				},

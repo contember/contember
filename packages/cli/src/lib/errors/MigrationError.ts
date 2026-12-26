@@ -6,11 +6,11 @@ export const isMigrateErrorList = (value: unknown): value is readonly [MigrateEr
 	Array.isArray(value) && value.length > 0 && value.every(isMigrateError)
 
 /**
- * The server's message starts with the version of the rejected migration. It may quote multi-line SQL, which is
- * folded because a fatal error is rendered on one line; `details` keep the original text.
+ * The server puts each validation error, the database's detail and the SQL on its own line. A fatal error is
+ * rendered on one line, so the lines are joined with a visible separator; `details` keep the original text.
  */
 export const toMigrationCliError = (errors: readonly [MigrateError, ...MigrateError[]]): CliError =>
-	new CliError(errors.map(it => it.message.replace(/\s+/g, ' ').trim()).join('; '), {
+	new CliError(errors.map(it => it.message.trim().replace(/\s*\n\s*/g, ' | ')).join(' | '), {
 		code: errors[0].code,
 		exitCode: ExitCode.InputError,
 		details: errors,

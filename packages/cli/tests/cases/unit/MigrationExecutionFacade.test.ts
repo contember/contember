@@ -397,7 +397,7 @@ test('falls back to a full replay when the project stops being empty before the 
 		rejection: {
 			code: MigrateErrorCode.ProjectNotEmpty,
 			migration: '2024-01-01-120000',
-			message: '2024-01-01-120000: Project already has executed migrations',
+			message: '2024-01-01-120000: Cannot apply snapshot: project already has executed migrations',
 		},
 	})
 
@@ -414,7 +414,7 @@ test('a rejected in-place view update suggests --recreate-views and fails with t
 		rejection: {
 			code: MigrateErrorCode.MigrationFailed,
 			migration: '2024-01-01-120000',
-			message: '2024-01-01-120000: CREATE OR REPLACE VIEW "a" AS SELECT 1: cannot change name of view column',
+			message: '2024-01-01-120000: Database query error: cannot change name of view column\nSQL: CREATE OR REPLACE VIEW "a" AS SELECT 1',
 		},
 	})
 

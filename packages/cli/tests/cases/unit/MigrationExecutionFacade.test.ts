@@ -8,6 +8,8 @@ import {
 	ExecutedMigrationInfo,
 	isSchemaMigration,
 	JsonLoader,
+	MigrateError,
+	MigrateErrorCode,
 	MigrationDescriber,
 	MigrationExecutor,
 	MigrationFilesManager,
@@ -60,8 +62,16 @@ class RecordingSystemClient extends SystemClient {
 		private readonly events: Event[],
 		private readonly executedMigrations: ExecutedMigrationInfo[],
 		private readonly missingUntilCreated: boolean,
+		private readonly rejection: MigrateError | undefined,
 	) {
 		super(new GraphQlClient({ url: 'http://system.test', apiToken: 'token' }))
+	}
+
+	override async migrate(...args: Parameters<SystemClient['migrate']>): Promise<void> {
+		void args
+		if (this.rejection) {
+			throw [this.rejection]
+		}
 	}
 
 	override async listExecutedMigrations(): Promise<ExecutedMigrationInfo[]> {
@@ -80,16 +90,9 @@ class RecordingSystemClient extends SystemClient {
 	override async migrateFromSnapshot(...args: Parameters<SystemClient['migrateFromSnapshot']>): Promise<void> {
 		void args
 		this.events.push({ type: 'snapshot-apply' })
-	}
-}
-
-class RecordingSystemClientProvider extends SystemClientProvider {
-	constructor(private readonly client: SystemClient) {
-		super(new RemoteProjectProvider())
-	}
-
-	override get(): SystemClient {
-		return this.client
+		if (this.rejection) {
+			throw [this.rejection]
+		}
 	}
 }
 
@@ -136,6 +139,7 @@ class RecordingMigrationExecutor extends MigrationExecutor {
 
 	override async executeMigrations(args: Parameters<MigrationExecutor['executeMigrations']>[0]): Promise<void> {
 		this.events.push({ type: 'execute-migrations', schemaState: args.schemaState })
+		await args.client.migrate([])
 	}
 }
 
@@ -184,17 +188,27 @@ const withTargets = (schema: Schema, targets: Actions.Schema['targets']): Schema
 })
 
 const createHarness = async (
-	{ state = false, migration = false, snapshot = false, remoteExecuted = false, remoteMissing = false, stdinTty = false, answers = [], targets = {} }:
-		{
-			state?: boolean
-			migration?: boolean
-			snapshot?: boolean
-			remoteExecuted?: boolean
-			remoteMissing?: boolean
-			stdinTty?: boolean
-			answers?: readonly string[]
-			targets?: Actions.Schema['targets']
-		} = {},
+	{
+		state = false,
+		migration = false,
+		snapshot = false,
+		remoteExecuted = false,
+		remoteMissing = false,
+		stdinTty = false,
+		answers = [],
+		targets = {},
+		rejection,
+	}: {
+		state?: boolean
+		migration?: boolean
+		snapshot?: boolean
+		remoteExecuted?: boolean
+		remoteMissing?: boolean
+		stdinTty?: boolean
+		answers?: readonly string[]
+		targets?: Actions.Schema['targets']
+		rejection?: MigrateError
+	} = {},
 ) => {
 	const events: Event[] = []
 	const migrationsDir = path.join(workDir, 'migrations')
@@ -250,12 +264,12 @@ const createHarness = async (
 			executedAt: new Date(0),
 		})
 	}
-	const systemClient = new RecordingSystemClient(events, executedMigrations, remoteMissing)
-	const systemProvider = new RecordingSystemClientProvider(systemClient)
+	const systemClient = new RecordingSystemClient(events, executedMigrations, remoteMissing, rejection)
 	const tenantClient = new RecordingTenantProjectClient(events)
 	const tenantProvider = new RecordingTenantClientProvider(tenantClient)
 	const projectProvider = new RemoteProjectProvider()
 	projectProvider.setRemoteProject(new RemoteProject('project', 'http://api.test', staticTokenCredentials('token')))
+	const systemProvider = new SystemClientProvider(projectProvider, () => systemClient)
 	const migrationPrinter = new MigrationPrinter(new MigrationDescriber(modificationFactory), io.output)
 	const statusFacade = new MigrationsStatusFacade(
 		systemProvider,
@@ -374,6 +388,40 @@ test('confirmed snapshot execution creates a tokenless project before building a
 	expect(types.indexOf('snapshot-build')).toBeGreaterThan(types.indexOf('create-project'))
 	expect(types.indexOf('snapshot-apply')).toBeGreaterThan(types.indexOf('snapshot-build'))
 	expect(types.indexOf('execute-migrations')).toBeGreaterThan(types.indexOf('snapshot-apply'))
+})
+
+test('falls back to a full replay when the project stops being empty before the snapshot is applied', async () => {
+	const { facade, events, io } = await createHarness({
+		migration: true,
+		snapshot: true,
+		rejection: {
+			code: MigrateErrorCode.ProjectNotEmpty,
+			migration: '2024-01-01-120000',
+			message: '2024-01-01-120000: Project already has executed migrations',
+		},
+	})
+
+	await facade.execute({ requireConfirmation: false }).then(() => null, () => null)
+
+	const types = events.map(event => event.type)
+	expect(types.indexOf('execute-migrations')).toBeGreaterThan(types.indexOf('snapshot-apply'))
+	expect(io.stderr.text).toContain('Falling back to a full replay.')
+})
+
+test('a rejected in-place view update suggests --recreate-views and fails with the reason', async () => {
+	const { facade, io } = await createHarness({
+		migration: true,
+		rejection: {
+			code: MigrateErrorCode.MigrationFailed,
+			migration: '2024-01-01-120000',
+			message: '2024-01-01-120000: CREATE OR REPLACE VIEW "a" AS SELECT 1: cannot change name of view column',
+		},
+	})
+
+	const error = await facade.execute({ requireConfirmation: false }).then(() => null, (reason: unknown) => reason)
+
+	expect(io.stderr.text).toContain('--recreate-views')
+	expect(error instanceof CliError ? error.message : null).toContain('cannot change name of view column')
 })
 
 test('confirmed state-only execution reaches the executor with schema state', async () => {

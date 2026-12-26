@@ -300,18 +300,10 @@ const resolveContentMigrationToken = async (credentials: ApiCredentials, migrati
 	return ''
 }
 
-const isProjectNotEmptyError = (e: unknown): boolean => Array.isArray(e) && e.some(it => hasCode(it, MigrateErrorCode.ProjectNotEmpty))
+const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError && e.code === MigrateErrorCode.ProjectNotEmpty
 
-// A failed `updateView` modification surfaces as MIGRATION_FAILED whose developerMessage embeds the failing
+// A failed `updateView` modification surfaces as MIGRATION_FAILED whose message embeds the failing
 // statement (`CREATE OR REPLACE VIEW …`). Since each modification's SQL is executed in isolation, that string
 // is a precise signal that an in-place view update — and not some other statement — is what Postgres rejected.
 const isViewReplaceFailure = (e: unknown): boolean =>
-	Array.isArray(e) && e.some(it =>
-		hasCode(it, MigrateErrorCode.MigrationFailed)
-		&& 'message' in it
-		&& typeof it.message === 'string'
-		&& it.message.includes('CREATE OR REPLACE VIEW')
-	)
-
-const hasCode = (value: unknown, code: MigrateErrorCode): value is object & { code: MigrateErrorCode } =>
-	value !== null && typeof value === 'object' && 'code' in value && value.code === code
+	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')

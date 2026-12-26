@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { CliError, ExitCode } from '@contember/cli-common'
+import { CliError, ExitCode, renderCliError } from '@contember/cli-common'
 import { GraphQlClient, GraphQlClientError, GraphQlErrorType } from '@contember/graphql-client'
 import { SystemClient } from '@contember/migrations-client'
 import { SystemClientProvider } from '../../../src/lib/SystemClientProvider.js'
 import { RemoteProject } from '../../../src/lib/project/RemoteProject.js'
 import { RemoteProjectProvider } from '../../../src/lib/project/RemoteProjectProvider.js'
 import { staticTokenCredentials } from '../../../src/lib/credentials/ApiCredentials.js'
+import { createTestOutput } from '../../../../cli-common/tests/lib/testOutput.js'
 
 class FailingSystemClient extends SystemClient {
 	constructor(private readonly failure: unknown) {
@@ -128,14 +129,44 @@ describe('SystemClientProvider transport boundary', () => {
 		})
 	}
 
-	test('preserves migration-domain error arrays', async () => {
-		const domainFailure = [{ code: 'INVALID_SCHEMA', migration: '2024-01-01-120000', message: 'Invalid schema' }]
-		const client = createProvider(domainFailure).get()
+	const rejectedMigration = {
+		code: 'MIGRATION_FAILED',
+		migration: '2024-01-01-120000',
+		message: '2024-01-01-120000: ALTER TABLE "article"\n\tADD "title" text: canceling statement due to lock timeout',
+	}
+	const rejectedOperations = clientOperations.filter(it => it.name === 'migrate' || it.name === 'migrateFromSnapshot')
 
-		const caught = await client.migrate([]).then(() => null, (error: unknown) => error)
+	for (const operation of rejectedOperations) {
+		test(`${operation.name} names the rejected migration and the reason on one line`, async () => {
+			const error = await catchCliError(() => operation.execute(createProvider([rejectedMigration]).get()))
+			const io = createTestOutput()
 
-		expect(caught).toBe(domainFailure)
-	})
+			const exitCode = renderCliError(error, io.output)
+
+			expect(exitCode).toBe(ExitCode.InputError)
+			expect(io.stderr.text).toContain(
+				'Error [MIGRATION_FAILED]: 2024-01-01-120000: ALTER TABLE "article" ADD "title" text: canceling statement due to lock timeout',
+			)
+		})
+
+		test(`${operation.name} returns the server's errors in the JSON envelope`, async () => {
+			const error = await catchCliError(() => operation.execute(createProvider([rejectedMigration]).get()))
+			const io = createTestOutput()
+			io.output.setMode('json')
+
+			renderCliError(error, io.output)
+
+			expect(JSON.parse(io.stderr.text)).toEqual({
+				ok: false,
+				error: {
+					code: 'MIGRATION_FAILED',
+					message: '2024-01-01-120000: ALTER TABLE "article" ADD "title" text: canceling statement due to lock timeout',
+					retryable: false,
+					details: [rejectedMigration],
+				},
+			})
+		})
+	}
 
 	test('preserves migration-domain strings', async () => {
 		const domainFailure = 'Migration cannot be modified'

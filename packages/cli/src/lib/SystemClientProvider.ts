@@ -1,6 +1,7 @@
 import { RemoteProjectProvider } from './project/RemoteProjectProvider.js'
 import { SystemClient } from '@contember/migrations-client'
 import { CredentialsProvider, GraphQlClient, GraphQlClientError } from '@contember/graphql-client'
+import { isMigrateErrorList, toMigrationCliError } from './errors/MigrationError.js'
 import { toTransportError, TransportErrorContext } from './errors/TransportError.js'
 
 type SystemClientFactory = (apiUrl: string, credentials: CredentialsProvider) => SystemClient
@@ -76,6 +77,9 @@ class TransportSystemClient extends SystemClient {
 		} catch (error) {
 			if (error instanceof GraphQlClientError) {
 				throw toTransportError(error, this.context)
+			}
+			if (isMigrateErrorList(error)) {
+				throw toMigrationCliError(error)
 			}
 			throw error
 		}

@@ -123,3 +123,24 @@ databaseTest('adopts a migrations table created with a serial id and no group co
 		await connection.end()
 	}
 })
+
+databaseTest('runs no DDL when the migrations table is current and nothing is pending', async () => {
+	const connection = await createDatabase()
+	try {
+		await migrate(connection, [first])
+		await connection.query('CREATE TABLE public.ddl_log (tag text NOT NULL)')
+		await connection.query(
+			`CREATE FUNCTION public.log_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.ddl_log VALUES (tg_tag); END $$`,
+		)
+		await connection.query('CREATE EVENT TRIGGER log_ddl ON ddl_command_start EXECUTE FUNCTION public.log_ddl()')
+		const loggedTags = async () => (await connection.query<{ tag: string }>('SELECT tag FROM public.ddl_log')).rows.map(it => it.tag)
+
+		expect(await migrate(connection, [first])).toEqual([])
+		expect(await loggedTags()).toEqual([])
+
+		expect(await migrate(connection, [first, second])).toEqual([{ name: second.name }])
+		expect(await loggedTags()).toEqual(['ALTER TABLE'])
+	} finally {
+		await connection.end()
+	}
+})

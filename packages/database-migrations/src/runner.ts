@@ -44,18 +44,33 @@ const PG_MIGRATE_LOCK_ID = 7241865325823964
 const getMigrationsTableName = (options: RunnerOption): string => {
 	return `${wrapIdentifier(options.schema)}.${wrapIdentifier(options.migrationsTable)}`
 }
+
+const isMigrationsTableCurrent = async (db: Connection.ConnectionLike, fullTableName: string): Promise<boolean> => {
+	const { rows } = await db.query<{ has_group: boolean | null; id_has_default: boolean | null }>(
+		`SELECT bool_or(attname = 'group') AS has_group, bool_or(attname = 'id' AND atthasdef) AS id_has_default
+			FROM pg_catalog.pg_attribute
+			WHERE attrelid = to_regclass(?) AND attnum > 0 AND NOT attisdropped`,
+		[fullTableName],
+	)
+	return rows[0].has_group === true && rows[0].id_has_default === false
+}
+
 const ensureMigrationsTable = async (db: Connection.ConnectionLike, options: RunnerOption): Promise<void> => {
 	try {
 		const fullTableName = getMigrationsTableName(options)
-		await db.query(`
+		// This runs on every start. A DDL statement that changes nothing is still a schema change to event triggers and logical replication tools.
+		if (!await isMigrationsTableCurrent(db, fullTableName)) {
+			await db.query(`CREATE SCHEMA IF NOT EXISTS ${wrapIdentifier(options.schema)}`)
+			await db.query(`
 			CREATE TABLE IF NOT EXISTS ${fullTableName} (
 				id INT PRIMARY KEY,
 				name varchar(255) NOT NULL,
 				run_on timestamp NOT NULL
 			)`)
-		await db.query(`ALTER TABLE ${fullTableName} ADD COLUMN IF NOT EXISTS "group" TEXT DEFAULT NULL`)
+			await db.query(`ALTER TABLE ${fullTableName} ADD COLUMN IF NOT EXISTS "group" TEXT DEFAULT NULL`)
+			await db.query(`ALTER TABLE ${fullTableName} ALTER id DROP DEFAULT`)
+		}
 
-		await db.query(`ALTER TABLE ${fullTableName} ALTER id DROP DEFAULT`)
 		const seqName = (await db.query<{ seq_name: string }>(`
 			SELECT pg_get_serial_sequence('${fullTableName}', 'id') as seq_name
 		`)).rows[0].seq_name
@@ -87,7 +102,6 @@ export default async <Args>(
 	const logger = options.log
 	return await connection.scope(db =>
 		withDatabaseAdvisoryLock(db, PG_MIGRATE_LOCK_ID, async () => {
-			await db.query(`CREATE SCHEMA IF NOT EXISTS ${wrapIdentifier(options.schema)}`)
 			await db.query(`SET search_path TO ${wrapIdentifier(options.schema)}`)
 			await ensureMigrationsTable(db, options)
 

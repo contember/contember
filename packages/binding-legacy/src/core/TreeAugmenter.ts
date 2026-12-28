@@ -139,12 +139,12 @@ export class TreeAugmenter {
 
 		if (currentId instanceof ServerId) {
 			if (newId === undefined || newId === null) {
-				idToChangeTo = new UnpersistedEntityDummyId()
+				idToChangeTo = this.getReplacementId(realm)
 			} else if (currentId.value !== newId.value) {
 				idToChangeTo = newId
 			}
 		} else if (currentId instanceof ClientGeneratedUuid) {
-			idToChangeTo = newId ?? new UnpersistedEntityDummyId()
+			idToChangeTo = newId ?? this.getReplacementId(realm)
 		} else if (currentId instanceof UnpersistedEntityDummyId) {
 			if (newId) {
 				idToChangeTo = newId
@@ -155,6 +155,22 @@ export class TreeAugmenter {
 		if (idToChangeTo) {
 			OperationsHelpers.changeRealmId(this.treeStore, this.eventManager, this.stateInitializer, realm, idToChangeTo)
 		}
+	}
+
+	/** Another realm of the same parent row may have already been given a placeholder for this has-one relation. */
+	private getReplacementId({ blueprint }: EntityRealmState | EntityRealmStateStub): UnpersistedEntityDummyId {
+		if (blueprint.type === 'hasOne') {
+			for (const sibling of blueprint.parent.entity.realms.values()) {
+				const target = sibling.type === 'entityRealm' ? sibling.children.get(blueprint.marker.placeholderName) : undefined
+				if (target?.type !== 'entityRealm' && target?.type !== 'entityRealmStub') {
+					continue
+				}
+				if (target.entity.id instanceof UnpersistedEntityDummyId) {
+					return target.entity.id
+				}
+			}
+		}
+		return new UnpersistedEntityDummyId()
 	}
 
 	private updateEntityRealmPersistedData(realm: EntityRealmState) {

@@ -64,9 +64,11 @@ export class ListOperations {
 			const persistedEntityIds = this.treeStore.getEntityListPersistedIds(outerState)
 			const stateToConnect = OperationsHelpers.resolveAndPrepareEntityToConnect(this.treeStore, entityToConnect)
 			const idToConnect = stateToConnect.entity.id
+			stateToConnect.entity.isPlaceholder = false
 
 			// TODO disable this at the top-level.
-			for (const state of StateIterator.eachSiblingRealmChild(this.treeStore, outerState)) {
+			const states = this.getInitializedSiblings(outerState)
+			for (const state of states) {
 				if (state.entityName !== stateToConnect.entity.entityName) {
 					throw new BindingError(
 						`EntityListAccessor.connectEntity: Attempting to connect at an entity of type `
@@ -94,7 +96,9 @@ export class ListOperations {
 					}
 					throw error
 				}
+			}
 
+			for (const state of states) {
 				if (state.children.has(idToConnect.value)) {
 					continue
 				}
@@ -119,8 +123,27 @@ export class ListOperations {
 					changesDelta += stateToConnect.unpersistedChangesCount
 				}
 
-				this.eventManager.registerJustUpdated(state, changesDelta)
+				this.eventManager.registerJustUpdated(
+					state,
+					changesDelta,
+					state !== outerState && this.treeStore.isMirror(state),
+				)
 			}
+		})
+	}
+
+	/**
+	 * Leaves out the lists that nothing has asked for yet. These may well be incompatible with the connected entity, and they
+	 * don't need to know: {@link MutationGenerator} puts the lists of all the siblings together.
+	 */
+	private getInitializedSiblings(state: EntityListState): EntityListState[] {
+		const { parent, marker } = state.blueprint
+		if (parent === undefined) {
+			return Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, state))
+		}
+		return Array.from(parent.entity.realms.values()).flatMap(realm => {
+			const child = realm.type === 'entityRealm' ? realm.children.get(marker.placeholderName) : undefined
+			return child?.type === 'entityList' ? [child] : []
 		})
 	}
 
@@ -160,8 +183,11 @@ export class ListOperations {
 				} else if (disconnectedChildRealm.entity.id.existsOnServer) {
 					// Disconnecting unpersisted entities doesn't constitute a change.
 
-					// It wasn't on the list, then it was, and now we're removing it again.
-					changesDelta--
+					// It wasn't on the list, then it was, and now we're removing it again. If there are no changes though, it is
+					// the server that has removed it from the list.
+					if (state.unpersistedChangesCount > 0) {
+						changesDelta--
+					}
 				}
 
 				if (disconnectedChildRealm.type === 'entityRealm') {
@@ -169,7 +195,11 @@ export class ListOperations {
 					changesDelta -= disconnectedChildRealm.unpersistedChangesCount
 				}
 
-				this.eventManager.registerJustUpdated(state, changesDelta)
+				this.eventManager.registerJustUpdated(
+					state,
+					changesDelta,
+					state !== listState && this.treeStore.isMirror(state),
+				)
 			}
 		})
 	}
@@ -178,15 +208,18 @@ export class ListOperations {
 		return this.eventManager.syncOperation((): RuntimeId => {
 			// All siblings need to have the same id.
 			const id = new UnpersistedEntityDummyId()
+			this.stateInitializer.initializeEntityState(id, outerState.entityName).isPlaceholder = false
 
-			for (const state of StateIterator.eachSiblingRealmChild(this.treeStore, outerState)) {
-				const newEntity = this.stateInitializer.initializeEntityRealm(id, state.entityName, {
+			const states = Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, outerState))
+			const newRealms = states.map(state =>
+				this.stateInitializer.initializeEntityRealm(id, state.entityName, {
 					type: 'listEntity',
 					parent: state,
 				})
+			)
+			this.stateInitializer.runImmediateUserInitialization(newRealms, newRealms[states.indexOf(outerState)] ?? newRealms[0], initialize)
 
-				this.stateInitializer.runImmediateUserInitialization(newEntity, initialize)
-
+			for (const state of states) {
 				// The act of creating the entity doesn't constitute a change unless there's something inside to persist.
 				// TODO forceCreate
 				// TODO defaultValue

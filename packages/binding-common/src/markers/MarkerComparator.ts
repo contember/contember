@@ -28,6 +28,10 @@ export class MarkerComparator {
 		this.assertSubsetOf(candidate, superset)
 	}
 
+	public static areEntityMarkersSubsetOf(candidate: EntityFieldMarkersContainer, superset: EntityFieldMarkersContainer): boolean {
+		return this.isSubsetOf(candidate, superset)
+	}
+
 	private static assertSubsetOf(candidate: EntityFieldMarkersContainer, superset: EntityFieldMarkersContainer) {
 		for (const [placeholderName, candidateMarker] of candidate.markers) {
 			const fromSuperset = superset.markers.get(placeholderName)

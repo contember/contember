@@ -968,6 +968,8 @@ export class LocalizedBindingError extends BindingError {
 // @public (undocumented)
 export class MarkerComparator {
     // (undocumented)
+    static areEntityMarkersSubsetOf(candidate: EntityFieldMarkersContainer, superset: EntityFieldMarkersContainer): boolean;
+    // (undocumented)
     static assertEntityMarkersSubsetOf(candidate: EntityFieldMarkersContainer, superset: EntityFieldMarkersContainer): void;
     // (undocumented)
     static isSubTreeSubsetOf(candidate: EntitySubTreeMarker | EntityListSubTreeMarker, superset: EntitySubTreeMarker | EntityListSubTreeMarker): boolean;

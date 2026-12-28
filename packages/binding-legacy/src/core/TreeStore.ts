@@ -19,7 +19,7 @@ import type {
 import { BindingError, MarkerComparator, MarkerTreeRoot, PlaceholderGenerator, QueryLanguage } from '@contember/binding-common'
 import { assertNever } from '@contember/binding-common'
 import { RequestResponseNormalizer } from './RequestResponseNormalizer.js'
-import type { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, RootStateNode } from './state/index.js'
+import type { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, FieldState, RootStateNode } from './state/index.js'
 import { SubMutationOperation } from './MutationGenerator.js'
 
 const emptyEntityIdSet: ReadonlySet<EntityId> = new Set()
@@ -32,6 +32,12 @@ export class TreeStore {
 	// This is useful when the tree is extended to contain a sub-tree with the same placeholder.
 	public readonly markerTrees: Map<TreeRootId | undefined, MarkerTreeRoot> = new Map()
 	public readonly subTreeStatesByRoot: Map<TreeRootId | undefined, Map<PlaceholderName, RootStateNode>> = new Map()
+
+	// How many changes of a root are its own, not just mirrored from another root, see isMirror.
+	public readonly directChangesCountByRoot: Map<RootStateNode, number> = new Map()
+
+	// Realms that nothing has asked for yet, only initialized so that they reflect a change made through a sibling.
+	public readonly realmsInitializedAsMirrors: WeakSet<EntityRealmState> = new WeakSet()
 
 	public readonly persistedData: NormalizedPersistedData = new NormalizedPersistedData(new Map(), new Map())
 
@@ -102,6 +108,22 @@ export class TreeStore {
 			parent,
 			fieldBackToParent: fieldBack,
 		}
+	}
+
+	/**
+	 * Whether a change of `state` that was made through its sibling should leave persisting it up to that sibling's root.
+	 * The root matters because the user may be allowed to update the row through just one of them.
+	 */
+	public isMirror(state: EntityRealmState | EntityListState): boolean {
+		for (let current: EntityRealmState | EntityListState | undefined = state; current !== undefined; current = current.blueprint.parent) {
+			if (current.type !== 'entityRealm') {
+				continue
+			}
+			if (this.realmsInitializedAsMirrors.has(current) || (current.blueprint.type === 'hasOne' && !current.entity.id.existsOnServer)) {
+				return true
+			}
+		}
+		return false
 	}
 
 	public getSubTreeState(
@@ -200,7 +222,8 @@ export class TreeStore {
 			for (const child of realmToDisposeOf.children.values()) {
 				switch (child.type) {
 					case 'field':
-						continue
+						this.releaseChangedField(realmToDisposeOf.entity, child)
+						break
 					case 'entityRealm':
 					case 'entityRealmStub': {
 						this.disposeOfRealm(child)
@@ -218,6 +241,21 @@ export class TreeStore {
 		const entity = realmToDisposeOf.entity
 		if (entity.realms.size === 0) {
 			this.disposeOfEntity(entity)
+		}
+	}
+
+	/** A change is dropped along with the last realm that shows it. */
+	private releaseChangedField({ changedFields, realms }: EntityState, field: FieldState): void {
+		if (changedFields.get(field.placeholderName) !== field) {
+			return
+		}
+		changedFields.delete(field.placeholderName)
+		for (const realm of realms.values()) {
+			const sibling = realm.type === 'entityRealm' ? realm.children.get(field.placeholderName) : undefined
+			if (sibling?.type === 'field' && sibling.hasUnpersistedChanges) {
+				changedFields.set(field.placeholderName, sibling)
+				return
+			}
 		}
 	}
 

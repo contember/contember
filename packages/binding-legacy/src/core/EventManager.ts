@@ -198,7 +198,10 @@ export class EventManager {
 		}
 	}
 
-	public registerJustUpdated(justUpdated: StateNode, changesDelta: number) {
+	/**
+	 * @param isMirrored - The change was made through a sibling and is to be persisted through its root, see {@link TreeStore.isMirror}.
+	 */
+	public registerJustUpdated(justUpdated: StateNode, changesDelta: number, isMirrored: boolean = false) {
 		const beforeUpdateListeners = this.getEventListeners(justUpdated, { type: 'beforeUpdate' })
 		if (beforeUpdateListeners !== undefined) {
 			this.pendingWithBeforeUpdate.add(justUpdated)
@@ -223,6 +226,12 @@ export class EventManager {
 
 				if (parent === undefined) {
 					this.rootsWithPendingUpdates.add(justUpdated)
+					// A change may be undone through another root than the one it was made through, hence the bounds.
+					const directChangesCount = (this.treeStore.directChangesCountByRoot.get(justUpdated) ?? 0) + (isMirrored ? 0 : changesDelta)
+					this.treeStore.directChangesCountByRoot.set(
+						justUpdated,
+						Math.max(Math.min(directChangesCount, justUpdated.unpersistedChangesCount), 0),
+					)
 
 					if (
 						!(justUpdated.blueprint.type === 'subTree' && justUpdated.blueprint.marker.parameters.isCreating
@@ -235,7 +244,7 @@ export class EventManager {
 						parent.childrenWithPendingUpdates = new Set()
 					}
 					parent.childrenWithPendingUpdates.add(justUpdated as any)
-					this.registerJustUpdated(parent, changesDelta)
+					this.registerJustUpdated(parent, changesDelta, isMirrored)
 				}
 				break
 			}
@@ -245,7 +254,7 @@ export class EventManager {
 					parent.childrenWithPendingUpdates = new Set()
 				}
 				parent.childrenWithPendingUpdates.add(justUpdated as any)
-				this.registerJustUpdated(justUpdated.parent, changesDelta)
+				this.registerJustUpdated(justUpdated.parent, changesDelta, isMirrored)
 				break
 			}
 		}
@@ -461,6 +470,12 @@ export class EventManager {
 	private triggerOnInitialize() {
 		this.syncTransaction(() => {
 			for (const state of this.newlyInitializedWithListeners) {
+				if (state.type === 'entityRealm' && !state.entity.id.existsOnServer && state.entity.isPlaceholder) {
+					if (state.entity.isPlaceholderInitialized) {
+						continue
+					}
+					state.entity.isPlaceholderInitialized = true
+				}
 				// yes, the calls are same, but this way we can avoid type casting
 				const listeners = state.type === 'field'
 					? this.getEventDispatchers(state, { type: 'initialize' }, [state.getAccessor, this.batchUpdatesOptions])

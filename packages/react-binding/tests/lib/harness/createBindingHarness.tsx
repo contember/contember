@@ -40,6 +40,8 @@ export interface BindingHarness {
 	 * interesting races live.
 	 */
 	update(performUpdates: () => void | Promise<void>): Promise<void>
+	/** Adds a single entity sub-tree that has to be fetched, and returns a getter of its accessor. */
+	extendWithEntity(alias: string, node: ReactNode, data: SubTreeFixtures): Promise<() => EntityAccessor>
 	persist(options?: PersistOptions): Promise<SuccessfulPersistResult>
 	unmount(): void
 }
@@ -142,6 +144,15 @@ export const createBindingHarness = async (
 		})
 	}
 
+	const extendWithEntity = async (alias: string, extension: ReactNode, extensionData: SubTreeFixtures) => {
+		server.setExtension(new MarkerTreeGenerator(extension, environment).generate(), extensionData)
+		let treeRootId: string | undefined
+		await update(async () => {
+			treeRootId = await operations.extendTree(extension)
+		})
+		return () => treeStore.getSubTreeState('entity', treeRootId, alias, environment).getAccessor()
+	}
+
 	const persist = async (options?: PersistOptions) => {
 		let persistResult!: SuccessfulPersistResult
 		await quietly(async () => {
@@ -160,6 +171,7 @@ export const createBindingHarness = async (
 		getEntity: alias => treeStore.getSubTreeState('entity', undefined, alias, environment).getAccessor(),
 		getEntityList: alias => treeStore.getSubTreeState('entityList', undefined, alias, environment).getAccessor(),
 		update,
+		extendWithEntity,
 		persist,
 		unmount: () => result.unmount(),
 	}

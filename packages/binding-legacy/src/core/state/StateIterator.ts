@@ -11,12 +11,14 @@ export class StateIterator {
 	public static *eachSiblingRealm(
 		state: EntityRealmState,
 		relevantPlaceholder?: PlaceholderName,
+		realmsInitializedAsMirrors?: WeakSet<EntityRealmState>,
 	): IterableIterator<EntityRealmState> {
 		for (let [realmKey, realm] of state.entity.realms) {
 			if (realm.type === 'entityRealmStub') {
-				if (relevantPlaceholder === undefined || getEntityMarker(realm).fields.placeholders.has(relevantPlaceholder)) {
+				if (relevantPlaceholder === undefined || getEntityMarker(realm).fields.markers.has(relevantPlaceholder)) {
 					realm.getAccessor()
 					realm = state.entity.realms.get(realmKey) as EntityRealmState
+					realmsInitializedAsMirrors?.add(realm)
 				} else {
 					// This realm is irrelevant. No need to force-initialize it.
 					continue
@@ -55,7 +57,8 @@ export class StateIterator {
 			return assertNever(state)
 		}
 
-		for (const realm of this.eachSiblingRealm(closestEntityRealm, placeholderName)) {
+		const realmsInitializedAsMirrors = state.type === 'entityList' ? treeStore.realmsInitializedAsMirrors : undefined
+		for (const realm of this.eachSiblingRealm(closestEntityRealm, placeholderName, realmsInitializedAsMirrors)) {
 			const child = realm.children.get(placeholderName)
 			if (child === undefined) {
 				continue

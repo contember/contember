@@ -1,14 +1,14 @@
 import type { BatchUpdatesOptions, EntityAccessor, ErrorAccessor } from '@contember/binding-common'
-import { ServerId, UnpersistedEntityDummyId } from '@contember/binding-common'
+import { RuntimeId, ServerId, UnpersistedEntityDummyId } from '@contember/binding-common'
 import { BindingError } from '@contember/binding-common'
 import { EntityFieldMarkersContainer, HasOneRelationMarker } from '@contember/binding-common'
-import type { FieldName } from '@contember/binding-common'
+import type { FieldName, PlaceholderName } from '@contember/binding-common'
 import { assertNever } from '@contember/binding-common'
 import type { AccessorErrorManager } from '../AccessorErrorManager.js'
 import type { EventManager } from '../EventManager.js'
 import { LocalizedBindingError } from '@contember/binding-common'
 import { MarkerComparator } from '@contember/binding-common'
-import { EntityListState, EntityRealmState, EntityRealmStateStub, getEntityMarker, StateIterator } from '../state/index.js'
+import { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, getEntityMarker, StateIterator } from '../state/index.js'
 import type { StateInitializer } from '../StateInitializer.js'
 import type { TreeStore } from '../TreeStore.js'
 import { OperationsHelpers } from './OperationsHelpers.js'
@@ -48,6 +48,7 @@ export class EntityOperations {
 	public connectEntityAtField(outerState: EntityRealmState, fieldName: FieldName, entityToConnect: EntityAccessor) {
 		this.eventManager.syncOperation(() => {
 			const stateToConnect = OperationsHelpers.resolveAndPrepareEntityToConnect(this.treeStore, entityToConnect)
+			stateToConnect.entity.isPlaceholder = false
 			const fieldsToConnect = getEntityMarker(stateToConnect).fields
 			const persistedData = this.treeStore.persistedEntityData.get(outerState.entity.id.uniqueValue)
 
@@ -67,7 +68,11 @@ export class EntityOperations {
 				)
 			}
 
-			for (const state of StateIterator.eachSiblingRealm(outerState)) {
+			// Initialize all the siblings first, so that none of them is created from a half-made change.
+			for (const state of Array.from(StateIterator.eachSiblingRealm(outerState))) {
+				if (state.entity.realms.get(state.realmKey) !== state) {
+					continue // The row is nested in its own relation, and this realm has just been disposed of along with an outer one.
+				}
 				const targetHasOneMarkers = this.resolveHasOneRelationMarkers(getEntityMarker(state).fields, fieldName, 'connect', state === outerState)
 				for (const targetHasOneMarker of targetHasOneMarkers) {
 					const previouslyConnectedState = state.children.get(targetHasOneMarker.placeholderName)
@@ -151,7 +156,11 @@ export class EntityOperations {
 					)
 
 					this.eventManager.registerUpdatedConnection(state, targetHasOneMarker.placeholderName)
-					this.eventManager.registerJustUpdated(state, changesDelta)
+					this.eventManager.registerJustUpdated(
+						state,
+						changesDelta,
+						state !== outerState && this.treeStore.isMirror(state),
+					)
 				}
 			}
 		})
@@ -165,7 +174,18 @@ export class EntityOperations {
 		this.eventManager.syncOperation(() => {
 			const persistedData = this.treeStore.persistedEntityData.get(outerState.entity.id.uniqueValue)
 
-			for (const state of StateIterator.eachSiblingRealm(outerState)) {
+			// All siblings need to get the same replacement, or else its data would be lost on persist.
+			const replacements = new Map<PlaceholderName, {
+				id: RuntimeId
+				realms: (EntityRealmState | EntityRealmStateStub)[]
+				primaryRealm: EntityRealmState | EntityRealmStateStub | undefined
+			}>()
+
+			// Initialize all the siblings first, so that none of them is created from a half-made change.
+			for (const state of Array.from(StateIterator.eachSiblingRealm(outerState))) {
+				if (state.entity.realms.get(state.realmKey) !== state) {
+					continue // The row is nested in its own relation, and this realm has just been disposed of along with an outer one.
+				}
 				const targetHasOneMarkers = this.resolveHasOneRelationMarkers(getEntityMarker(state).fields, fieldName, 'disconnect', state === outerState)
 				for (const targetHasOneMarker of targetHasOneMarkers) {
 					const stateToDisconnect = state.children.get(targetHasOneMarker.placeholderName)
@@ -203,16 +223,31 @@ export class EntityOperations {
 						// Do nothing. Disconnecting unpersisted entities doesn't change the count.
 					}
 
-					const newEntity = this.stateInitializer.initializeEntityRealm(
-						new UnpersistedEntityDummyId(),
+					let replacement = replacements.get(targetHasOneMarker.placeholderName)
+					if (replacement === undefined) {
+						replacement = { id: new UnpersistedEntityDummyId(), realms: [], primaryRealm: undefined }
+						replacements.set(targetHasOneMarker.placeholderName, replacement)
+					}
+					const newRealm = this.stateInitializer.initializeEntityRealm(
+						replacement.id,
 						stateToDisconnect.entity.entityName,
 						stateToDisconnect.blueprint,
 					)
-					this.stateInitializer.runImmediateUserInitialization(newEntity, initializeReplacement)
+					replacement.realms.push(newRealm)
+					if (state === outerState) {
+						replacement.primaryRealm = newRealm
+					}
 
 					this.eventManager.registerUpdatedConnection(state, targetHasOneMarker.placeholderName)
-					this.eventManager.registerJustUpdated(state, changesDelta)
+					this.eventManager.registerJustUpdated(
+						state,
+						changesDelta,
+						state !== outerState && this.treeStore.isMirror(state),
+					)
 				}
+			}
+			for (const { realms, primaryRealm } of replacements.values()) {
+				this.stateInitializer.runImmediateUserInitialization(realms, primaryRealm ?? realms[0], initializeReplacement)
 			}
 		})
 	}
@@ -223,6 +258,16 @@ export class EntityOperations {
 			outerState.isScheduledForDeletion = true
 
 			const entityId = outerState.id
+			const replacementIds = new Map<EntityState, Map<PlaceholderName, RuntimeId>>()
+
+			// A parent that is still a stub would later be initialized with this entity still in place, and so hide the deletion.
+			for (const { blueprint } of Array.from(outerState.realms.values())) {
+				if (blueprint.type === 'hasOne') {
+					Array.from(StateIterator.eachSiblingRealm(blueprint.parent, blueprint.marker.placeholderName, this.treeStore.realmsInitializedAsMirrors))
+				} else if (blueprint.type === 'listEntity') {
+					Array.from(StateIterator.eachSiblingRealmChild(this.treeStore, blueprint.parent))
+				}
+			}
 
 			for (const realmToDelete of outerState.realms.values()) {
 				let parent: EntityRealmState | EntityRealmStateStub | EntityListState | undefined
@@ -250,8 +295,15 @@ export class EntityOperations {
 						changesDelta++
 						parent.plannedHasOneDeletions.set(placeholderName, realmToDelete)
 					}
+					let parentReplacementIds = replacementIds.get(parent.entity)
+					if (parentReplacementIds === undefined) {
+						replacementIds.set(parent.entity, parentReplacementIds = new Map())
+					}
+					const replacementId = parentReplacementIds.get(placeholderName) ?? new UnpersistedEntityDummyId()
+					parentReplacementIds.set(placeholderName, replacementId)
+
 					this.stateInitializer.initializeEntityRealm(
-						new UnpersistedEntityDummyId(),
+						replacementId,
 						outerState.entityName,
 						realmToDelete.blueprint,
 					)
@@ -272,7 +324,11 @@ export class EntityOperations {
 						changesDelta -= realmToDelete.unpersistedChangesCount
 					}
 
-					this.eventManager.registerJustUpdated(parent, changesDelta)
+					this.eventManager.registerJustUpdated(
+						parent,
+						changesDelta,
+						realmToDelete !== realm && this.treeStore.isMirror(parent),
+					)
 
 					if (realmToDelete.type === 'entityRealm') {
 						parent.childrenWithPendingUpdates?.delete(realmToDelete)

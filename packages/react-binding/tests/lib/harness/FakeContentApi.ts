@@ -10,6 +10,7 @@ import {
 	MarkerTreeRoot,
 	PRIMARY_KEY_NAME,
 	TreeStore,
+	UniqueWhere,
 } from '@contember/binding-legacy'
 import { MutationGenerator, SubMutationOperation } from '@contember/binding-legacy'
 import { ContentQueryBuilder, MutationError, Result, ValidationError } from '@contember/client'
@@ -21,6 +22,9 @@ export type FixtureValue = string | number | boolean | null | EntityId | EntityF
 
 /** Read fixtures, keyed by sub-tree alias. Fields are addressed by their name, not by a placeholder. */
 export type SubTreeFixtures = { [alias: string]: EntityFixture | EntityFixture[] | null }
+
+const isEntityFixture = (value: FixtureValue | undefined): value is EntityFixture =>
+	typeof value === 'object' && value !== null && !Array.isArray(value)
 
 export interface RecordedRequest {
 	type: 'query' | 'mutation'
@@ -70,6 +74,12 @@ export class FakeContentApi {
 		this.data = data
 	}
 
+	/** Answer the following queries for sub-trees added later on by `extendTree`. */
+	public setExtension(markerTree: MarkerTreeRoot, data: SubTreeFixtures): void {
+		this.context.markerTree = markerTree
+		this.data = data
+	}
+
 	/** Make the next persist come back as a failed transaction. */
 	public failNextMutation(failure: MutationFailure): void {
 		this.nextFailure = failure
@@ -114,7 +124,10 @@ export class FakeContentApi {
 	}
 
 	private respondToMutation() {
-		const { operations } = MutationGenerator.getPersistMutation(this.context.treeStore, this.context.queryBuilder)
+		const { operations, readBackOperations, precedingDeletions } = MutationGenerator.getPersistMutation(
+			this.context.treeStore,
+			this.context.queryBuilder,
+		)
 		const failure = this.nextFailure
 		this.nextFailure = undefined
 		const results: Record<string, unknown> = {}
@@ -137,6 +150,20 @@ export class FakeContentApi {
 				}
 		}
 
+		for (const alias of Object.keys(precedingDeletions)) {
+			results[alias] = {
+				ok: failure === undefined,
+				errorMessage: failure?.errorMessage ?? null,
+				errors: failure?.errors ?? [],
+				validation: failure === undefined ? null : this.validationResult(failure),
+			}
+		}
+		if (readBackOperations.length > 0) {
+			results.query = failure === undefined
+				? Object.fromEntries(readBackOperations.map(operation => [operation.alias, this.nodeForOperation(operation)]))
+				: null
+		}
+
 		return {
 			ok: failure === undefined,
 			errorMessage: failure?.errorMessage ?? null,
@@ -151,7 +178,7 @@ export class FakeContentApi {
 	}
 
 	private nodeForOperation(operation: SubMutationOperation): WireEntity | null {
-		const subTree = this.getSubTreeState(operation.subTreePlaceholder)
+		const subTree = this.getSubTreeState(operation)
 
 		if (operation.type === 'delete') {
 			const entityName = subTree.type === 'entityList' ? subTree.entityName : subTree.entity.entityName
@@ -163,10 +190,15 @@ export class FakeContentApi {
 		return this.fromAccessor(subTree.getAccessor().getChildEntityById(operation.id), operation.markers)
 	}
 
-	private getSubTreeState(placeholder: string) {
+	private getSubTreeState(operation: SubMutationOperation) {
+		const placeholder = operation.subTreePlaceholder
 		for (const subTreeStates of this.context.treeStore.subTreeStatesByRoot.values()) {
 			const state = subTreeStates.get(placeholder)
-			if (state !== undefined) {
+			if (state?.blueprint.type !== 'subTree') {
+				continue
+			}
+			// Sub-trees of the same entity added at different times share the placeholder but not the fields.
+			if (operation.type === 'delete' || state.blueprint.marker.fields.markers === operation.markers) {
 				return state
 			}
 		}
@@ -188,7 +220,7 @@ export class FakeContentApi {
 				result[placeholder] = entity.getField({ hasOneRelationPath: [], field: marker.fieldName }).value as WireValue
 			} else if (marker instanceof HasOneRelationMarker) {
 				const child = entity.getEntity({ hasOneRelationPath: [marker.parameters] })
-				result[placeholder] = child.existsOnServer || child.hasUnpersistedChanges
+				result[placeholder] = child.existsOnServer || this.isBeingCreated(child)
 					? this.fromAccessor(child, marker.fields.markers)
 					: null
 			} else if (marker instanceof HasManyRelationMarker) {
@@ -198,6 +230,13 @@ export class FakeContentApi {
 		}
 
 		return result
+	}
+
+	/** Unlike `hasUnpersistedChanges`, this is not true of the empty placeholder left behind by a disconnected entity. */
+	private isBeingCreated(entity: EntityAccessor): boolean {
+		const state = entity.key === undefined ? undefined : this.context.treeStore.entityRealmStore.get(entity.key)
+		const realms = state?.entity.realms.values() ?? []
+		return Array.from(realms).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount > 0)
 	}
 
 	private fromFixture(markers: EntityFieldMarkers, fixture: EntityFixture, entityName: string): WireEntity {
@@ -214,10 +253,12 @@ export class FakeContentApi {
 				}
 				result[placeholder] = (fixture[marker.fieldName] ?? null) as WireValue
 			} else if (marker instanceof HasOneRelationMarker) {
-				const child = fixture[marker.parameters.field]
-				result[placeholder] = child == null
-					? null
-					: this.fromFixture(marker.fields.markers, child as EntityFixture, this.entityNameOfRelation(marker))
+				const relation = fixture[marker.parameters.field]
+				const { reducedBy } = marker.parameters
+				const child = Array.isArray(relation) && reducedBy !== undefined ? relation.find(it => this.matches(it, reducedBy)) : relation
+				result[placeholder] = isEntityFixture(child)
+					? this.fromFixture(marker.fields.markers, child, this.entityNameOfRelation(marker))
+					: null
 			} else if (marker instanceof HasManyRelationMarker) {
 				const children = (fixture[marker.parameters.field] ?? []) as EntityFixture[]
 				result[placeholder] = wireConnection(
@@ -227,6 +268,15 @@ export class FakeContentApi {
 		}
 
 		return result
+	}
+
+	private matches(fixture: EntityFixture, where: UniqueWhere): boolean {
+		return Object.entries(where).every(([field, value]) => {
+			const actual = fixture[field]
+			return typeof value === 'object' && value !== null
+				? isEntityFixture(actual) && this.matches(actual, value)
+				: actual === value
+		})
 	}
 
 	private entityNameOfRelation(marker: HasOneRelationMarker | HasManyRelationMarker): string {

@@ -67,7 +67,7 @@ const buildCommand = (migrationsDir: string, loadedSchema: Schema, calls?: Syste
 	const schemaVersionBuilder = new SchemaVersionBuilder(migrationsResolver, schemaMigrator, schemaStateManager)
 	const migrationCreator = new MigrationCreator(filesManager, new SchemaDiffer(schemaMigrator))
 
-	const schemaLoader: SchemaLoader = { loadSchema: async () => loadedSchema }
+	const schemaLoader: SchemaLoader = { loadSchema: async () => loadedSchema, loadIntendedAclRules: async () => [] }
 	const statusFacade = { resolveMigrationsStatus: async () => ({ migrationsToExecute: [] }) }
 	const migrationsValidator = { validate: async () => true }
 	const migrationPrinter = { printMigrationDescription: () => {} }

@@ -40,6 +40,15 @@ namespace ExistingModel {
 	}
 }
 
+namespace RiskyModel {
+	export const editorRole = c.createRole('editor')
+
+	@c.Allow(editorRole, { read: ['password'] })
+	export class User {
+		password = c.stringColumn()
+	}
+}
+
 const invalidSchema: Schema = {
 	...emptySchema,
 	acl: {
@@ -93,7 +102,7 @@ const buildCommand = async (schema: Schema, existingMigration = false) => {
 	const migrationsResolver = new MigrationsResolver(filesManager)
 	const stateManager = new SchemaStateManager(path.join(migrationsDir, 'state'))
 	const schemaVersionBuilder = new SchemaVersionBuilder(migrationsResolver, schemaMigrator, stateManager)
-	const loader: SchemaLoader = { loadSchema: async () => schema }
+	const loader: SchemaLoader = { loadSchema: async () => schema, loadIntendedAclRules: async () => [] }
 	const executionConfirmations: boolean[] = []
 	const executor = {
 		execute: async (options: Parameters<MigrationExecutionFacade['execute']>[0]) => {
@@ -175,4 +184,16 @@ test('an invalid diff returns a structured error without changing the filesystem
 	expect(error instanceof CliError ? error.code : null).toBe('SCHEMA_INVALID')
 	expect(stdout.text).toBe('')
 	expect(await listTree()).toStrictEqual(before)
+})
+
+test('a risky access rule is reported without stopping the diff', async () => {
+	const { command, migrationsDir } = await buildCommand(createSchema(RiskyModel))
+	const human = createTestOutput()
+	await command.run(['change', '--yes'], human.output)
+	expect(human.stderr.text).toContain('[ACL_READABLE_SECRET]')
+	expect((await fs.readdir(migrationsDir)).filter(it => it.endsWith('-change.json'))).toHaveLength(1)
+
+	const json = createTestOutput()
+	await command.run(['change', '--yes', '--json'], json.output)
+	expect(JSON.parse(json.stdout.text)).toMatchObject({ migration: null, warnings: [{ code: 'ACL_READABLE_SECRET' }] })
 })

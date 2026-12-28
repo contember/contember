@@ -4,6 +4,7 @@ import { MigrationsValidator } from '../../lib/migrations/MigrationsValidator.js
 import { MigrationsResolver, SchemaVersionBuilder } from '@contember/migrations-client'
 import { SchemaDiffer } from '@contember/schema-migrations'
 import { SchemaLoader } from '../../lib/schema/SchemaLoader.js'
+import { collectSchemaWarnings, printSchemaWarnings } from '../../lib/schema/SchemaWarnings.js'
 
 type Args = {}
 
@@ -46,9 +47,13 @@ export class ProjectValidateCommand extends Command<Args, Options> {
 		}
 
 		const schema = await this.schemaLoader.loadSchema()
-		for (const err of SchemaValidator.validate(schema)) {
+		const schemaErrors = SchemaValidator.validate(schema)
+		for (const err of schemaErrors) {
 			issues.push({ source: 'schema', path: err.path.join('.'), code: err.code, message: err.message })
 		}
+
+		const warnings = schemaErrors.length === 0 ? await collectSchemaWarnings(this.schemaLoader, schema) : []
+		printSchemaWarnings(warnings, output)
 
 		const builtSchema = await this.schemaVersionBuilder.buildSchema()
 		for (const err of SchemaValidator.validate(builtSchema)) {
@@ -85,7 +90,9 @@ export class ProjectValidateCommand extends Command<Args, Options> {
 			})
 		}
 
-		output.table(columns, issues, 'message')
+		if (output.isJson) {
+			output.data(warnings.map(it => ({ severity: 'warning', source: 'schema', ...it })))
+		}
 		output.info('Project schema is valid')
 	}
 }

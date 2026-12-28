@@ -184,9 +184,19 @@ export class MutationGenerator {
 
 	/** A row that the binding has prepared by itself. Its default values are no reason to create it under a separate row. */
 	private getPreparedDataInput(prepared: EntityRealmState | EntityRealmStateStub): Input.CreateDataInput | undefined {
+		const isConnected = this.isShownElsewhere(prepared)
 		const previousCount = this.createdChangesCount
 		const input = this.getCreateDataInput(prepared)
-		return this.isUpdatingSeparateRows && this.createdChangesCount === previousCount ? undefined : input
+		return this.isUpdatingSeparateRows && !isConnected && this.createdChangesCount === previousCount ? undefined : input
+	}
+
+	/** A row that somebody has connected keeps its original place. One that the binding has prepared only has places that lead back to it. */
+	private isShownElsewhere(row: EntityRealmState | EntityRealmStateStub): boolean {
+		return Array.from(row.entity.realms.values()).some(it => {
+			const { parent } = it.blueprint
+			const parentRealm = parent?.type === 'entityList' ? parent.blueprint.parent : parent
+			return it.realmKey !== row.realmKey && (parentRealm === undefined || this.treeStore.getPathBackToParent(parentRealm)?.parent.entity !== row.entity)
+		})
 	}
 
 	/** Unlike MarkerMerger, this only merges what gets selected: the places may be unrelated, e.g. with different default values. */

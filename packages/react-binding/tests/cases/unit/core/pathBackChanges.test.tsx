@@ -340,6 +340,9 @@ describe('changes on the way back to the parent', () => {
 					<Field field="url" defaultValue="default.jpg" />
 					<HasOne field="card">
 						<Field field="label" />
+						<HasOne field="photo">
+							<Field field="url" defaultValue="default.jpg" />
+						</HasOne>
 					</HasOne>
 				</HasOne>
 			</HasMany>,
@@ -348,6 +351,27 @@ describe('changes on the way back to the parent', () => {
 		await harness.update(() => setValue(columnCard(harness, thirdCardId), 'label', 'third changed'))
 
 		expect((await persist(harness)).sent.at(-1)).toEqual([{ id: thirdCardId }, { label: 'third changed' }])
+	})
+
+	it('creates a connected new row even if it holds only default values', async () => {
+		const harness = await mount(
+			<>
+				{cardTree(
+					<HasMany field="cards">
+						<HasOne field="cover">
+							<Field field="url" defaultValue="default.png" />
+						</HasOne>
+					</HasMany>,
+				)}
+				<EntitySubTree entity="Image" alias="newImage" isCreating isUnpersisted>
+					<Field field="url" defaultValue="default.png" />
+				</EntitySubTree>
+			</>,
+		)
+
+		await harness.update(() => columnCard(harness, secondCardId).connectEntityAtField('cover', harness.getEntity('newImage')))
+
+		expect((await persist(harness)).sent.at(-1)).toEqual([{ id: secondCardId }, { cover: { create: { url: 'default.png' } } }])
 	})
 
 	it('sends the default values of a row that is added to another row', async () => {

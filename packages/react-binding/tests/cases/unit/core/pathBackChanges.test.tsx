@@ -291,6 +291,91 @@ describe('changes on the way back to the parent', () => {
 		])
 	})
 
+	it('does not send the default values of a row that only shows a changed shared one', async () => {
+		const harness = await mount(
+			<EntitySubTree entity={`Card(id = '${firstCardId}')`} alias="card">
+				<HasMany field="tags">
+					<Field field="name" />
+				</HasMany>
+				<HasOne field="column">
+					<Field field="title" />
+					<HasMany field="cards">
+						<Field field="note" defaultValue="default" />
+						<HasOne field="cover">
+							<Field field="url" defaultValue="default.png" />
+						</HasOne>
+						<HasMany field="comments" initialEntityCount={1}>
+							<Field field="text" defaultValue="default" />
+						</HasMany>
+						<HasMany field="tags">
+							<Field field="name" />
+						</HasMany>
+						<HasOne field="column">
+							<Field field="title" />
+						</HasOne>
+					</HasMany>
+				</HasOne>
+			</EntitySubTree>,
+			[secondCard, thirdCard],
+		)
+
+		await harness.update(() => {
+			setValue(cardOf(harness).getEntityList('tags').getChildEntityById(tagId), 'name', 'renamed')
+			setValue(cardOf(harness).getEntity('column'), 'title', 'Renamed')
+		})
+
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: firstCardId }, {
+				tags: [{ alias: expect.any(String), update: { by: { id: tagId }, data: { name: 'renamed' } } }],
+				column: { update: { title: 'Renamed' } },
+			}],
+		])
+	})
+
+	it('does not create a relation that holds only default values, even if it leads back to a changed row', async () => {
+		const harness = await mount(cardTree(
+			<HasMany field="cards">
+				<Field field="label" />
+				<HasOne field="photo">
+					<Field field="url" defaultValue="default.jpg" />
+					<HasOne field="card">
+						<Field field="label" />
+					</HasOne>
+				</HasOne>
+			</HasMany>,
+		))
+
+		await harness.update(() => setValue(columnCard(harness, thirdCardId), 'label', 'third changed'))
+
+		expect((await persist(harness)).sent.at(-1)).toEqual([{ id: thirdCardId }, { label: 'third changed' }])
+	})
+
+	it('sends the default values of a row that is added to another row', async () => {
+		const harness = await mount(cardTree(
+			<HasMany field="cards">
+				<Field field="label" />
+				<Field field="note" defaultValue="default" />
+				<HasOne field="cover">
+					<Field field="url" />
+				</HasOne>
+				<HasMany field="comments">
+					<Field field="text" defaultValue="default" />
+				</HasMany>
+			</HasMany>,
+		))
+
+		await harness.update(() => {
+			const third = columnCard(harness, thirdCardId)
+			setValue(third.getEntity('cover'), 'url', 'created.png')
+			third.getEntityList('comments').createNewEntity()
+		})
+
+		expect((await persist(harness)).sent.at(-1)).toEqual([{ id: thirdCardId }, {
+			cover: { create: { url: 'created.png' } },
+			comments: [{ alias: expect.any(String), create: { text: 'default' } }],
+		}])
+	})
+
 	it('sends another row of a many-has-many relation', async () => {
 		const harness = await mount(
 			<EntitySubTree entity={`Card(id = '${firstCardId}')`} alias="card">
@@ -324,15 +409,22 @@ describe('changes on the way back to the parent', () => {
 		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { label: 'second changed' }]])
 	})
 
-	it('puts a server error on the field of the other row', async () => {
-		const harness = await mount(cardTree(cardsWithLabel))
+	it('puts a server error on the field of the other row and reports it once', async () => {
+		const harness = await mount(cardTree(
+			<>
+				{cardsWithLabel}
+				<HasMany field="cards[label != 'x']">
+					<Field field="label" />
+				</HasMany>
+			</>,
+		))
 		harness.server.failNextMutation({
 			errorMessage: 'Refused',
 			errors: [{ type: 'UniqueConstraintViolation', message: 'Duplicate', paths: [[{ field: 'label' }]] }],
 		})
 		await harness.update(() => setValue(columnCard(harness, secondCardId), 'label', 'second changed'))
 
-		await expect(harness.persist()).rejects.toMatchObject({ type: 'invalidInput' })
+		await expect(harness.persist()).rejects.toMatchObject({ type: 'invalidInput', errors: [{ code: 'UniqueConstraintViolation' }] })
 
 		expect(columnCard(harness, secondCardId).getField('label').errors?.errors).toMatchObject([{ code: 'UniqueConstraintViolation' }])
 		expect(cardOf(harness).getField('label').errors).toBeUndefined()

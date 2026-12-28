@@ -48,6 +48,9 @@ export class MutationGenerator {
 	private separateRows: EntityRealmState[] = []
 	private isUpdatingSeparateRows = false
 
+	/** Everything in the generated create inputs that is more than a default value. */
+	private createdChangesCount = 0
+
 	private constructor(
 		private readonly treeStore: TreeStore,
 		private readonly qb: ContentQueryBuilder,
@@ -173,11 +176,17 @@ export class MutationGenerator {
 		if (row.type !== 'entityRealm' || !row.entity.id.existsOnServer) {
 			return
 		}
-		// Generating the input of an untouched row could still yield something, e.g. a default value.
-		const hasChanges = Array.from(row.entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount !== 0)
-		if (hasChanges) {
+		// Only a shortcut: the count includes nested rows, even those that are shared with other rows and sent from there.
+		if (Array.from(row.entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount !== 0)) {
 			this.separateRows.push(row)
 		}
+	}
+
+	/** A row that the binding has prepared by itself. Its default values are no reason to create it under a separate row. */
+	private getPreparedDataInput(prepared: EntityRealmState | EntityRealmStateStub): Input.CreateDataInput | undefined {
+		const previousCount = this.createdChangesCount
+		const input = this.getCreateDataInput(prepared)
+		return this.isUpdatingSeparateRows && this.createdChangesCount === previousCount ? undefined : input
 	}
 
 	/** Unlike MarkerMerger, this only merges what gets selected: the places may be unrelated, e.g. with different default values. */
@@ -378,6 +387,7 @@ export class MutationGenerator {
 						const value = accessor.value ?? accessor.defaultValue ?? null
 						if (value !== undefined && value !== null) {
 							result[marker.fieldName] = value
+							this.countCreatedField(fieldState)
 						}
 						break
 					}
@@ -450,6 +460,7 @@ export class MutationGenerator {
 							const value = accessor.value ?? accessor.defaultValue ?? null
 							if (value !== undefined) {
 								result[field.marker.fieldName] = value
+								this.countCreatedField(field.fieldState)
 							}
 							break
 						}
@@ -509,6 +520,12 @@ export class MutationGenerator {
 		return isEmptyObject(result) ? undefined : result
 	}
 
+	private countCreatedField(field: FieldState) {
+		if (field.hasUnpersistedChanges && field.placeholderName !== PRIMARY_KEY_NAME) {
+			this.createdChangesCount++
+		}
+	}
+
 	private getCreateOneRelationInput(
 		fieldState: EntityRealmState | EntityRealmStateStub,
 		marker: HasOneRelationMarker,
@@ -518,6 +535,7 @@ export class MutationGenerator {
 
 		if (reducedBy === undefined) {
 			if (this.shouldConnectInsteadOfCreate(fieldState)) {
+				this.createdChangesCount++
 				return { connect: { [PRIMARY_KEY_NAME]: runtimeId.value } }
 			}
 
@@ -530,6 +548,7 @@ export class MutationGenerator {
 
 		const alias = MutationAlias.encodeEntityId(runtimeId)
 		if (this.shouldConnectInsteadOfCreate(fieldState)) {
+			this.createdChangesCount++
 			// TODO also potentially update
 			return [{ connect: { [PRIMARY_KEY_NAME]: runtimeId.value }, alias }]
 		}
@@ -546,6 +565,7 @@ export class MutationGenerator {
 			const runtimeId = entityRealm.entity.id
 			const alias = MutationAlias.encodeEntityId(runtimeId)
 			if (this.shouldConnectInsteadOfCreate(entityRealm)) {
+				this.createdChangesCount++
 				result.push({
 					alias,
 					connect: { [PRIMARY_KEY_NAME]: runtimeId.value },
@@ -554,6 +574,9 @@ export class MutationGenerator {
 				const createData = this.getCreateDataInput(entityRealm)
 				if (createData === undefined) {
 					continue
+				}
+				if (fieldState.blueprint.marker.parameters.initialEntityCount === 0) {
+					this.createdChangesCount++
 				}
 				result.push({
 					alias,
@@ -589,6 +612,10 @@ export class MutationGenerator {
 					continue
 				}
 				if (processedPlaceholders.has(placeholderName)) {
+					continue
+				}
+				if (this.isUpdatingSeparateRows && fieldState.type === 'field' && !fieldState.hasUnpersistedChanges) {
+					// At most a default value, which is no reason to write to a row that the page has not started from.
 					continue
 				}
 				processedPlaceholders.add(placeholderName)
@@ -784,7 +811,7 @@ export class MutationGenerator {
 				}
 			}
 			// The currently present entity doesn't exist on the server. Try if creating yields anything…
-			const createInput = this.getCreateDataInput(fieldState)
+			const createInput = this.getPreparedDataInput(fieldState)
 			if (createInput !== undefined) {
 				return {
 					create: createInput,
@@ -803,7 +830,7 @@ export class MutationGenerator {
 				connect: { [PRIMARY_KEY_NAME]: runtimeId.value },
 			}
 		} else {
-			const input = this.getCreateDataInput(fieldState)
+			const input = this.getPreparedDataInput(fieldState)
 			if (input === undefined) {
 				return undefined
 			}
@@ -866,7 +893,7 @@ export class MutationGenerator {
 					},
 				]
 			}
-			const createInput = this.getCreateDataInput(fieldState)
+			const createInput = this.getPreparedDataInput(fieldState)
 
 			if (createInput === undefined) {
 				return [{
@@ -884,7 +911,7 @@ export class MutationGenerator {
 				connect: { [PRIMARY_KEY_NAME]: runtimeId.value },
 			}]
 		} else {
-			const createInput = this.getCreateDataInput(fieldState)
+			const createInput = this.getPreparedDataInput(fieldState)
 			if (createInput === undefined) {
 				return undefined
 			}
@@ -900,6 +927,7 @@ export class MutationGenerator {
 		persistedEntityIds: Set<EntityId>,
 	): Input.UpdateManyRelationInput | undefined {
 		const input: Input.UpdateManyRelationInput = []
+		const isPrepared = persistedEntityIds.size === 0 && fieldState.blueprint.marker.parameters.initialEntityCount > 0
 		for (const childState of fieldState.children.values()) {
 			const runtimeId = childState.entity.id
 			const alias = MutationAlias.encodeEntityId(runtimeId)
@@ -928,7 +956,7 @@ export class MutationGenerator {
 					})
 				}
 			} else {
-				const dataInput = this.getCreateDataInput(childState)
+				const dataInput = isPrepared ? this.getPreparedDataInput(childState) : this.getCreateDataInput(childState)
 				if (dataInput !== undefined) {
 					input.push({
 						alias,

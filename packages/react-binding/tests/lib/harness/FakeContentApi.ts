@@ -151,6 +151,18 @@ export class FakeContentApi {
 	}
 
 	private nodeForOperation(operation: SubMutationOperation): WireEntity | null {
+		if (operation.subTreeType === 'none') {
+			const { realm, markers } = operation
+			const result: WireEntity = { [PRIMARY_KEY_NAME]: operation.id, __typename: realm.entity.entityName }
+			// A marker may come from any place that shows the row.
+			for (const place of [...realm.entity.realms.values(), realm]) {
+				if (place.type === 'entityRealm') {
+					const shown = Array.from(markers).filter(([placeholder]) => place.children.has(placeholder))
+					Object.assign(result, this.fromAccessor(place.getAccessor(), new Map(shown)))
+				}
+			}
+			return result
+		}
 		const subTree = this.getSubTreeState(operation.subTreePlaceholder)
 
 		if (operation.type === 'delete') {

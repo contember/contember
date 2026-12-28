@@ -403,6 +403,7 @@ export class StateInitializer {
 // @public (undocumented)
 export type SubMutationOperation = {
     alias: string;
+} & (({
     subTreePlaceholder: PlaceholderName;
     subTreeType: 'list' | 'single';
 } & ({
@@ -416,6 +417,12 @@ export type SubMutationOperation = {
     type: 'create';
     markers: EntityFieldMarkers;
     id: EntityId;
+})) | {
+    subTreeType: 'none';
+    type: 'update';
+    markers: EntityFieldMarkers;
+    id: EntityId;
+    realm: EntityRealmState;
 });
 
 // @public (undocumented)

@@ -59,9 +59,7 @@ export class RequestResponseNormalizer {
 		const { subTreeDataStore, persistedEntityDataStore } = original
 
 		for (const operation of operations) {
-			const { subTreePlaceholder, subTreeType, alias } = operation
-
-			const receivedData = newPersistedData[alias]
+			const receivedData = newPersistedData[operation.alias]
 
 			// probably multiple operations removing same entity, resulting in no data for some of them
 			if (!receivedData) {
@@ -70,6 +68,12 @@ export class RequestResponseNormalizer {
 			if (Array.isArray(receivedData)) {
 				throw new BindingError()
 			}
+
+			if (operation.subTreeType === 'none') {
+				this.processEntityData(persistedEntityDataStore, receivedData, operation.markers)
+				continue
+			}
+			const { subTreePlaceholder, subTreeType } = operation
 
 			if (operation.type === 'update' || operation.type === 'create') {
 				const id = this.processEntityData(persistedEntityDataStore, receivedData, operation.markers)

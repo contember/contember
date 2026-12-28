@@ -21,6 +21,7 @@ namespace BoardModel {
 		note = c.stringColumn()
 		slug = c.stringColumn().unique()
 		column = c.manyHasOne(Column, 'cards')
+		photo = c.oneHasOne(Photo, 'card')
 		cover = c.manyHasOne(Image)
 		comments = c.oneHasMany(Comment, 'card')
 		tags = c.manyHasMany(Tag, 'cards')
@@ -36,6 +37,11 @@ namespace BoardModel {
 		cards = c.manyHasManyInverse(Card, 'tags')
 	}
 
+	export class Photo {
+		url = c.stringColumn()
+		card = c.oneHasOneInverse(Card, 'photo')
+	}
+
 	export class Image {
 		url = c.stringColumn()
 	}
@@ -49,6 +55,8 @@ const secondCardId = 'bbbbbbbb-0000-0000-0000-000000000002'
 const thirdCardId = 'bbbbbbbb-0000-0000-0000-000000000003'
 const coverId = 'cccccccc-0000-0000-0000-000000000001'
 const tagId = 'dddddddd-0000-0000-0000-000000000001'
+const secondPhotoId = 'ffffffff-0000-0000-0000-000000000002'
+const otherPhotoId = 'ffffffff-0000-0000-0000-000000000003'
 const commentId = 'eeeeeeee-0000-0000-0000-000000000001'
 
 const column = { id: columnId, title: 'To do' }
@@ -65,7 +73,9 @@ const cardFixture = (id: string, label: string): EntityFixture => ({
 const firstCard = cardFixture(firstCardId, 'first')
 const secondCard: EntityFixture = {
 	...cardFixture(secondCardId, 'second'),
+	note: '',
 	cover: { id: coverId, url: 'old.png' },
+	photo: { id: secondPhotoId, url: 'second.jpg' },
 	comments: [{ id: commentId, text: 'old' }],
 }
 const thirdCard = cardFixture(thirdCardId, 'third')
@@ -86,6 +96,7 @@ const mount = async (node: ReactNode, cardsOfColumn: EntityFixture | EntityFixtu
 			column: { ...column, cards },
 			otherColumn: { id: otherColumnId, title: 'Done', cards: [] },
 			cards,
+			otherPhoto: { id: otherPhotoId, url: 'other.jpg', card: null },
 			images: [],
 		},
 		node,
@@ -111,18 +122,16 @@ const cardOf = (harness: BindingHarness) => harness.getEntity('card')
 const columnCard = (harness: BindingHarness, id: string) => cardOf(harness).getEntity('column').getEntityList('cards').getChildEntityById(id)
 const setValue = (entity: EntityAccessor, field: string, value: string) => entity.getField<string>(field).updateValue(value)
 
+/** The mutations in the order they run, without the aliases. Only updates by id are ever sent here. */
 const persist = async (harness: BindingHarness) => {
 	const previousCount = harness.server.requests.length
 	const { type } = await harness.persist()
 	const mutation = harness.server.requests.slice(previousCount).find(it => it.type === 'mutation')
-	return {
-		type,
-		sent: Object.entries(mutation?.variables ?? {}).filter(([name]) => name.includes('Input')).map(([, data]) => data),
-	}
+	const values = Object.entries(mutation?.variables ?? {})
+	const ids = values.filter(([name]) => name.includes('UniqueWhere')).map(([, value]) => value)
+	const inputs = values.filter(([name]) => name.includes('UpdateInput')).map(([, value]) => value)
+	return { type, sent: inputs.map((data, index) => [ids[index], data]) }
 }
-
-const updateOf = (id: string, data: object) => ({ alias: expect.any(String), update: { by: { id }, data } })
-const updateOfColumnCards = (...updates: object[]) => ({ column: { update: { cards: updates } } })
 
 describe('changes on the way back to the parent', () => {
 	it('sends a change of another row along with a change of the row the page has started from', async () => {
@@ -135,7 +144,10 @@ describe('changes on the way back to the parent', () => {
 		const { type, sent } = await persist(harness)
 
 		expect(type).toBe('justSuccess')
-		expect(sent).toEqual([{ label: 'first changed', ...updateOfColumnCards(updateOf(secondCardId, { label: 'second changed' })) }])
+		expect(sent).toEqual([
+			[{ id: firstCardId }, { label: 'first changed' }],
+			[{ id: secondCardId }, { label: 'second changed' }],
+		])
 	})
 
 	it('sends a change of another row when there is nothing else to send', async () => {
@@ -143,8 +155,9 @@ describe('changes on the way back to the parent', () => {
 
 		await harness.update(() => setValue(columnCard(harness, secondCardId), 'label', 'second changed'))
 
-		expect((await persist(harness)).sent).toEqual([updateOfColumnCards(updateOf(secondCardId, { label: 'second changed' }))])
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { label: 'second changed' }]])
 		expect(columnCard(harness, secondCardId).getField<string>('label').value).toBe('second changed')
+		expect(cardOf(harness).hasUnpersistedChanges).toBe(false)
 		expect((await persist(harness)).type).toBe('nothingToPersist')
 	})
 
@@ -162,11 +175,10 @@ describe('changes on the way back to the parent', () => {
 			setValue(columnCard(harness, thirdCardId), 'note', 'third changed')
 		})
 
-		expect((await persist(harness)).sent).toEqual([{
-			label: 'first changed',
-			note: 'only in the list',
-			...updateOfColumnCards(updateOf(thirdCardId, { note: 'third changed' })),
-		}])
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: firstCardId }, { label: 'first changed', note: 'only in the list' }],
+			[{ id: thirdCardId }, { note: 'third changed' }],
+		])
 	})
 
 	it('sends what is nested in the other rows', async () => {
@@ -189,16 +201,40 @@ describe('changes on the way back to the parent', () => {
 			setValue(columnCard(harness, thirdCardId).getEntity('cover'), 'url', 'created.png')
 		})
 
-		expect((await persist(harness)).sent).toEqual([updateOfColumnCards(
-			updateOf(secondCardId, {
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: secondCardId }, {
 				cover: { update: { url: 'new.png' } },
 				comments: [
 					{ alias: expect.any(String), create: { text: 'new' } },
 					{ alias: expect.any(String), delete: { id: commentId } },
 				],
-			}),
-			updateOf(thirdCardId, { cover: { create: { url: 'created.png' } } }),
-		)])
+			}],
+			[{ id: thirdCardId }, { cover: { create: { url: 'created.png' } } }],
+		])
+	})
+
+	it('knows the saved value of a field that only another list shows', async () => {
+		const harness = await mount(cardTree(
+			<>
+				<HasMany field="cards">
+					<Field field="label" />
+				</HasMany>
+				<HasMany field="cards[label != 'x']">
+					<Field field="note" />
+				</HasMany>
+			</>,
+		))
+		const setNote = (value: string) =>
+			harness.update(() => {
+				const list = cardOf(harness).getEntity('column').getEntityList("cards[label != 'x']")
+				setValue(list.getChildEntityById(secondCardId), 'note', value)
+			})
+
+		await setNote('changed')
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { note: 'changed' }]])
+
+		await setNote('')
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { note: '' }]])
 	})
 
 	it('sends another row of a many-has-many relation', async () => {
@@ -216,9 +252,7 @@ describe('changes on the way back to the parent', () => {
 			setValue(tag.getEntityList('cards').getChildEntityById(secondCardId), 'label', 'second changed')
 		})
 
-		expect((await persist(harness)).sent).toEqual([{
-			tags: [updateOf(tagId, { cards: [updateOf(secondCardId, { label: 'second changed' })] })],
-		}])
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { label: 'second changed' }]])
 	})
 
 	it('sends another row that a has-many is reduced to', async () => {
@@ -233,10 +267,21 @@ describe('changes on the way back to the parent', () => {
 
 		await harness.update(() => setValue(cardOf(harness).getEntity("column.cards(slug = 'second')"), 'label', 'second changed'))
 
-		expect((await persist(harness)).sent).toEqual([updateOfColumnCards({
-			alias: expect.any(String),
-			update: { by: { slug: 'second' }, data: { label: 'second changed' } },
-		})])
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { label: 'second changed' }]])
+	})
+
+	it('puts a server error on the field of the other row', async () => {
+		const harness = await mount(cardTree(cardsWithLabel))
+		harness.server.failNextMutation({
+			errorMessage: 'Refused',
+			errors: [{ type: 'UniqueConstraintViolation', message: 'Duplicate', paths: [[{ field: 'label' }]] }],
+		})
+		await harness.update(() => setValue(columnCard(harness, secondCardId), 'label', 'second changed'))
+
+		await expect(harness.persist()).rejects.toMatchObject({ type: 'invalidInput' })
+
+		expect(columnCard(harness, secondCardId).getField('label').errors?.errors).toMatchObject([{ code: 'UniqueConstraintViolation' }])
+		expect(cardOf(harness).getField('label').errors).toBeUndefined()
 	})
 
 	it('leaves a row where it is when another path sends it', async () => {
@@ -254,38 +299,13 @@ describe('changes on the way back to the parent', () => {
 			setValue(columnCard(harness, secondCardId), 'label', 'second changed')
 		})
 
-		expect((await persist(harness)).sent).toEqual([{ label: 'first changed' }, { label: 'second changed' }])
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: firstCardId }, { label: 'first changed' }],
+			[{ id: secondCardId }, { label: 'second changed' }],
+		])
 	})
 
-	it('does not replace a relation by a new row that another path creates', async () => {
-		const cardsWithCover = (
-			<HasMany field="cards">
-				<HasOne field="cover">
-					<Field field="url" />
-				</HasOne>
-			</HasMany>
-		)
-		const harness = await mount(
-			<>
-				<EntityListSubTree entities="Image" alias="images">
-					<Field field="url" />
-				</EntityListSubTree>
-				{cardTree(cardsWithCover)}
-			</>,
-		)
-
-		await harness.update(() => {
-			harness.getEntityList('images').createNewEntity(getAccessor => setValue(getAccessor(), 'url', 'shared.png'))
-		})
-		await harness.update(() => {
-			const [image] = Array.from(harness.getEntityList('images'))
-			columnCard(harness, secondCardId).connectEntityAtField('cover', image)
-		})
-
-		expect((await persist(harness)).sent).toEqual([{ url: 'shared.png' }])
-	})
-
-	it('leaves a moved row to the path that moves it', async () => {
+	it('sends another row even if the starting one moves to a different parent', async () => {
 		const harness = await mount(
 			<>
 				{cardTree(cardsWithLabel)}
@@ -295,13 +315,84 @@ describe('changes on the way back to the parent', () => {
 
 		await harness.update(() => {
 			setValue(columnCard(harness, secondCardId), 'label', 'second changed')
-			harness.getEntity('otherColumn').getEntityList('cards').connectEntity(columnCard(harness, secondCardId))
-			setValue(columnCard(harness, thirdCardId), 'label', 'third changed')
+			harness.getEntity('otherColumn').getEntityList('cards').connectEntity(columnCard(harness, firstCardId))
 		})
 
 		expect((await persist(harness)).sent).toEqual([
-			{ cards: [{ alias: expect.any(String), connect: { id: secondCardId } }] },
-			updateOfColumnCards(updateOf(thirdCardId, { label: 'third changed' })),
+			[{ id: otherColumnId }, { cards: [{ alias: expect.any(String), connect: { id: firstCardId } }] }],
+			[{ id: secondCardId }, { label: 'second changed' }],
+		])
+	})
+
+	it('does not write to a row that has taken the place of the changed one', async () => {
+		const harness = await mount(
+			<>
+				{cardTree(
+					<HasMany field="cards">
+						<Field field="label" />
+						<HasOne field="photo">
+							<Field field="url" />
+						</HasOne>
+					</HasMany>,
+				)}
+				<EntitySubTree entity={`Photo(id = '${otherPhotoId}')`} alias="otherPhoto">
+					<HasOne field="card">
+						<Field field="label" />
+					</HasOne>
+				</EntitySubTree>
+			</>,
+		)
+
+		await harness.update(() => {
+			setValue(columnCard(harness, secondCardId).getEntity('photo'), 'url', 'second changed.jpg')
+			harness.getEntity('otherPhoto').connectEntityAtField('card', columnCard(harness, secondCardId))
+		})
+
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: otherPhotoId }, { card: { connect: { id: secondCardId } } }],
+			[{ id: secondPhotoId }, { url: 'second changed.jpg' }],
+		])
+	})
+
+	it('does not disconnect a relation in favour of a new row that is created elsewhere', async () => {
+		const harness = await mount(cardTree(
+			<HasMany field="cards">
+				<HasOne field="cover">
+					<Field field="url" />
+				</HasOne>
+			</HasMany>,
+		))
+
+		await harness.update(() => setValue(columnCard(harness, thirdCardId).getEntity('cover'), 'url', 'shared.png'))
+		await harness.update(() => {
+			columnCard(harness, secondCardId).connectEntityAtField('cover', columnCard(harness, thirdCardId).getEntity('cover'))
+		})
+
+		const { sent } = await persist(harness)
+		expect(sent).toEqual([[{ id: secondCardId }, { cover: { create: { url: 'shared.png' } } }]])
+	})
+
+	it('moves a nested row from one of the other rows to another', async () => {
+		const harness = await mount(
+			cardTree(
+				<HasMany field="cards">
+					<HasMany field="comments">
+						<Field field="text" />
+					</HasMany>
+				</HasMany>,
+			),
+			[secondCard, thirdCard, firstCard].toReversed(),
+		)
+
+		await harness.update(() => {
+			const from = columnCard(harness, secondCardId).getEntityList('comments')
+			const comment = from.getChildEntityById(commentId)
+			columnCard(harness, thirdCardId).getEntityList('comments').connectEntity(comment)
+			from.disconnectEntity(comment)
+		})
+
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: thirdCardId }, { comments: [{ alias: expect.any(String), connect: { id: commentId } }] }],
 		])
 	})
 
@@ -316,6 +407,6 @@ describe('changes on the way back to the parent', () => {
 			setValue(cardOf(harness), 'label', 'first changed')
 		})
 
-		expect((await persist(harness)).sent).toEqual([{ label: 'first changed' }])
+		expect((await persist(harness)).sent).toEqual([[{ id: firstCardId }, { label: 'first changed' }]])
 	})
 })

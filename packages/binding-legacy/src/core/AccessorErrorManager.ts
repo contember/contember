@@ -55,6 +55,9 @@ export class AccessorErrorManager {
 			const errorTreeRoot = preprocessor.preprocess()
 
 			this.setRootStateErrors(errorTreeRoot)
+			for (const [realm, errors] of preprocessor.preprocessSeparateRows()) {
+				this.setEntityStateErrors(realm, errors)
+			}
 
 			this.dumpErrorData(data)
 		})

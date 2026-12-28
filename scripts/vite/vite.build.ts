@@ -1,6 +1,5 @@
 import { defineConfig } from 'vite'
 import { resolve } from 'path'
-import react from '@vitejs/plugin-react'
 import { packages, rootDirectory } from './packages'
 import { resolveConfig } from './resolveConfig.js'
 
@@ -32,6 +31,7 @@ export default defineConfig(({ command, mode }) => {
 	const inputPaths = new Set(Object.values(inputs))
 
 	return ({
+		// No @vitejs/plugin-react here: it forces React's JSX runtime on every package, while the cli templates are Preact. Each tsconfig decides.
 		esbuild: {
 			target: 'es2020',
 		},
@@ -66,8 +66,6 @@ export default defineConfig(({ command, mode }) => {
 			sourcemap: true,
 			target: 'es2020',
 		},
-		plugins: [react()],
-
 		resolve: resolveConfig,
 	})
 })

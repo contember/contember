@@ -22,6 +22,12 @@ namespace Model {
 		author = c.manyHasOne(Author, 'articles')
 		cover = c.manyHasOne(Image)
 		tags = c.oneHasMany(Tag, 'article')
+		detail = c.oneHasOne(Detail, 'article')
+	}
+
+	export class Detail {
+		text = c.stringColumn()
+		article = c.oneHasOneInverse(Article, 'detail')
 	}
 
 	export class Image {
@@ -41,6 +47,7 @@ const authorId = 'aaaaaaaa-0000-0000-0000-000000000001'
 const articleId = 'bbbbbbbb-0000-0000-0000-000000000001'
 const coverId = 'cccccccc-0000-0000-0000-000000000001'
 const tagId = 'dddddddd-0000-0000-0000-000000000001'
+const detailId = 'eeeeeeee-0000-0000-0000-000000000001'
 const otherArticleId = 'bbbbbbbb-0000-0000-0000-000000000002'
 
 const emptyArticle: EntityFixture = { id: articleId, title: 'Hello', cover: null, tags: [] }
@@ -102,6 +109,8 @@ const mount = async ({ article = emptyArticle, usedPath = articleFields, isUsedP
 		data: {
 			article,
 			author: { id: authorId, name: 'Jane', articles: [article] },
+			sameAuthor: { id: authorId, articles: [article] },
+			authors: [{ id: authorId, articles: [article] }],
 			tags: [{ id: tagId, label: 'news', note: null, article: { id: articleId, title: 'Hello' } }],
 			tag: { id: tagId, label: 'news', article: { id: articleId, title: 'Hello' } },
 			image: { id: coverId, url: 'old.png' },
@@ -193,6 +202,24 @@ describe('a dropped change of a relation of a shared row', () => {
 		const { errors } = await persist(harness)
 
 		expect(errors).toEqual([reportOf('Article.cover', 'Author(…).articles.cover', 'Article.cover')])
+	})
+
+	it('reports a removal of an item that is only listed in a form that is never saved', async () => {
+		const harness = await mount({
+			article: fullArticle,
+			isUsedPathRendered: false,
+			extra: <EntitySubTree entity="Article" isCreating isUnpersisted alias="draft">{articleFields}</EntitySubTree>,
+		})
+		await harness.update(() => {
+			const tag = firstTag(harness.getEntity('article'))
+			harness.getEntity('draft').getEntityList('tags').connectEntity(tag)
+			harness.getEntity('article').getEntityList('tags').disconnectEntity(tag)
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.tags', 'Author(…).articles.tags', 'Article(…).tags')])
+		expect(sentData).toEqual([{ title: 'Edited' }])
 	})
 
 	it('reports it even if there is nothing left to send', async () => {
@@ -375,6 +402,76 @@ describe('an ordinary save of a shared row', () => {
 			harness.getEntity('article').getField('title').updateValue('Edited')
 		})
 		await expectSilentPersist(harness, [connectTag, { title: 'Edited' }])
+	})
+
+	it('is silent about an item removed from a list if the item itself is disconnected as well', async () => {
+		const harness = await mount({ article: fullArticle, isUsedPathRendered: false, extra: tagTree })
+		await harness.update(() => {
+			const tags = harness.getEntity('article').getEntityList('tags')
+			harness.getEntity('tag').disconnectEntityAtField('article')
+			tags.disconnectEntity(Array.from(tags)[0])
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		await expectSilentPersist(harness, [{ article: { disconnect: true } }, { title: 'Edited' }])
+	})
+
+	it('is silent about a has-one moved to another row that shows its parent', async () => {
+		const detail = { id: detailId, text: 'Old', article: { id: articleId, title: 'Hello' } }
+		harness = await createBindingHarness({
+			schema,
+			data: { articles: [{ id: articleId, title: 'Hello', detail }, { id: otherArticleId, title: 'Other', detail: null }] },
+			node: (
+				<EntityListSubTree entities="Article" alias="articles">
+					<Field field="title" />
+					<HasOne field="detail">
+						<Field field="text" />
+						<HasOne field="article">
+							<Field field="title" />
+						</HasOne>
+					</HasOne>
+				</EntityListSubTree>
+			),
+		})
+		const [article, otherArticle] = Array.from(harness.getEntityList('articles'))
+		await harness.update(() => {
+			article.getField('detail.text').updateValue('New')
+			otherArticle.connectEntityAtField('detail', article.getEntity('detail'))
+		})
+		await expectSilentPersist(harness, [{ detail: { update: { text: 'New' } } }, { detail: { connect: { id: detailId } } }])
+	})
+
+	it('is silent about the parent of an item saved before by a path that does not show it', async () => {
+		const articles = (
+			<HasMany field="articles">
+				<HasMany field="tags">
+					<Field field="label" />
+					<HasOne field="article">
+						<Field field="title" />
+					</HasOne>
+				</HasMany>
+			</HasMany>
+		)
+		const harness = await mount({
+			usedPath: <Field field="title" />,
+			extra: (
+				<Unrendered>
+					<EntityListSubTree entities="Author" alias="authors">{articles}</EntityListSubTree>
+					<EntitySubTree entity={`Author(id = '${authorId}')`} alias="sameAuthor">{articles}</EntitySubTree>
+				</Unrendered>
+			),
+		})
+		await harness.update(() => {
+			harness.getEntity('article').getEntityList('tags').createNewEntity(getEntity => getEntity().getField('label').updateValue('new'))
+		})
+		await persist(harness)
+		for (const author of [harness.getEntity('sameAuthor'), ...harness.getEntityList('authors')]) {
+			await harness.update(() => {
+				firstTag(Array.from(author.getEntityList('articles'))[0])
+			})
+		}
+		await harness.update(() => firstTag(harness.getEntity('article')).getField('label').updateValue('edited'))
+		const { errors } = await persist(harness)
+		expect(errors).toEqual([])
 	})
 
 	it('is silent about an item added to another list that shows its parent', async () => {

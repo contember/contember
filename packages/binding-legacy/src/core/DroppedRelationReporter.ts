@@ -63,7 +63,9 @@ export class DroppedRelationReporter {
 		}
 		const { marker, parent } = skipped.blueprint
 		if (this.unsentBackReferences.has(handled)) {
-			return hasOwnChange(parent) && this.isChanged(skipped) && !this.isAddedToList(parent.entity, marker.parameters.field)
+			const isSentFromOtherSide = this.getRealmsInRelation(parent.entity, marker.parameters.field)
+				.some(realm => this.treeStore.getPathBackToParent(realm)?.parent.entity === skipped.entity)
+			return hasOwnChange(parent) && this.isChanged(skipped) && !isSentFromOtherSide
 		}
 		const deleted = parent.plannedHasOneDeletions?.get(marker.placeholderName)
 		if (deleted !== undefined && deleted.entity.id.value === handled.entity.id.value) {
@@ -111,7 +113,7 @@ export class DroppedRelationReporter {
 		})
 	}
 
-	/** Adding a row to a list of another parent takes it away from the original one, so there is no need for the removal to be sent. */
+	/** Moving a row takes it away from its original parent, no matter which side it is done from. The removal need not be sent. */
 	private isMoved(list: EntityListState, id: EntityId): boolean {
 		const row = list.children.get(id)
 		if (row === undefined || list.blueprint.type !== 'hasMany') {
@@ -119,19 +121,29 @@ export class DroppedRelationReporter {
 		}
 		const { parent, marker } = list.blueprint
 		const { type } = this.treeStore.schema.getEntityRelation(parent.entity.entityName, marker.parameters.field)
-		const field = this.treeStore.getPathBackToParent(row)?.fieldBackToParent
-		return type === 'OneHasMany' && field !== undefined && this.isAddedToList(row.entity, field)
+		const fieldBack = this.treeStore.getPathBackToParent(row)?.fieldBackToParent
+		if (type !== 'OneHasMany' || fieldBack === undefined) {
+			return false
+		}
+		const isAddedToList = this.getRealmsInRelation(row.entity, fieldBack).some(realm => {
+			const persistedIds = realm.blueprint.type === 'listEntity' ? this.getPersistedValue(realm.blueprint.parent) : undefined
+			return realm.blueprint.type === 'listEntity' && !(persistedIds instanceof Set && persistedIds.has(id))
+		})
+		return isAddedToList
+			|| Array.from(row.entity.realms.values()).some(realm =>
+				realm.type === 'entityRealm' && !isNeverPersisted(realm)
+				&& Array.from(realm.children.values()).some(child =>
+					isHasOne(child) && child.blueprint.type === 'hasOne'
+					&& child.blueprint.marker.parameters.field === fieldBack && child.entity !== parent.entity
+				)
+			)
 	}
 
-	/** Finds out whether there is a new item of a list that has the given field on the other side of the relation. */
-	private isAddedToList(row: EntityState, field: FieldName): boolean {
-		return Array.from(row.realms.values()).some(realm => {
-			if (realm.blueprint.type !== 'listEntity' || this.treeStore.getPathBackToParent(realm)?.fieldBackToParent !== field) {
-				return false
-			}
-			const persistedIds = this.getPersistedValue(realm.blueprint.parent)
-			return !(persistedIds instanceof Set && persistedIds.has(row.id.value))
-		})
+	/** Finds where the row is placed directly in a relation that the given field is the other side of. */
+	private getRealmsInRelation(row: EntityState, fieldBack: FieldName): HasOneState[] {
+		return Array.from(row.realms.values()).filter(realm =>
+			!isNeverPersisted(realm) && this.treeStore.getPathBackToParent(realm)?.fieldBackToParent === fieldBack
+		)
 	}
 
 	/** Removing a row applies to all the paths, except for those that are only initialized afterwards. */

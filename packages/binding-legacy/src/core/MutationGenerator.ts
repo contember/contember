@@ -156,6 +156,7 @@ export class MutationGenerator {
 		}
 
 		this.updateSeparateRows(mutations, operations)
+		// Has to come last: a change inside a separate row would otherwise be reported even though it is sent.
 		this.droppedRelationReporter.report()
 
 		return { mutations, operations }

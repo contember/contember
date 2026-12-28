@@ -43,11 +43,13 @@ export class DroppedRelationReporter {
 	public report(): void {
 		const messages = new Set<string | undefined>()
 		for (const [handled, skippedStates] of this.skippedByHandled) {
-			for (const skipped of skippedStates) {
-				if (!isNeverPersisted(skipped) && this.isDropped(handled, skipped)) {
-					messages.add(this.describe(handled, skipped))
-					break
-				}
+			const usedParent = this.unsentBackReferences.get(handled)
+			const isUsedPlace = (it: RelationState) => usedParent !== undefined && it.blueprint.parent === usedParent
+			// The used place may hold the change as well, but the report has to tell where else to look.
+			const candidates = Array.from(skippedStates).sort((a, b) => Number(isUsedPlace(a)) - Number(isUsedPlace(b)))
+			const dropped = candidates.find(it => !isNeverPersisted(it) && this.isDropped(handled, it))
+			if (dropped !== undefined) {
+				messages.add(this.describe(handled, dropped))
 			}
 		}
 		// Rows of the same list differ in their ids only, which are not to be printed.

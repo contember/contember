@@ -545,3 +545,62 @@ describe('an ordinary save of a shared row', () => {
 		await expectSilentPersist(harness, [{ title: 'Edited' }])
 	})
 })
+
+describe('a change inside the list of an article that has been reached through one of its tags', () => {
+	const otherTagId = 'dddddddd-0000-0000-0000-000000000002'
+	const article: EntityFixture = {
+		...emptyArticle,
+		tags: [{ id: tagId, label: 'news', note: null }, { id: otherTagId, label: 'sport', note: null }],
+	}
+	const tags = (
+		<HasMany field="tags">
+			<Field field="label" />
+			<Field field="note" />
+		</HasMany>
+	)
+	const paths: Record<string, (harness: BindingHarness) => EntityAccessor> = {
+		'Tag(…).article': harness => harness.getEntity('tag').getEntity('article'),
+		'Article(…)': harness => harness.getEntity('article'),
+	}
+	const mountTag = async () =>
+		harness = await createBindingHarness({
+			schema,
+			data: { article, tag: { id: tagId, label: 'news', article } },
+			// The last sub-tree is sent first, so the article is reached through the tag and its list leads back there.
+			node: (
+				<>
+					<EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">{tags}</EntitySubTree>
+					<EntitySubTree entity={`Tag(id = '${tagId}')`} alias="tag">
+						<Field field="label" />
+						<HasOne field="article">{tags}</HasOne>
+					</EntitySubTree>
+				</>
+			),
+		})
+
+	for (const [path, getArticle] of Object.entries(paths)) {
+		it(`is saved without a report when another tag is edited in ${path}`, async () => {
+			const harness = await mountTag()
+			await harness.update(() => {
+				getArticle(harness).getEntityList('tags').getChildEntityById(otherTagId).getField('note').updateValue('Edited')
+				harness.getEntity('tag').getField('label').updateValue('Mine')
+			})
+			const { sentData, errors } = await persist(harness)
+
+			expect(sentData).toEqual([{ label: 'Mine' }, { note: 'Edited' }])
+			expect(errors).toEqual([])
+		})
+
+		it(`is reported when a new tag is added in ${path}`, async () => {
+			const harness = await mountTag()
+			await harness.update(() => {
+				getArticle(harness).getEntityList('tags').createNewEntity(getEntity => getEntity().getField('label').updateValue('secret'))
+				harness.getEntity('tag').getField('label').updateValue('Mine')
+			})
+			const { sentData, errors } = await persist(harness)
+
+			expect(sentData).toEqual([{ label: 'Mine' }])
+			expect(errors).toEqual([reportOf('Article.tags', 'Tag(…).article.tags', 'Article(…).tags')])
+		})
+	}
+})

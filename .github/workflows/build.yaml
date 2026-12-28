@@ -31,7 +31,7 @@ jobs:
           - job_name: build
             run_script: |
               bun run build
-              CONTEMBER_TEST_BUILT_CLI=1 bun test --conditions=typescript packages/cli/tests/cases/unit/cli-process.test.ts packages/create/tests/cases/unit/create-process.test.ts
+              CONTEMBER_TEST_BUILT_CLI=1 bun test --conditions=typescript packages/cli/tests/cases/unit/cli-process.test.ts packages/cli/tests/cases/unit/cli-package.test.ts packages/create/tests/cases/unit/create-process.test.ts
 
           - job_name: api-exporter
             run_script: |

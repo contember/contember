@@ -45,12 +45,14 @@ const collectWorkspacePackages = (name: string, collected = new Set<string>()): 
 }
 
 describe.skipIf(!testBuiltCli)('the packed CLI installed by npm runs under Node', () => {
-	const directory = fs.mkdtempSync(join(os.tmpdir(), 'contember-cli-package-'))
-	const project = join(directory, 'project')
+	let directory: string
+	let project: string
 	const runCli = (entrypoint: 'run.js' | 'run.cjs', ...args: string[]) =>
 		run(['node', join(project, 'node_modules/@contember/cli/dist/production', entrypoint), ...args], project)
 
 	beforeAll(async () => {
+		directory = fs.mkdtempSync(join(os.tmpdir(), 'contember-cli-package-'))
+		project = join(directory, 'project')
 		const tarballs = await Promise.all(
 			Array.from(collectWorkspacePackages('cli')).map(async name => {
 				if (!fs.existsSync(join(packagesDir, name, 'dist/production'))) {

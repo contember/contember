@@ -63,9 +63,11 @@ export class DroppedRelationReporter {
 		}
 		const { marker, parent } = skipped.blueprint
 		if (this.unsentBackReferences.has(handled)) {
-			const isSentFromOtherSide = this.getRealmsInRelation(parent.entity, marker.parameters.field)
-				.some(realm => this.treeStore.getPathBackToParent(realm)?.parent.entity === skipped.entity)
-			return hasOwnChange(parent) && this.isChanged(skipped) && !isSentFromOtherSide
+			// Looking for the other side is slow on large lists, hence last.
+			return hasOwnChange(parent)
+				&& this.isChanged(skipped)
+				&& !this.getRealmsInRelation(parent.entity, marker.parameters.field)
+					.some(realm => this.treeStore.getPathBackToParent(realm)?.parent.entity === skipped.entity)
 		}
 		const deleted = parent.plannedHasOneDeletions?.get(marker.placeholderName)
 		if (deleted !== undefined && deleted.entity.id.value === handled.entity.id.value) {

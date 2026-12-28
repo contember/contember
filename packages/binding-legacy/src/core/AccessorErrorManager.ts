@@ -1,7 +1,7 @@
 import { ErrorAccessor } from '@contember/binding-common'
 import { ErrorsPreprocessor } from './ErrorsPreprocessor.js'
 import { EventManager } from './EventManager.js'
-import { EntityListState, EntityRealmState, getEntityMarker, StateNode } from './state/index.js'
+import { EntityListState, EntityRealmState, getEntityMarker, StateIterator, StateNode } from './state/index.js'
 import type { TreeStore } from './TreeStore.js'
 import { SubMutationOperation } from './MutationGenerator.js'
 import { DataBindingTransactionResult } from '@contember/binding-common'
@@ -23,7 +23,8 @@ export class AccessorErrorManager {
 	}
 
 	public getErrors(): ErrorAccessor.Error[] {
-		return Array.from(this.errorsByState.values(), it => Array.from(it.values())).flat()
+		// The same error may be set in several places.
+		return Array.from(new Set(Array.from(this.errorsByState.values(), it => Array.from(it.values())).flat()))
 	}
 
 	public clearErrors() {
@@ -55,6 +56,12 @@ export class AccessorErrorManager {
 			const errorTreeRoot = preprocessor.preprocess()
 
 			this.setRootStateErrors(errorTreeRoot)
+			for (const [row, errors] of preprocessor.preprocessSeparateRows()) {
+				// The refused field might be shown only in some of the places.
+				for (const realm of StateIterator.eachSiblingRealm(row)) {
+					this.setEntityStateErrors(realm, errors)
+				}
+			}
 
 			this.dumpErrorData(data)
 		})

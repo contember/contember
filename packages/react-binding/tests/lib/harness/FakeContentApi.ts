@@ -16,6 +16,8 @@ import { ContentQueryBuilder, MutationError, Result, ValidationError } from '@co
 import { GraphQlClient } from '@contember/graphql-client'
 import { WireConnection, wireConnection, WireEntity, WireValue } from './wireData.js'
 
+type EntityState = Extract<SubMutationOperation, { subTreeType: 'none' }>['realm']['entity']
+
 export type EntityFixture = { [fieldName: string]: FixtureValue }
 export type FixtureValue = string | number | boolean | null | EntityId | EntityFixture | EntityFixture[]
 
@@ -151,6 +153,9 @@ export class FakeContentApi {
 	}
 
 	private nodeForOperation(operation: SubMutationOperation): WireEntity | null {
+		if (operation.subTreeType === 'none') {
+			return this.fromEveryPlace(operation.realm.getAccessor(), operation.realm.entity, operation.markers)
+		}
 		const subTree = this.getSubTreeState(operation.subTreePlaceholder)
 
 		if (operation.type === 'delete') {
@@ -171,6 +176,36 @@ export class FakeContentApi {
 			}
 		}
 		throw new Error(`The mutation targets an unknown sub-tree '${placeholder}'.`)
+	}
+
+	/** Same as `fromAccessor`, but a marker may come from any place that shows the entity. */
+	private fromEveryPlace(accessor: EntityAccessor, entity: EntityState, markers: EntityFieldMarkers): WireEntity {
+		const result: WireEntity = { [PRIMARY_KEY_NAME]: this.idOf(accessor), __typename: entity.entityName }
+		const places = Array.from(entity.realms.values(), it => it.type === 'entityRealm' ? it.children : undefined)
+
+		for (const [placeholder, marker] of markers) {
+			if (marker instanceof FieldMarker && marker.fieldName === PRIMARY_KEY_NAME) {
+				continue
+			}
+			const state = places.find(it => it?.has(placeholder))?.get(placeholder)
+			if (state === undefined) {
+				throw new Error(`No place shows '${placeholder}' of ${entity.entityName}.`)
+			}
+			if (state.type === 'field') {
+				result[placeholder] = state.value as WireValue
+			} else if (marker instanceof HasManyRelationMarker && state.type === 'entityList') {
+				result[placeholder] = wireConnection(
+					Array.from(state.children.values(), it => this.fromEveryPlace(it.getAccessor(), it.entity, marker.fields.markers)),
+				)
+			} else if (marker instanceof HasOneRelationMarker && state.type !== 'entityList') {
+				const child = state.getAccessor()
+				result[placeholder] = child.existsOnServer || child.hasUnpersistedChanges
+					? this.fromEveryPlace(child, state.entity, marker.fields.markers)
+					: null
+			}
+		}
+
+		return result
 	}
 
 	/** Builds what the server would return for an entity it has just written, straight off the binding's own tree. */

@@ -3,6 +3,7 @@ import { DataBindingTransactionResult } from '@contember/binding-common'
 import { assertNever } from '@contember/binding-common'
 import { MutationAlias } from './requestAliases/index.js'
 import { SubMutationOperation } from './MutationGenerator.js'
+import type { EntityRealmState } from './state/index.js'
 import { MutationError, MutationResult, ValidationError } from '@contember/client'
 
 class ErrorsPreprocessor {
@@ -19,6 +20,9 @@ class ErrorsPreprocessor {
 		}
 
 		for (const operation of this.operations) {
+			if (operation.subTreeType === 'none') {
+				continue
+			}
 			const mutationResponse = this.requestResponse.data[operation.alias]
 			const processedResponse = this.processMutationResponse(mutationResponse)
 
@@ -50,6 +54,19 @@ class ErrorsPreprocessor {
 			}
 		}
 		return treeRoot
+	}
+
+	/** Errors of the rows that are updated on their own, i.e. outside of any sub-tree. */
+	public *preprocessSeparateRows(): Iterable<[EntityRealmState, ErrorsPreprocessor.ErrorNode]> {
+		for (const operation of this.operations) {
+			if (operation.subTreeType !== 'none') {
+				continue
+			}
+			const errors = this.processMutationResponse(this.requestResponse.data[operation.alias])
+			if (errors !== undefined) {
+				yield [operation.realm, errors]
+			}
+		}
 	}
 
 	private processMutationResponse(mutationResponse: MutationResult): ErrorsPreprocessor.ErrorNode | undefined {

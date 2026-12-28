@@ -3,7 +3,7 @@ import { ClientGeneratedUuid, ReceivedEntityData, ServerId } from '@contember/bi
 import { BindingError } from '@contember/binding-common'
 import { PRIMARY_KEY_NAME, TYPENAME_KEY_NAME } from '@contember/binding-common'
 import { EntityFieldMarkers, FieldMarker, HasManyRelationMarker, HasOneRelationMarker } from '@contember/binding-common'
-import type { EntityId, EntityName, PlaceholderName, UniqueWhere } from '@contember/binding-common'
+import type { EntityId, EntityName, PlaceholderName, UniqueEntityId, UniqueWhere } from '@contember/binding-common'
 import { isEmptyObject } from '../utils/index.js'
 import { assertNever } from '@contember/binding-common'
 import { QueryGenerator } from './QueryGenerator.js'
@@ -35,16 +35,29 @@ export type PersistMutationResult = {
 export class MutationGenerator {
 	private aliasCounter = 1
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
-	private processedDeletes = new Set<string>()
+	private processedDeletes = new Set<UniqueEntityId>()
+
+	/** Every entity that the mutation creates, updates, deletes or moves to another parent. */
+	private writtenEntities = new Set<UniqueEntityId>()
+	private hasRowsOnPathBack = false
+	private isOnPathBack = false
 
 	private constructor(
 		private readonly treeStore: TreeStore,
 		private readonly qb: ContentQueryBuilder,
+		private readonly writtenOffPathBack?: ReadonlySet<UniqueEntityId>,
 	) {
 	}
 
 	public static getPersistMutation(treeStore: TreeStore, qb: ContentQueryBuilder): PersistMutationResult {
-		return new MutationGenerator(treeStore, qb).getPersistMutation()
+		const generator = new MutationGenerator(treeStore, qb)
+		const result = generator.getPersistMutation()
+		if (!generator.hasRowsOnPathBack) {
+			return result
+		}
+		// A row found on the way back to its parent (`card.column.cards`) is only sent from there when nothing else writes to it.
+		// That is not known until the rest has been generated. The second run adds to the first one and never changes what is already there.
+		return new MutationGenerator(treeStore, qb, generator.writtenEntities).getPersistMutation()
 	}
 
 	private getPersistMutation(): PersistMutationResult {
@@ -102,11 +115,9 @@ export class MutationGenerator {
 								continue
 							}
 							if (removalType === 'delete') {
-								const key = `${subTreeState.entityName}#${removedId}`
-								if (this.processedDeletes.has(key)) {
+								if (!this.claimDelete(removedId, subTreeState.entityName)) {
 									continue
 								}
-								this.processedDeletes.add(key)
 								const alias = this.createAlias()
 								mutations[alias] = this.createDeleteMutation(
 									subTreeState.entityName,
@@ -142,6 +153,7 @@ export class MutationGenerator {
 		const alias = this.createAlias()
 
 		if (realmState.entity.isScheduledForDeletion) {
+			this.writtenEntities.add(realmState.entity.id.uniqueValue)
 			const mutation = this.createDeleteMutation(
 				realmState.entity.entityName,
 				entityId,
@@ -246,6 +258,10 @@ export class MutationGenerator {
 	private getCreateDataInput(
 		currentState: EntityRealmState | EntityRealmStateStub,
 	): Input.CreateDataInput | undefined {
+		if (this.isLeftToOtherPath(currentState.entity.id.uniqueValue)) {
+			return undefined
+		}
+
 		let processedPlaceholders = this.processedPlaceholdersByEntity.get(currentState.entity)
 
 		if (processedPlaceholders === undefined) {
@@ -424,7 +440,11 @@ export class MutationGenerator {
 			}
 		}
 
-		return isEmptyObject(result) ? undefined : result
+		if (isEmptyObject(result)) {
+			return undefined
+		}
+		this.writtenEntities.add(currentState.entity.id.uniqueValue)
+		return result
 	}
 
 	private getCreateOneRelationInput(
@@ -464,6 +484,9 @@ export class MutationGenerator {
 			const runtimeId = entityRealm.entity.id
 			const alias = MutationAlias.encodeEntityId(runtimeId)
 			if (this.shouldConnectInsteadOfCreate(entityRealm)) {
+				if (!this.claimMove(fieldState, runtimeId.uniqueValue)) {
+					continue
+				}
 				result.push({
 					alias,
 					connect: { [PRIMARY_KEY_NAME]: runtimeId.value },
@@ -489,7 +512,70 @@ export class MutationGenerator {
 		return runtimeId.existsOnServer || (runtimeId instanceof ClientGeneratedUuid && (processedPlaceholders?.has(PRIMARY_KEY_NAME) ?? false))
 	}
 
+	/** On the way back to the parent, whatever the rest of the mutation writes to has to stay exactly as it is. */
+	private isLeftToOtherPath(id: UniqueEntityId): boolean {
+		return this.isOnPathBack && (this.writtenOffPathBack?.has(id) ?? false)
+	}
+
+	/** Returns false when the entity must not be deleted from here, typically because it already is from elsewhere. */
+	private claimDelete(id: EntityId, entityName: EntityName): boolean {
+		const uniqueId = ServerId.formatUniqueValue(id, entityName)
+		if (this.processedDeletes.has(uniqueId) || this.isLeftToOtherPath(uniqueId)) {
+			return false
+		}
+		this.processedDeletes.add(uniqueId)
+		this.writtenEntities.add(uniqueId)
+		return true
+	}
+
+	/**
+	 * A row of a one-has-many has a single parent, so connecting it elsewhere takes it away from the previous one.
+	 * Returns false when that must not be done from here, as the rest of the mutation relies on where the row is.
+	 */
+	private claimMove(list: EntityListState, id: UniqueEntityId): boolean {
+		const { parent, marker } = list.blueprint
+		if (
+			parent === undefined || !(marker instanceof HasManyRelationMarker)
+			|| this.treeStore.schema.getEntityRelation(parent.entity.entityName, marker.parameters.field).type !== 'OneHasMany'
+		) {
+			return true
+		}
+		if (this.isLeftToOtherPath(id)) {
+			return false
+		}
+		this.writtenEntities.add(id)
+		return true
+	}
+
+	/**
+	 * The relation back to the parent itself is never sent, as it is already given by the path that has led here.
+	 * That leaves the changes inside the other rows it holds, e.g. the other cards of `card.column.cards`.
+	 */
+	private getPathBackRowInput<Input>(
+		parent: EntityRealmState,
+		row: EntityRealmState | EntityRealmStateStub,
+		isPersisted: boolean,
+		getInput: (row: EntityRealmState) => Input | undefined,
+	): Input | undefined {
+		if (row.type === 'entityRealmStub' || row.entity === parent.entity || !row.entity.id.existsOnServer || !isPersisted) {
+			return undefined
+		}
+		this.hasRowsOnPathBack = true
+		if (this.writtenOffPathBack === undefined) {
+			return undefined
+		}
+		const wasOnPathBack = this.isOnPathBack
+		this.isOnPathBack = true
+		const input = getInput(row)
+		this.isOnPathBack = wasOnPathBack
+		return input
+	}
+
 	private getUpdateDataInput(currentState: EntityRealmState): Input.UpdateDataInput | undefined {
+		if (this.isLeftToOtherPath(currentState.entity.id.uniqueValue)) {
+			return undefined
+		}
+
 		let processedPlaceholders = this.processedPlaceholdersByEntity.get(currentState.entity)
 
 		if (processedPlaceholders === undefined) {
@@ -528,10 +614,14 @@ export class MutationGenerator {
 						if (!(marker instanceof HasOneRelationMarker)) {
 							throw new BindingError()
 						}
-						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+						const parentOnPathBack = pathBack?.fieldBackToParent === marker.parameters.field ? pathBack.parent : undefined
+						const reducedBy = marker.parameters.reducedBy
+						if (parentOnPathBack !== undefined && reducedBy === undefined) {
 							continue
 						}
-						const reducedBy = marker.parameters.reducedBy
+						if (!fieldState.entity.id.existsOnServer && this.isLeftToOtherPath(fieldState.entity.id.uniqueValue)) {
+							continue
+						}
 
 						const persistedValue = entityData?.get?.(placeholderName)?.value
 						if (reducedBy === undefined) {
@@ -540,7 +630,15 @@ export class MutationGenerator {
 								result[marker.parameters.field] = relationData
 							}
 						} else {
-							const relationData = this.getUpdateManyRelationForReducedInput(currentState, fieldState, persistedValue, placeholderName, reducedBy)
+							const getRelationData = () => this.getUpdateManyRelationForReducedInput(currentState, fieldState, persistedValue, placeholderName, reducedBy)
+							const relationData = parentOnPathBack === undefined
+								? getRelationData()
+								: this.getPathBackRowInput(
+									parentOnPathBack,
+									fieldState,
+									persistedValue instanceof ServerId && persistedValue.value === fieldState.entity.id.value,
+									getRelationData,
+								)
 							if (relationData !== undefined) {
 								const current = result[marker.parameters.field]
 								if (Array.isArray(current)) {
@@ -557,15 +655,14 @@ export class MutationGenerator {
 						if (!(marker instanceof HasManyRelationMarker)) {
 							throw new BindingError()
 						}
-						if (pathBack?.fieldBackToParent === marker.parameters.field) {
-							continue
-						}
 						const persistedEntityIds = entityData?.get?.(placeholderName)?.value ?? new Set()
 
 						if (!(persistedEntityIds instanceof Set)) {
 							continue
 						}
-						const relationData = this.getUpdateManyRelationInput(fieldState, persistedEntityIds)
+						const relationData = pathBack?.fieldBackToParent === marker.parameters.field
+							? this.getPathBackListInput(pathBack.parent, fieldState, persistedEntityIds)
+							: this.getUpdateManyRelationInput(fieldState, persistedEntityIds)
 						if (relationData !== undefined) {
 							const current = result[marker.parameters.field]
 							if (Array.isArray(current)) {
@@ -582,7 +679,11 @@ export class MutationGenerator {
 			}
 		}
 
-		return isEmptyObject(result) ? undefined : result
+		if (isEmptyObject(result)) {
+			return undefined
+		}
+		this.writtenEntities.add(currentState.entity.id.uniqueValue)
+		return result
 	}
 
 	private getUpdateOneRelationInput(
@@ -611,11 +712,9 @@ export class MutationGenerator {
 
 			const plannedDeletion = currentState.plannedHasOneDeletions?.get(placeholderName)
 			if (plannedDeletion !== undefined) {
-				const key = `${persistedValue.entityName}#${persistedValue.value}`
-				if (this.processedDeletes.has(key)) {
+				if (!this.claimDelete(persistedValue.value, persistedValue.entityName)) {
 					return undefined
 				}
-				this.processedDeletes.add(key)
 
 				// It's planned for deletion.
 				// TODO also potentially do something about the current entity
@@ -689,11 +788,9 @@ export class MutationGenerator {
 			}
 			const plannedDeletion = currentState.plannedHasOneDeletions?.get(placeholderName)
 			if (plannedDeletion !== undefined) {
-				const key = `${persistedValue.entityName}#${persistedValue.value}`
-				if (this.processedDeletes.has(key)) {
+				if (!this.claimDelete(persistedValue.value, persistedValue.entityName)) {
 					return undefined
 				}
-				this.processedDeletes.add(key)
 				return [{
 					alias,
 					delete: reducedBy,
@@ -742,6 +839,35 @@ export class MutationGenerator {
 		}
 	}
 
+	private getUpdateRowInput(row: EntityRealmState) {
+		const data = this.getUpdateDataInput(row)
+		if (data === undefined) {
+			return undefined
+		}
+		return {
+			alias: MutationAlias.encodeEntityId(row.entity.id),
+			update: {
+				by: { [PRIMARY_KEY_NAME]: row.entity.id.value },
+				data,
+			},
+		}
+	}
+
+	private getPathBackListInput(
+		parent: EntityRealmState,
+		list: EntityListState,
+		persistedEntityIds: Set<EntityId>,
+	): Input.UpdateManyRelationInput | undefined {
+		const input: Input.UpdateManyRelationInput = []
+		for (const row of list.children.values()) {
+			const rowInput = this.getPathBackRowInput(parent, row, persistedEntityIds.has(row.entity.id.value), it => this.getUpdateRowInput(it))
+			if (rowInput !== undefined) {
+				input.push(rowInput)
+			}
+		}
+		return input.length === 0 ? undefined : input
+	}
+
 	private getUpdateManyRelationInput(
 		fieldState: EntityListState,
 		persistedEntityIds: Set<EntityId>,
@@ -754,19 +880,12 @@ export class MutationGenerator {
 			if (runtimeId.existsOnServer) {
 				if (persistedEntityIds.has(runtimeId.value)) {
 					if (childState.type !== 'entityRealmStub') {
-						const dataInput = this.getUpdateDataInput(childState)
-
-						if (dataInput !== undefined) {
-							input.push({
-								alias,
-								update: {
-									by: { [PRIMARY_KEY_NAME]: runtimeId.value },
-									data: dataInput,
-								},
-							})
+						const updateInput = this.getUpdateRowInput(childState)
+						if (updateInput !== undefined) {
+							input.push(updateInput)
 						}
 					}
-				} else {
+				} else if (this.claimMove(fieldState, runtimeId.uniqueValue)) {
 					input.push({
 						alias,
 						connect: { [PRIMARY_KEY_NAME]: runtimeId.value },
@@ -784,19 +903,20 @@ export class MutationGenerator {
 		}
 		if (fieldState.plannedRemovals) {
 			for (const [removedId, removalType] of fieldState.plannedRemovals) {
-				const alias = MutationAlias.encodeEntityId(new ServerId(removedId, fieldState.entityName))
+				const removedServerId = new ServerId(removedId, fieldState.entityName)
+				const alias = MutationAlias.encodeEntityId(removedServerId)
 				if (removalType === 'delete') {
-					const key = `${fieldState.entityName}#${removedId}`
-					if (this.processedDeletes.has(key)) {
+					if (!this.claimDelete(removedId, fieldState.entityName)) {
 						continue
 					}
-					this.processedDeletes.add(key)
-
 					input.push({
 						alias,
 						delete: { [PRIMARY_KEY_NAME]: removedId },
 					})
 				} else if (removalType === 'disconnect') {
+					if (!this.claimMove(fieldState, removedServerId.uniqueValue)) {
+						continue
+					}
 					// TODO also potentially update
 
 					input.push({

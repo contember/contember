@@ -88,7 +88,7 @@ export class DroppedRelationReporter {
 		if (marker.parameters.isNonbearing && !parent.entity.id.existsOnServer) {
 			return false
 		}
-		return hasContentMissingIn(skipped, [handled])
+		return this.hasContentMissingIn(skipped, [handled])
 	}
 
 	private isListDropped(handled: EntityListState, skipped: EntityListState): boolean {
@@ -157,6 +157,45 @@ export class DroppedRelationReporter {
 			&& !this.isDeleteProcessed(row.entity.entityName, row.entity.id.value)
 	}
 
+	/**
+	 * Each path holds a new row of its own, often filled with the same initial values. These cannot be told apart from what
+	 * the user entered, so only what the used rows lack altogether counts as missing.
+	 */
+	private hasContentMissingIn(row: EntityRealmState, usedRows: HasOneState[]): boolean {
+		const pathBack = this.treeStore.getPathBackToParent(row)
+		const usedRealms = usedRows
+			.flatMap(it => Array.from(it.entity.realms.values()))
+			.filter(it => it.type === 'entityRealm')
+
+		return Array.from(row.children).some(([placeholderName, child]) => {
+			const used = usedRealms.flatMap(it => it.children.get(placeholderName) ?? [])
+
+			if (child.type === 'field') {
+				return child.hasUnpersistedChanges
+					&& !child.fieldMarker.isNonbearing
+					&& !used.some(it => it.type === 'field' && (it.value !== null || (it.touchLog?.size ?? 0) > 0))
+			}
+			if (child.type === 'entityList') {
+				const usedItems = used.flatMap(it => it.type === 'entityList' ? Array.from(it.children.values()) : [])
+				return Array.from(child.children.values()).some(item =>
+					item.entity.id.existsOnServer
+						? !usedItems.some(it => it.entity.id.value === item.entity.id.value)
+						: item.type === 'entityRealm' && this.hasContentMissingIn(item, []) && usedItems.every(it => this.hasContentMissingIn(item, [it]))
+				)
+			}
+			const field = child.blueprint.type === 'hasOne' ? child.blueprint.marker.parameters : undefined
+			// The binding itself fills in the relation leading back to the parent.
+			if (field?.isNonbearing || (field?.field === pathBack?.fieldBackToParent && child.entity === pathBack?.parent.entity)) {
+				return false
+			}
+			const usedTargets = used.filter(isHasOne)
+			if (usedTargets.some(it => it.entity.id.existsOnServer)) {
+				return false
+			}
+			return child.entity.id.existsOnServer || (child.type === 'entityRealm' && this.hasContentMissingIn(child, usedTargets))
+		})
+	}
+
 	private hasNestedChange(row: HasOneState, isLinkPersisted: boolean): boolean {
 		return row.type === 'entityRealm'
 			// Nested changes of a row that is only being connected are never sent, regardless of the paths.
@@ -214,7 +253,8 @@ export class DroppedRelationReporter {
 
 		return `A change of ${entityName}.${field} has not been saved.\n`
 			+ `The same ${entityName} is present in the page several times and only one of the places is used:\n`
-			+ `  used:      ${usedPath}\n`
+			// Places that only differ in a row or a filter look the same.
+			+ (usedPath === path ? '' : `  used:      ${usedPath}\n`)
 			+ `  not saved: ${path}`
 	}
 }
@@ -244,40 +284,4 @@ const isNeverPersisted = ({ blueprint }: RelationState): boolean => {
 		return blueprint.marker.parameters.isCreating && blueprint.marker.parameters.isUnpersisted
 	}
 	return blueprint.parent !== undefined && isNeverPersisted(blueprint.parent)
-}
-
-/**
- * Each path holds a new row of its own, often filled with the same initial values. These cannot be told apart from what
- * the user entered, so only what the used rows lack altogether counts as missing.
- */
-const hasContentMissingIn = (row: EntityRealmState, usedRows: HasOneState[]): boolean => {
-	const usedRealms = usedRows
-		.flatMap(it => Array.from(it.entity.realms.values()))
-		.filter(it => it.type === 'entityRealm')
-
-	return Array.from(row.children).some(([placeholderName, child]) => {
-		const used = usedRealms.flatMap(it => it.children.get(placeholderName) ?? [])
-
-		if (child.type === 'field') {
-			return child.hasUnpersistedChanges
-				&& !child.fieldMarker.isNonbearing
-				&& !used.some(it => it.type === 'field' && (it.value !== null || (it.touchLog?.size ?? 0) > 0))
-		}
-		if (child.type === 'entityList') {
-			const usedItems = used.flatMap(it => it.type === 'entityList' ? Array.from(it.children.values()) : [])
-			return Array.from(child.children.values()).some(item =>
-				item.entity.id.existsOnServer
-					? !usedItems.some(it => it.entity.id.value === item.entity.id.value)
-					: item.type === 'entityRealm' && hasContentMissingIn(item, []) && usedItems.every(it => hasContentMissingIn(item, [it]))
-			)
-		}
-		if (child.blueprint.type === 'hasOne' && child.blueprint.marker.parameters.isNonbearing) {
-			return false
-		}
-		const usedTargets = used.filter(isHasOne)
-		if (usedTargets.some(it => it.entity.id.existsOnServer)) {
-			return false
-		}
-		return child.entity.id.existsOnServer || (child.type === 'entityRealm' && hasContentMissingIn(child, usedTargets))
-	})
 }

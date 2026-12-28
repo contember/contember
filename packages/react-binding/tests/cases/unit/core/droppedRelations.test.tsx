@@ -291,6 +291,40 @@ describe('a dropped change of a relation of a shared row', () => {
 		})
 	}
 
+	it('names the place once if no other one shows the relation', async () => {
+		harness = await createBindingHarness({
+			schema,
+			data: { article: { id: articleId, title: 'Hello' }, tag: { id: tagId, article: fullArticle } },
+			node: (
+				<>
+					<EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">
+						<Field field="title" />
+					</EntitySubTree>
+					<EntitySubTree entity={`Tag(id = '${tagId}')`} alias="tag">
+						<HasOne field="article">
+							<HasMany field="tags">
+								<Field field="label" />
+							</HasMany>
+						</HasOne>
+					</EntitySubTree>
+				</>
+			),
+		})
+		const { getEntity } = harness
+		await harness.update(() => {
+			getEntity('tag').getEntity('article').getEntityList('tags').createNewEntity(getTag => getTag().getField('label').updateValue('secret'))
+			getEntity('article').getField('title').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([
+			'A change of Article.tags has not been saved.\n'
+			+ 'The same Article is present in the page several times and only one of the places is used:\n'
+			+ '  not saved: Tag(…).article.tags',
+		])
+		expect(sentData).toEqual([{ article: { update: { title: 'Edited' } } }])
+	})
+
 	it('reports a new list item if the list has been reached through one of its items', async () => {
 		const harness = await mount({
 			article: fullArticle,
@@ -603,4 +637,77 @@ describe('a change inside the list of an article that has been reached through o
 			expect(errors).toEqual([reportOf('Article.tags', 'Tag(…).article.tags', 'Article(…).tags')])
 		})
 	}
+})
+
+describe('a relation that the binding fills in with the parent of a row', () => {
+	const mountDetail = async (detail: EntityFixture | null) => {
+		const article = { id: articleId, title: 'Hello', author: { id: authorId, name: 'Jane' }, detail }
+		const otherArticle = { id: otherArticleId, title: 'Other', author: { id: authorId, name: 'Jane' }, detail: null }
+		const author = { id: authorId, name: 'Jane', articles: [article, otherArticle] }
+		return harness = await createBindingHarness({
+			schema,
+			data: { author, article, otherArticle: { ...otherArticle, author } },
+			node: (
+				<>
+					<EntitySubTree entity={`Author(id = '${authorId}')`} alias="author">
+						<Field field="name" />
+						<HasMany field="articles">
+							<Field field="title" />
+							<HasOne field="author">
+								<Field field="name" />
+							</HasOne>
+							<HasOne field="detail">
+								<Field field="text" />
+							</HasOne>
+						</HasMany>
+					</EntitySubTree>
+					<EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">
+						<Field field="title" />
+						<HasOne field="detail">
+							<Field field="text" />
+							<HasOne field="article">
+								<Field field="title" />
+							</HasOne>
+						</HasOne>
+					</EntitySubTree>
+					<EntitySubTree entity={`Article(id = '${otherArticleId}')`} alias="otherArticle">
+						<Field field="title" />
+						<HasOne field="author">
+							<Field field="name" />
+							<HasMany field="articles">
+								<Field field="title" />
+							</HasMany>
+						</HasOne>
+					</EntitySubTree>
+				</>
+			),
+		})
+	}
+
+	it('is not reported when only the row itself is edited', async () => {
+		const harness = await mountDetail(null)
+		await harness.update(() => harness.getEntity('article').getField('title').updateValue('Edited'))
+		const { sentData, errors } = await persist(harness)
+
+		expect(sentData).toEqual([{ title: 'Edited' }])
+		expect(errors).toEqual([])
+	})
+
+	it('is not reported when only the parent of a list with the row is edited', async () => {
+		const harness = await mountDetail(null)
+		await harness.update(() => harness.getEntity('author').getField('name').updateValue('Edited'))
+		const { sentData, errors } = await persist(harness)
+
+		expect(sentData).toEqual([{ author: { update: { name: 'Edited' } } }])
+		expect(errors).toEqual([])
+	})
+
+	it('is not reported when the row that shows it is deleted', async () => {
+		const harness = await mountDetail({ id: detailId, text: 'Old', article: { id: articleId, title: 'Hello' } })
+		await harness.update(() => harness.getEntity('article').getEntity('detail').deleteEntity())
+		const { sentData, errors } = await persist(harness)
+
+		expect(sentData).toEqual([{ detail: { delete: true } }])
+		expect(errors).toEqual([])
+	})
 })

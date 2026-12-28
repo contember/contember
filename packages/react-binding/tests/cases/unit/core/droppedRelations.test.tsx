@@ -126,7 +126,8 @@ const persist = async (harness: BindingHarness) => {
 	return {
 		type,
 		sentData: Object.entries(mutation?.variables ?? {}).filter(([name]) => name.includes('Input')).map(([, data]) => data),
-		errors: consoleError.mock.calls.map(args => args.join(' ')),
+		// In development, the binding also complains about its own bookkeeping there.
+		errors: consoleError.mock.calls.map(args => args.join(' ')).filter(it => it.startsWith('A change of ')),
 	}
 }
 

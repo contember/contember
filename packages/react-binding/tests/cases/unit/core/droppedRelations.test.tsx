@@ -41,6 +41,7 @@ const authorId = 'aaaaaaaa-0000-0000-0000-000000000001'
 const articleId = 'bbbbbbbb-0000-0000-0000-000000000001'
 const coverId = 'cccccccc-0000-0000-0000-000000000001'
 const tagId = 'dddddddd-0000-0000-0000-000000000001'
+const otherArticleId = 'bbbbbbbb-0000-0000-0000-000000000002'
 
 const emptyArticle: EntityFixture = { id: articleId, title: 'Hello', cover: null, tags: [] }
 const fullArticle: EntityFixture = {
@@ -104,6 +105,7 @@ const mount = async ({ article = emptyArticle, usedPath = articleFields, isUsedP
 			tags: [{ id: tagId, label: 'news', note: null, article: { id: articleId, title: 'Hello' } }],
 			tag: { id: tagId, label: 'news', article: { id: articleId, title: 'Hello' } },
 			image: { id: coverId, url: 'old.png' },
+			otherArticle: { id: otherArticleId, title: 'Other', cover: null, tags: [] },
 		},
 		// The first path to be initialized is the one that is sent.
 		node: (
@@ -165,6 +167,32 @@ describe('a dropped change of a relation of a shared row', () => {
 
 		expect(errors).toEqual([reportOf('Tag.article', 'Author(…).articles.tags.article', 'Tag(…).article')])
 		expect(sentData).toEqual([{ tags: [{ alias: expect.any(String), update: { by: { id: tagId }, data: { note: 'Edited' } } }] }])
+	})
+
+	it('reports the same places just once, no matter how many rows are affected', async () => {
+		const articles = [{ id: articleId, cover: null }, { id: otherArticleId, cover: null }]
+		const fields = (
+			<HasOne field="cover">
+				<Field field="url" />
+			</HasOne>
+		)
+		harness = await createBindingHarness({
+			schema,
+			data: { author: { id: authorId, articles }, articles },
+			node: (
+				<>
+					<EntitySubTree entity={`Author(id = '${authorId}')`} alias="author">
+						<HasMany field="articles">{fields}</HasMany>
+					</EntitySubTree>
+					<EntityListSubTree entities="Article" alias="articles">{fields}</EntityListSubTree>
+				</>
+			),
+		})
+		const edited = Array.from(harness.getEntityList('articles'))
+		await harness.update(() => edited.forEach(it => setCoverUrl(it, 'secret.png')))
+		const { errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.cover', 'Author(…).articles.cover', 'Article.cover')])
 	})
 
 	it('reports it even if there is nothing left to send', async () => {
@@ -332,6 +360,62 @@ describe('an ordinary save of a shared row', () => {
 		)
 		await harness.update(() => setCoverUrl(firstArticle(harness), 'new.png'))
 		await expectSilentPersist(harness, [{ cover: { create: { url: 'new.png', alt: 'Untitled' } } }])
+	})
+
+	const otherArticleTree = <EntitySubTree entity={`Article(id = '${otherArticleId}')`} alias="otherArticle">{articleFields}</EntitySubTree>
+	const connectTag = { tags: [{ alias: expect.any(String), connect: { id: tagId } }] }
+
+	it('is silent about an item moved to another list', async () => {
+		const harness = await mount({ article: fullArticle, isUsedPathRendered: false, extra: otherArticleTree })
+		await harness.update(() => {
+			const tags = harness.getEntity('article').getEntityList('tags')
+			const tag = firstTag(harness.getEntity('article'))
+			harness.getEntity('otherArticle').getEntityList('tags').connectEntity(tag)
+			tags.disconnectEntity(tag)
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		await expectSilentPersist(harness, [connectTag, { title: 'Edited' }])
+	})
+
+	it('is silent about an item added to another list that shows its parent', async () => {
+		const tag = { id: tagId, label: 'news', article: { id: articleId, title: 'Hello' } }
+		harness = await createBindingHarness({
+			schema,
+			data: { articles: [{ id: articleId, title: 'Hello', tags: [tag] }, { id: otherArticleId, title: 'Other', tags: [] }] },
+			node: (
+				<EntityListSubTree entities="Article" alias="articles">
+					<Field field="title" />
+					<HasMany field="tags">
+						<Field field="label" />
+						<HasOne field="article">
+							<Field field="title" />
+						</HasOne>
+					</HasMany>
+				</EntityListSubTree>
+			),
+		})
+		const [article, otherArticle] = Array.from(harness.getEntityList('articles'))
+		await harness.update(() => {
+			article.getField('title').updateValue('Edited')
+			otherArticle.getEntityList('tags').connectEntity(firstTag(article))
+		})
+		await expectSilentPersist(harness, [{ title: 'Edited' }, connectTag])
+	})
+
+	it('is silent about a form that is never saved', async () => {
+		const harness = await mount({
+			extra: (
+				<EntitySubTree entity="Tag" isCreating isUnpersisted alias="draft">
+					<HasOne field="article">{articleFields}</HasOne>
+				</EntitySubTree>
+			),
+		})
+		await harness.update(() => harness.getEntity('draft').connectEntityAtField('article', harness.getEntity('article')))
+		await harness.update(() => {
+			setCoverUrl(harness.getEntity('draft').getEntity('article'), 'new.png')
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		await expectSilentPersist(harness, [{ title: 'Edited' }])
 	})
 
 	it('is silent if the hidden row is sent from elsewhere', async () => {

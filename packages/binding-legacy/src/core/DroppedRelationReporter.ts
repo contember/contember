@@ -41,14 +41,17 @@ export class DroppedRelationReporter {
 
 	/** Has to wait for the whole mutation: what was skipped in one place may have been sent from another. */
 	public report(): void {
+		const messages = new Set<string | undefined>()
 		for (const [handled, skippedStates] of this.skippedByHandled) {
 			for (const skipped of skippedStates) {
-				if (this.isDropped(handled, skipped)) {
-					this.logDropped(handled, skipped)
+				if (!isNeverPersisted(skipped) && this.isDropped(handled, skipped)) {
+					messages.add(this.describe(handled, skipped))
 					break
 				}
 			}
 		}
+		// Rows of the same list differ in their ids only, which are not to be printed.
+		messages.forEach(it => it !== undefined && console.error(it))
 	}
 
 	private isDropped(handled: ChildState, skipped: RelationState): boolean {
@@ -59,10 +62,8 @@ export class DroppedRelationReporter {
 			return false
 		}
 		const { marker, parent } = skipped.blueprint
-		const reachedThrough = this.unsentBackReferences.get(handled)
-		if (reachedThrough !== undefined) {
-			const cameFrom = this.treeStore.getPathBackToParent(reachedThrough)?.parent.entity.id.value
-			return skipped.entity.id.value !== cameFrom && hasOwnChange(parent) && this.isChanged(skipped)
+		if (this.unsentBackReferences.has(handled)) {
+			return hasOwnChange(parent) && this.isChanged(skipped) && !this.isAddedToList(parent.entity, marker.parameters.field)
 		}
 		const deleted = parent.plannedHasOneDeletions?.get(marker.placeholderName)
 		if (deleted !== undefined && deleted.entity.id.value === handled.entity.id.value) {
@@ -86,7 +87,7 @@ export class DroppedRelationReporter {
 
 	private isListDropped(handled: EntityListState, skipped: EntityListState): boolean {
 		const removedIds = Array.from(skipped.plannedRemovals?.keys() ?? [])
-		if (removedIds.some(id => this.isStillPresent(handled.children.get(id)))) {
+		if (removedIds.some(id => this.isStillPresent(handled.children.get(id)) && !this.isMoved(handled, id))) {
 			return true
 		}
 		const isUnsent = this.unsentBackReferences.has(handled)
@@ -107,6 +108,29 @@ export class DroppedRelationReporter {
 			return existsOnServer
 				? !isLinkPersisted && hasOwnChange(skipped)
 				: !hasOwnNewItem && this.hasNestedChange(item, false)
+		})
+	}
+
+	/** Adding a row to a list of another parent takes it away from the original one, so there is no need for the removal to be sent. */
+	private isMoved(list: EntityListState, id: EntityId): boolean {
+		const row = list.children.get(id)
+		if (row === undefined || list.blueprint.type !== 'hasMany') {
+			return false
+		}
+		const { parent, marker } = list.blueprint
+		const { type } = this.treeStore.schema.getEntityRelation(parent.entity.entityName, marker.parameters.field)
+		const field = this.treeStore.getPathBackToParent(row)?.fieldBackToParent
+		return type === 'OneHasMany' && field !== undefined && this.isAddedToList(row.entity, field)
+	}
+
+	/** Finds out whether there is a new item of a list that has the given field on the other side of the relation. */
+	private isAddedToList(row: EntityState, field: FieldName): boolean {
+		return Array.from(row.realms.values()).some(realm => {
+			if (realm.blueprint.type !== 'listEntity' || this.treeStore.getPathBackToParent(realm)?.fieldBackToParent !== field) {
+				return false
+			}
+			const persistedIds = this.getPersistedValue(realm.blueprint.parent)
+			return !(persistedIds instanceof Set && persistedIds.has(row.id.value))
 		})
 	}
 
@@ -162,18 +186,20 @@ export class DroppedRelationReporter {
 		return this.treeStore.persistedEntityData.get(blueprint.parent.entity.id.uniqueValue)?.get(blueprint.marker.placeholderName)?.value
 	}
 
-	private logDropped(handled: ChildState, skipped: ChildState): void {
-		const used = locateRelation(handled, this.unsentBackReferences.get(handled))
+	private describe(handled: ChildState, skipped: RelationState): string | undefined {
+		const used = locateRelation(handled)
 		const dropped = locateRelation(skipped)
 		if (used === undefined || dropped === undefined) {
-			return
+			return undefined
 		}
-		console.error(
-			`A change of ${dropped.parent.entity.entityName}.${dropped.field} has not been saved.\n`
-				+ `The same ${dropped.parent.entity.entityName} is present in the page several times and only one of the places is used:\n`
-				+ `  used:      ${used.path}\n`
-				+ `  not saved: ${dropped.path}`,
-		)
+		const { entityName, field, path } = dropped
+		const reachedThrough = this.unsentBackReferences.get(handled)
+		const usedPath = reachedThrough === undefined ? used.path : `${ErrorLocator.locateInternalState(reachedThrough)}.${field}`
+
+		return `A change of ${entityName}.${field} has not been saved.\n`
+			+ `The same ${entityName} is present in the page several times and only one of the places is used:\n`
+			+ `  used:      ${usedPath}\n`
+			+ `  not saved: ${path}`
 	}
 }
 
@@ -188,16 +214,20 @@ const hasOwnChange = (state: EntityRealmState | EntityListState): boolean => {
 	return state.unpersistedChangesCount > relations.reduce((count, it) => count + it.unpersistedChangesCount, 0)
 }
 
-const locateRelation = (
-	state: ChildState,
-	reachedThrough?: EntityRealmState,
-): { parent: EntityRealmState; field: FieldName; path: string } | undefined => {
+const locateRelation = (state: ChildState): { entityName: EntityName; field: FieldName; path: string } | undefined => {
 	if (state.type === 'field' || (state.blueprint.type !== 'hasOne' && state.blueprint.type !== 'hasMany')) {
 		return undefined
 	}
 	const { parent, marker } = state.blueprint
 	const field = marker.parameters.field
-	return { parent, field, path: `${ErrorLocator.locateInternalState(reachedThrough ?? parent)}.${field}` }
+	return { entityName: parent.entity.entityName, field, path: `${ErrorLocator.locateInternalState(parent)}.${field}` }
+}
+
+const isNeverPersisted = ({ blueprint }: RelationState): boolean => {
+	if (blueprint.type === 'subTree') {
+		return blueprint.marker.parameters.isCreating && blueprint.marker.parameters.isUnpersisted
+	}
+	return blueprint.parent !== undefined && isNeverPersisted(blueprint.parent)
 }
 
 /**

@@ -7,12 +7,22 @@ import type { EntityId, EntityName, FieldName, PlaceholderName, RuntimeId, Uniqu
 import { isEmptyObject } from '../utils/index.js'
 import { assertNever } from '@contember/binding-common'
 import { QueryGenerator } from './QueryGenerator.js'
+import { DroppedRelationReporter } from './DroppedRelationReporter.js'
 import { MutationAlias } from './requestAliases/index.js'
-import { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, FieldState, getEntityMarker, StateIterator } from './state/index.js'
+import {
+	EntityListState,
+	EntityRealmState,
+	EntityRealmStateStub,
+	EntityState,
+	FieldState,
+	getEntityMarker,
+	StateIterator,
+	StateNode,
+} from './state/index.js'
 import type { TreeStore } from './TreeStore.js'
 import { EntityFieldPersistedData, EntityFieldPersistedValue } from '../accessorTree/index.js'
 
-type ProcessedPlaceholdersByEntity = Map<EntityState, Set<PlaceholderName>>
+type ProcessedPlaceholdersByEntity = Map<EntityState, Map<PlaceholderName, StateNode | EntityRealmStateStub>>
 
 export type SubMutationOperation =
 	& { alias: string }
@@ -51,10 +61,17 @@ export class MutationGenerator {
 	/** Everything in the generated create inputs that is more than a default value. */
 	private createdChangesCount = 0
 
+	private readonly droppedRelationReporter: DroppedRelationReporter
+
 	private constructor(
 		private readonly treeStore: TreeStore,
 		private readonly qb: ContentQueryBuilder,
 	) {
+		this.droppedRelationReporter = new DroppedRelationReporter(
+			treeStore,
+			entity => (this.processedPlaceholdersByEntity.get(entity)?.size ?? 0) > 0,
+			(entityName, id) => this.processedDeletes.has(`${entityName}#${id}`),
+		)
 	}
 
 	public static getPersistMutation(treeStore: TreeStore, qb: ContentQueryBuilder): PersistMutationResult {
@@ -139,6 +156,7 @@ export class MutationGenerator {
 		}
 
 		this.updateSeparateRows(mutations, operations)
+		this.droppedRelationReporter.report()
 
 		return { mutations, operations }
 	}
@@ -350,7 +368,7 @@ export class MutationGenerator {
 		let processedPlaceholders = this.processedPlaceholdersByEntity.get(currentState.entity)
 
 		if (processedPlaceholders === undefined) {
-			this.processedPlaceholdersByEntity.set(currentState.entity, processedPlaceholders = new Set())
+			this.processedPlaceholdersByEntity.set(currentState.entity, processedPlaceholders = new Map())
 		}
 
 		if (currentState.type === 'entityRealmStub') {
@@ -369,10 +387,12 @@ export class MutationGenerator {
 			> = []
 
 			for (const [placeholderName, fieldState] of siblingState.children) {
-				if (processedPlaceholders.has(placeholderName)) {
+				const handledState = processedPlaceholders.get(placeholderName)
+				if (handledState !== undefined) {
+					this.droppedRelationReporter.addSkipped(handledState, fieldState)
 					continue
 				}
-				processedPlaceholders.add(placeholderName)
+				processedPlaceholders.set(placeholderName, fieldState)
 
 				switch (fieldState.type) {
 					case 'field': {
@@ -408,6 +428,7 @@ export class MutationGenerator {
 							throw new BindingError()
 						}
 						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+							this.droppedRelationReporter.addUnsentBackReference(currentState, fieldState)
 							continue
 						}
 						if (marker.parameters.isNonbearing) {
@@ -435,6 +456,7 @@ export class MutationGenerator {
 							throw new BindingError()
 						}
 						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+							this.droppedRelationReporter.addUnsentBackReference(currentState, fieldState)
 							continue
 						}
 						if (marker.parameters.isNonbearing) {
@@ -608,7 +630,7 @@ export class MutationGenerator {
 		let processedPlaceholders = this.processedPlaceholdersByEntity.get(currentState.entity)
 
 		if (processedPlaceholders === undefined) {
-			this.processedPlaceholdersByEntity.set(currentState.entity, processedPlaceholders = new Set())
+			this.processedPlaceholdersByEntity.set(currentState.entity, processedPlaceholders = new Map())
 		}
 
 		const pathBack = this.treeStore.getPathBackToParent(currentState)
@@ -621,14 +643,16 @@ export class MutationGenerator {
 				if (placeholderName === PRIMARY_KEY_NAME || placeholderName === TYPENAME_KEY_NAME) {
 					continue
 				}
-				if (processedPlaceholders.has(placeholderName)) {
+				const handledState = processedPlaceholders.get(placeholderName)
+				if (handledState !== undefined) {
+					this.droppedRelationReporter.addSkipped(handledState, fieldState)
 					continue
 				}
 				if (this.isUpdatingSeparateRows && fieldState.type === 'field' && !fieldState.hasUnpersistedChanges) {
 					// At most a default value, which is no reason to write to a row that the page has not started from.
 					continue
 				}
-				processedPlaceholders.add(placeholderName)
+				processedPlaceholders.set(placeholderName, fieldState)
 
 				switch (fieldState.type) {
 					case 'field': {
@@ -651,6 +675,7 @@ export class MutationGenerator {
 						const persistedValue = entityData?.get?.(placeholderName)?.value
 
 						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+							this.droppedRelationReporter.addUnsentBackReference(currentState, fieldState)
 							if (reducedBy !== undefined && persistedValue instanceof ServerId && persistedValue.value === fieldState.entity.id.value) {
 								this.addSeparateRow(fieldState)
 							}
@@ -688,6 +713,7 @@ export class MutationGenerator {
 							continue
 						}
 						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+							this.droppedRelationReporter.addUnsentBackReference(currentState, fieldState)
 							for (const row of fieldState.children.values()) {
 								if (row.entity !== pathBack.parent.entity && persistedEntityIds.has(row.entity.id.value)) {
 									this.addSeparateRow(row)

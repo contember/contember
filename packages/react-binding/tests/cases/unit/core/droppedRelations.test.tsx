@@ -1,0 +1,365 @@
+import { afterEach, beforeEach, describe, expect, it, Mock, spyOn } from 'bun:test'
+import { c, createSchema } from '@contember/schema-definition'
+import { ReactNode } from 'react'
+import { EntityAccessor } from '@contember/binding-legacy'
+import { Component, EntityListSubTree, EntitySubTree, Field, HasMany, HasOne } from '../../../../src/index.js'
+import { convertModelToAdminSchema } from '../../../lib/convertModelToAdminSchema.js'
+import { BindingHarness, createBindingHarness, EntityFixture } from '../../../lib/harness/index.js'
+
+/*
+ * `article` and `author.articles` lead to the very same row, but each of its relations is only sent from one of them.
+ * These pin down what is reported when the other one holds a change, along with the mutation, which the report must not affect.
+ */
+
+namespace Model {
+	export class Author {
+		name = c.stringColumn()
+		articles = c.oneHasMany(Article, 'author')
+	}
+
+	export class Article {
+		title = c.stringColumn()
+		author = c.manyHasOne(Author, 'articles')
+		cover = c.manyHasOne(Image)
+		tags = c.oneHasMany(Tag, 'article')
+	}
+
+	export class Image {
+		url = c.stringColumn()
+		alt = c.stringColumn()
+	}
+
+	export class Tag {
+		label = c.stringColumn()
+		note = c.stringColumn()
+		article = c.manyHasOne(Article, 'tags')
+	}
+}
+
+const schema = convertModelToAdminSchema(createSchema(Model).model)
+const authorId = 'aaaaaaaa-0000-0000-0000-000000000001'
+const articleId = 'bbbbbbbb-0000-0000-0000-000000000001'
+const coverId = 'cccccccc-0000-0000-0000-000000000001'
+const tagId = 'dddddddd-0000-0000-0000-000000000001'
+
+const emptyArticle: EntityFixture = { id: articleId, title: 'Hello', cover: null, tags: [] }
+const fullArticle: EntityFixture = {
+	...emptyArticle,
+	cover: { id: coverId, url: 'old.png', alt: 'Old' },
+	tags: [{ id: tagId, label: 'news', note: null }],
+}
+
+const articleFields = (
+	<>
+		<Field field="title" />
+		<HasOne field="cover">
+			<Field field="url" />
+			<Field field="alt" />
+		</HasOne>
+		<HasMany field="tags">
+			<Field field="label" />
+			<Field field="note" />
+		</HasMany>
+	</>
+)
+
+const tagTree = (
+	<EntitySubTree entity={`Tag(id = '${tagId}')`} alias="tag">
+		<Field field="label" />
+		<HasOne field="article">
+			<Field field="title" />
+		</HasOne>
+	</EntitySubTree>
+)
+
+/** Declares its children in the static render, but never asks for their data. */
+const Unrendered = Component<{ children?: ReactNode }>(() => null, ({ children }) => <>{children}</>)
+
+let harness: BindingHarness | undefined
+let consoleError: Mock<typeof console.error>
+
+beforeEach(() => {
+	consoleError = spyOn(console, 'error').mockImplementation(() => {})
+})
+
+afterEach(() => {
+	consoleError.mockRestore()
+	harness?.unmount()
+	harness = undefined
+})
+
+const mount = async ({ article = emptyArticle, usedPath = articleFields, isUsedPathRendered = true, extra, extraFirst }: {
+	article?: EntityFixture
+	usedPath?: ReactNode
+	isUsedPathRendered?: boolean
+	extra?: ReactNode
+	extraFirst?: ReactNode
+} = {}) => {
+	const articles = <HasMany field="articles">{usedPath}</HasMany>
+	return harness = await createBindingHarness({
+		schema,
+		data: {
+			article,
+			author: { id: authorId, name: 'Jane', articles: [article] },
+			tags: [{ id: tagId, label: 'news', note: null, article: { id: articleId, title: 'Hello' } }],
+			tag: { id: tagId, label: 'news', article: { id: articleId, title: 'Hello' } },
+			image: { id: coverId, url: 'old.png' },
+		},
+		// The first path to be initialized is the one that is sent.
+		node: (
+			<>
+				{extraFirst}
+				<EntitySubTree entity={`Author(id = '${authorId}')`} alias="author">
+					<Field field="name" />
+					{isUsedPathRendered ? articles : <Unrendered>{articles}</Unrendered>}
+				</EntitySubTree>
+				<EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">{articleFields}</EntitySubTree>
+				{extra}
+			</>
+		),
+	})
+}
+
+const persist = async (harness: BindingHarness) => {
+	const { type } = await harness.persist()
+	const mutation = harness.server.requests.findLast(it => it.type === 'mutation')
+	return {
+		type,
+		sentData: Object.entries(mutation?.variables ?? {}).filter(([name]) => name.includes('Input')).map(([, data]) => data),
+		errors: consoleError.mock.calls.map(args => args.join(' ')),
+	}
+}
+
+const firstArticle = (harness: BindingHarness): EntityAccessor => Array.from(harness.getEntity('author').getEntityList('articles'))[0]
+const firstTag = (article: EntityAccessor): EntityAccessor => Array.from(article.getEntityList('tags'))[0]
+const setCoverUrl = (article: EntityAccessor, url: string) => article.getEntity('cover').getField('url').updateValue(url)
+
+const reportOf = (relation: string, used: string, notSaved: string) =>
+	`A change of ${relation} has not been saved.\n`
+	+ `The same ${relation.split('.')[0]} is present in the page several times and only one of the places is used:\n`
+	+ `  used:      ${used}\n`
+	+ `  not saved: ${notSaved}`
+
+describe('a dropped change of a relation of a shared row', () => {
+	it('reports a new row created at an empty has-one', async () => {
+		const harness = await mount()
+		await harness.update(() => {
+			harness.getEntity('article').getField('title').updateValue('Edited')
+			setCoverUrl(harness.getEntity('article'), 'secret.png')
+		})
+		const { type, sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.cover', 'Author(…).articles.cover', 'Article(…).cover')])
+		expect(type).toBe('justSuccess')
+		expect(sentData).toEqual([{ title: 'Edited' }])
+	})
+
+	it('reports a disconnected has-one leading back to the row it has been reached from', async () => {
+		const harness = await mount({ article: fullArticle, extraFirst: tagTree })
+		await harness.update(() => {
+			harness.getEntity('tag').disconnectEntityAtField('article')
+			firstTag(harness.getEntity('article')).getField('note').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Tag.article', 'Author(…).articles.tags.article', 'Tag(…).article')])
+		expect(sentData).toEqual([{ tags: [{ alias: expect.any(String), update: { by: { id: tagId }, data: { note: 'Edited' } } }] }])
+	})
+
+	it('reports it even if there is nothing left to send', async () => {
+		const harness = await mount()
+		await harness.update(() => setCoverUrl(harness.getEntity('article'), 'secret.png'))
+		const { type, sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.cover', 'Author(…).articles.cover', 'Article(…).cover')])
+		expect(type).toBe('nothingToPersist')
+		expect(sentData).toEqual([])
+	})
+
+	// The order of the edits matters: editing the title first would make the other path aware of the cover.
+	it('reports an update of a nested row hidden behind a placeholder', async () => {
+		const harness = await mount({ article: fullArticle, isUsedPathRendered: false })
+		await harness.update(() => {
+			setCoverUrl(harness.getEntity('article'), 'secret.png')
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.cover', 'Author(…).articles.cover', 'Article(…).cover')])
+		expect(sentData).toEqual([{ title: 'Edited' }])
+	})
+
+	it('reports an update of a list item hidden behind a placeholder', async () => {
+		const harness = await mount({ article: fullArticle, isUsedPathRendered: false })
+		await harness.update(() => {
+			firstTag(harness.getEntity('article')).getField('label').updateValue('secret')
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.tags', 'Author(…).articles.tags', 'Article(…).tags')])
+		expect(sentData).toEqual([{ title: 'Edited' }])
+	})
+
+	it('reports a deletion of rows hidden behind a placeholder', async () => {
+		const harness = await mount({ article: fullArticle, isUsedPathRendered: false })
+		await harness.update(() => {
+			harness.getEntity('article').getEntity('cover').deleteEntity()
+			firstTag(harness.getEntity('article')).deleteEntity()
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([
+			reportOf('Article.cover', 'Author(…).articles.cover', 'Article(…).cover'),
+			reportOf('Article.tags', 'Author(…).articles.tags', 'Article(…).tags'),
+		])
+		expect(sentData).toEqual([{ title: 'Edited' }])
+	})
+
+	const listChanges: Record<string, (article: EntityAccessor) => void> = {
+		'a new item': article => article.getEntityList('tags').createNewEntity(getEntity => getEntity().getField('label').updateValue('secret')),
+		'a disconnected item': article => article.getEntityList('tags').disconnectEntity(firstTag(article)),
+	}
+	for (const [name, change] of Object.entries(listChanges)) {
+		it(`reports ${name} of a list hidden behind a placeholder`, async () => {
+			const harness = await mount({ article: fullArticle, isUsedPathRendered: false })
+			await harness.update(() => {
+				change(harness.getEntity('article'))
+				harness.getEntity('article').getField('title').updateValue('Edited')
+			})
+			const { sentData, errors } = await persist(harness)
+
+			expect(errors).toEqual([reportOf('Article.tags', 'Author(…).articles.tags', 'Article(…).tags')])
+			expect(sentData).toEqual([{ title: 'Edited' }])
+		})
+	}
+
+	it('reports a new list item if the list has been reached through one of its items', async () => {
+		const harness = await mount({
+			article: fullArticle,
+			extra: (
+				<EntityListSubTree entities="Tag" alias="tags">
+					<Field field="note" />
+					<HasOne field="article">
+						<Field field="title" />
+					</HasOne>
+				</EntityListSubTree>
+			),
+		})
+		await harness.update(() => {
+			harness.getEntity('article').getEntityList('tags').createNewEntity(getEntity => getEntity().getField('label').updateValue('secret'))
+			Array.from(harness.getEntityList('tags'))[0].getField('note').updateValue('Edited')
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(errors).toEqual([reportOf('Article.tags', 'Tag.article.tags', 'Article(…).tags')])
+		expect(sentData).toEqual([{ note: 'Edited' }])
+	})
+})
+
+describe('an ordinary save of a shared row', () => {
+	const expectSilentPersist = async (harness: BindingHarness, expectedData: unknown[]) => {
+		const { sentData, errors } = await persist(harness)
+		expect(sentData).toEqual(expectedData)
+		expect(errors).toEqual([])
+	}
+
+	for (const isUsedPathRendered of [true, false]) {
+		describe(isUsedPathRendered ? 'with both paths rendered' : 'with a path that is not rendered', () => {
+			it('is silent about relations without a change', async () => {
+				const harness = await mount({ article: fullArticle, isUsedPathRendered })
+				await harness.update(() => harness.getEntity('article').getField('title').updateValue('Edited'))
+				await expectSilentPersist(harness, [{ title: 'Edited' }])
+			})
+
+			it('is silent about empty relations', async () => {
+				const harness = await mount({ isUsedPathRendered })
+				await harness.update(() => harness.getEntity('article').getField('title').updateValue('Edited'))
+				await expectSilentPersist(harness, [{ title: 'Edited' }])
+			})
+
+			it('is silent about a change reverted before the save', async () => {
+				const harness = await mount({ article: fullArticle, isUsedPathRendered })
+				await harness.update(() => {
+					setCoverUrl(harness.getEntity('article'), 'new.png')
+					setCoverUrl(harness.getEntity('article'), 'old.png')
+					harness.getEntity('article').getField('title').updateValue('Edited')
+				})
+				await expectSilentPersist(harness, [{ title: 'Edited' }])
+			})
+
+			it('is silent about a disconnected has-one', async () => {
+				const harness = await mount({ article: fullArticle, isUsedPathRendered })
+				await harness.update(() => harness.getEntity('article').disconnectEntityAtField('cover'))
+				await expectSilentPersist(harness, [{ cover: { disconnect: true } }])
+			})
+		})
+	}
+
+	it('is silent about deleted rows', async () => {
+		const harness = await mount({ article: fullArticle })
+		await harness.update(() => {
+			harness.getEntity('article').getEntity('cover').deleteEntity()
+			firstTag(harness.getEntity('article')).deleteEntity()
+		})
+		await expectSilentPersist(harness, [{ cover: { delete: true }, tags: [{ alias: expect.any(String), delete: { id: tagId } }] }])
+	})
+
+	it('is silent about a has-one leading back to the row it has been reached from', async () => {
+		const harness = await mount({ article: fullArticle, extraFirst: tagTree })
+		await harness.update(() => harness.getEntity('tag').getField('label').updateValue('Edited'))
+		const { errors } = await persist(harness)
+		expect(errors).toEqual([])
+	})
+
+	it('is silent if the change is made in the path that is sent', async () => {
+		const harness = await mount()
+		await harness.update(() => setCoverUrl(firstArticle(harness), 'new.png'))
+		await expectSilentPersist(harness, [{
+			articles: [{
+				alias: expect.any(String),
+				update: { by: { id: articleId }, data: { cover: { create: { url: 'new.png' } } } },
+			}],
+		}])
+	})
+
+	it('is silent if both paths start with the same initial values', async () => {
+		const harness = await mount({ article: fullArticle })
+		await harness.update(() =>
+			harness.getEntity('article').disconnectEntityAtField('cover', getEntity => getEntity().getField('alt').updateValue('Untitled'))
+		)
+		await harness.update(() => setCoverUrl(firstArticle(harness), 'new.png'))
+		await expectSilentPersist(harness, [{ cover: { create: { url: 'new.png', alt: 'Untitled' } } }])
+	})
+
+	it('is silent if the hidden row is sent from elsewhere', async () => {
+		const harness = await mount({
+			article: fullArticle,
+			isUsedPathRendered: false,
+			extra: (
+				<EntitySubTree entity={`Image(id = '${coverId}')`} alias="image">
+					<Field field="url" />
+				</EntitySubTree>
+			),
+		})
+		await harness.update(() => {
+			setCoverUrl(harness.getEntity('article'), 'new.png')
+			harness.getEntity('article').getField('title').updateValue('Edited')
+		})
+		await expectSilentPersist(harness, [{ url: 'new.png' }, { title: 'Edited' }])
+	})
+
+	it('does not repeat itself once the change has been reported', async () => {
+		const harness = await mount()
+		await harness.update(() => {
+			harness.getEntity('article').getField('title').updateValue('First edit')
+			setCoverUrl(harness.getEntity('article'), 'new.png')
+		})
+		await persist(harness)
+		consoleError.mockClear()
+
+		await harness.update(() => harness.getEntity('article').getField('title').updateValue('Edited'))
+		await expectSilentPersist(harness, [{ title: 'Edited' }])
+	})
+})

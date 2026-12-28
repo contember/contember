@@ -237,6 +237,60 @@ describe('changes on the way back to the parent', () => {
 		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { note: '' }]])
 	})
 
+	it('knows the saved value of a nested field that only another part of the page shows', async () => {
+		const harness = await mount(
+			<EntitySubTree entity={`Card(id = '${firstCardId}')`} alias="card">
+				<HasMany field="tags">
+					<HasMany field="cards">
+						<Field field="label" defaultValue="a" />
+						<HasOne field="cover">
+							<Field field="url" />
+						</HasOne>
+					</HasMany>
+				</HasMany>
+				<HasOne field="column">
+					<HasMany field="cards">
+						<Field field="label" defaultValue="b" />
+						<HasOne field="cover">
+							<Field field="id" />
+						</HasOne>
+					</HasMany>
+				</HasOne>
+			</EntitySubTree>,
+		)
+		const setUrl = (value: string) =>
+			harness.update(() => {
+				const list = cardOf(harness).getEntityList('tags').getChildEntityById(tagId).getEntityList('cards')
+				setValue(list.getChildEntityById(secondCardId).getEntity('cover'), 'url', value)
+			})
+
+		await setUrl('new.png')
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { cover: { update: { url: 'new.png' } } }]])
+
+		await setUrl('old.png')
+		expect((await persist(harness)).sent).toEqual([[{ id: secondCardId }, { cover: { update: { url: 'old.png' } } }]])
+	})
+
+	it('does not send a row that nobody has changed, not even its default values', async () => {
+		const harness = await mount(cardTree(
+			<HasMany field="cards">
+				<Field field="label" />
+				<Field field="note" defaultValue="default" />
+				<HasOne field="cover">
+					<Field field="url" defaultValue="default.png" />
+				</HasOne>
+			</HasMany>,
+		))
+
+		await harness.update(() => setValue(columnCard(harness, secondCardId), 'label', 'second changed'))
+
+		// The starting row has always been sent with its default values.
+		expect((await persist(harness)).sent).toEqual([
+			[{ id: firstCardId }, { note: 'default', cover: { create: { url: 'default.png' } } }],
+			[{ id: secondCardId }, { label: 'second changed' }],
+		])
+	})
+
 	it('sends another row of a many-has-many relation', async () => {
 		const harness = await mount(
 			<EntitySubTree entity={`Card(id = '${firstCardId}')`} alias="card">
@@ -282,6 +336,29 @@ describe('changes on the way back to the parent', () => {
 
 		expect(columnCard(harness, secondCardId).getField('label').errors?.errors).toMatchObject([{ code: 'UniqueConstraintViolation' }])
 		expect(cardOf(harness).getField('label').errors).toBeUndefined()
+	})
+
+	it('puts a server error on a field that only another list shows', async () => {
+		const harness = await mount(cardTree(
+			<>
+				<HasMany field="cards">
+					<Field field="note" />
+				</HasMany>
+				<HasMany field="cards[label != 'x']">
+					<Field field="label" />
+				</HasMany>
+			</>,
+		))
+		harness.server.failNextMutation({
+			errorMessage: 'Refused',
+			errors: [{ type: 'UniqueConstraintViolation', message: 'Duplicate', paths: [[{ field: 'label' }]] }],
+		})
+		const second = () => cardOf(harness).getEntity('column').getEntityList("cards[label != 'x']").getChildEntityById(secondCardId)
+		await harness.update(() => setValue(second(), 'label', 'second changed'))
+
+		await expect(harness.persist()).rejects.toMatchObject({ type: 'invalidInput', errors: [{ code: 'UniqueConstraintViolation' }] })
+
+		expect(second().getField('label').errors?.errors).toMatchObject([{ code: 'UniqueConstraintViolation' }])
 	})
 
 	it('leaves a row where it is when another path sends it', async () => {

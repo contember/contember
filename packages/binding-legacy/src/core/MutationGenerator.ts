@@ -2,7 +2,7 @@ import { ContentMutation, ContentQueryBuilder, Input } from '@contember/client'
 import { ClientGeneratedUuid, ReceivedEntityData, ServerId } from '@contember/binding-common'
 import { BindingError } from '@contember/binding-common'
 import { PRIMARY_KEY_NAME, TYPENAME_KEY_NAME } from '@contember/binding-common'
-import { EntityFieldMarkers, FieldMarker, HasManyRelationMarker, HasOneRelationMarker } from '@contember/binding-common'
+import { EntityFieldMarkers, EntityFieldMarkersContainer, FieldMarker, HasManyRelationMarker, HasOneRelationMarker } from '@contember/binding-common'
 import type { EntityId, EntityName, FieldName, PlaceholderName, RuntimeId, UniqueWhere } from '@contember/binding-common'
 import { isEmptyObject } from '../utils/index.js'
 import { assertNever } from '@contember/binding-common'
@@ -155,9 +155,10 @@ export class MutationGenerator {
 				continue
 			}
 			// The input covers every place that shows the row, and so the response has to as well.
-			const markers: EntityFieldMarkers = new Map(
-				[...StateIterator.eachSiblingRealm(realm), realm].flatMap(it => Array.from(getEntityMarker(it).fields.markers)),
-			)
+			let markers = getEntityMarker(realm).fields.markers
+			for (const sibling of StateIterator.eachSiblingRealm(realm)) {
+				markers = this.mergeSelections(markers, getEntityMarker(sibling).fields.markers)
+			}
 			const mutation = this.createUpdateMutation(realm, markers)
 			if (mutation === undefined) {
 				continue
@@ -169,9 +170,42 @@ export class MutationGenerator {
 	}
 
 	private addSeparateRow(row: EntityRealmState | EntityRealmStateStub) {
-		if (row.type === 'entityRealm' && row.entity.id.existsOnServer) {
+		if (row.type !== 'entityRealm' || !row.entity.id.existsOnServer) {
+			return
+		}
+		// Generating the input of an untouched row could still yield something, e.g. a default value.
+		const hasChanges = Array.from(row.entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount !== 0)
+		if (hasChanges) {
 			this.separateRows.push(row)
 		}
+	}
+
+	/** Unlike MarkerMerger, this only merges what gets selected: the places may be unrelated, e.g. with different default values. */
+	private mergeSelections(original: EntityFieldMarkers, fresh: EntityFieldMarkers): EntityFieldMarkers {
+		const result = new Map(original)
+		for (const [placeholderName, marker] of fresh) {
+			const present = result.get(placeholderName)
+			result.set(placeholderName, present === undefined || present === marker ? marker : this.mergeSelection(present, marker))
+		}
+		return result
+	}
+
+	private mergeSelection(
+		original: FieldMarker | HasOneRelationMarker | HasManyRelationMarker,
+		fresh: FieldMarker | HasOneRelationMarker | HasManyRelationMarker,
+	): FieldMarker | HasOneRelationMarker | HasManyRelationMarker {
+		const meta = Array.from(new Set([...original.parameters.meta, ...fresh.parameters.meta]))
+		if (original instanceof FieldMarker || fresh instanceof FieldMarker) {
+			return original instanceof FieldMarker ? new FieldMarker({ ...original.parameters, meta }) : original
+		}
+		const fields = new EntityFieldMarkersContainer(
+			original.fields.hasAtLeastOneBearingField,
+			this.mergeSelections(original.fields.markers, fresh.fields.markers),
+			original.fields.placeholders,
+		)
+		return original instanceof HasOneRelationMarker
+			? new HasOneRelationMarker({ ...original.parameters, meta }, fields, original.environment)
+			: new HasManyRelationMarker({ ...original.parameters, meta }, fields, original.environment)
 	}
 
 	private createMutation(

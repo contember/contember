@@ -65,7 +65,8 @@ CREATE TYPE "auth_log_type" AS ENUM (
     'workload_auth_success',
     'workload_auth_failure',
     'workload_identity_apply',
-    'workload_identity_disable'
+    'workload_identity_disable',
+    'idp_disconnect'
 );
 CREATE TYPE "config_policy" AS ENUM (
     'always',

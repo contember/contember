@@ -145,7 +145,7 @@ Copy the current SQL from the shared helper (`tests/cases/integration/mocked/sql
 ## Conventions for new tenant features
 
 - **Audit at the resolver layer.** The one exception is `ApiKeyManager.verifyAndProlong`, a hot path that emits its own events.
-- **`AuthActionType` enum values are added in the migration that wires their call site** (`ALTER TYPE ADD VALUE`), never reserved ahead of use. The auth-log payload column is `event_data`, plain `{ before, after }` JSON.
+- **`AuthActionType` enum values are added in the migration that wires their call site** (`ALTER TYPE ADD VALUE`), never reserved ahead of use. `authLogTypes.test.ts` checks against a real database that the enum has every value of `authActionTypes`. The auth-log payload column is `event_data`, plain `{ before, after }` JSON.
 - **A new mail template ships its migration and its default template in the same PR.**
 - **MFA TOTP must work without an encryption key.** With no `CONTEMBER_ENCRYPTION_KEY` the version-0 plaintext fallback applies; encryption engages when a key is present, gated by `providers.encryptionEnabled` (from `CryptoWrapper.enabled`).
 - Existing behavior stays unchanged: new capability is gated by config or policy, with defaults matching today.

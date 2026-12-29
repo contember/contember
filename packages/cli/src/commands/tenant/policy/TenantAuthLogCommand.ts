@@ -41,7 +41,7 @@ export class TenantAuthLogCommand extends Command<Args, Options> {
 
 	protected configure(configuration: CommandConfiguration<Args, Options>): void {
 		configuration.description('Read the tenant auth log (audit trail). Requires the system:viewAuthLog permission.')
-		configuration.option('type').valueArray().description('Filter by auth_log_type, e.g. sign_in. Repeat the option to match any of several types.')
+		configuration.option('type').valueArray().description('Filter by auth_log_type, e.g. login. Repeat the option to match any of several types.')
 		configuration.option('success').valueNone().description('Only successful entries.')
 		configuration.option('failed').valueNone().description('Only failed entries.')
 		configuration.option('invoked-by').valueRequired().description('Filter by the acting identity id.')

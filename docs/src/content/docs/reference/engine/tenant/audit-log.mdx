@@ -50,6 +50,11 @@ Every entry carries:
 | `email_change_init` | *(since 2.2)* `changeMyProfile` initiates a verified e-mail change |
 | `email_change_complete` | *(since 2.2)* `confirmEmailChange` |
 | `2fa_enable`, `2fa_disable` | `confirmOtp`, `disableOtp` |
+| `backup_code_generated` | *(since 2.2)* `confirmOtp`, `confirmEmailOtp` — enabling a second factor (or replacing an active TOTP) issued a new set of backup codes. Codes issued by a `signIn` that completes a required MFA enrollment have no such entry |
+| `backup_code_regenerated` | *(since 2.2)* `regenerateBackupCodes`, on success and on a failed [re-authentication](/reference/engine/tenant/two-factor#re-authentication-for-mfa-changes) |
+| `backup_code_used` | *(since 2.2)* A successful `signIn` or `signInPasswordless` used a backup code as the second factor (written alongside `login` / `passwordless_login`) |
+| `email_otp_sent` | *(since 2.2)* `signIn` e-mailed a one-time code and asked for it — for a person with e-mail OTP, or on the anomaly step-up. Written with `success: false` and `error_code` `OTP_REQUIRED`, like the `login` entry of the same request. Not written when the send was rate-limited, nor for the code of `initEmailOtp` |
+| `mfa_enrollment_required` | *(since 2.2)* `signIn` was stopped because an auth policy requires MFA and the person has no second factor. Written with `success: false` and `error_code` `MFA_ENROLLMENT_REQUIRED` |
 | `unusual_login_detected` | *(since 2.2)* A password `signIn` scored as unusual by [anomaly detection](/reference/engine/tenant/anomaly-detection) — written when an `UNUSUAL_LOGIN` email is sent and on the step-up (`OTP_REQUIRED`) leg |
 | `step_up_required` | *(since 2.2)* Anomaly detection forced a second factor before issuing the session (written alongside `unusual_login_detected` on the step-up leg) |
 
@@ -69,6 +74,13 @@ A few auth events carry extra context so security-relevant outcomes stay disting
 | `forced_sign_out` | `forceSignOutPerson` | target person | `metadata.reason` (if supplied) |
 | `person_disable` | `disablePerson` | target person | — |
 | `person_enable` | `enablePerson` | target person | — |
+| `session_policy_applied` | A new session was created under an auth policy (`signIn`, `signInPasswordless`, `signInIDP`, `createSessionToken`); not written when no policy applies to the identity | — | `event_data = {tokenExpiration, idleTimeout, rememberMeAllowed, mfaRequired}` — the effective policy. The entry has `identity_id` but no `person_id` |
+| `session_expired_idle` | A request used a session that had been idle longer than its policy allows; the session is disabled. `success` is `false` | — | `event_data = {lastUsedAt, idleTimeout}` |
+| `idp_session_revalidated` | [Session re-validation](/reference/engine/tenant/idp#session-re-validation) refreshed the session at the IdP and stored the new tokens; a check that changes nothing is not logged | — | `event_data = {apiKeyId}` |
+| `idp_session_revoked` | Session re-validation ended the session: the IdP no longer vouches for it, the session has no token left to check it with, or the provider is disabled. `success` is `false`, `error_code` is the reason | — | `event_data = {reason, apiKeyId}` |
+| `idp_session_revalidation_failed` | Session re-validation could not be performed and the session was kept. `success` is `true`, `error_code` is [`revalidation_error`, `config_invalid` or `encryption_disabled`](/reference/engine/tenant/idp#audit) | — | `event_data = {apiKeyId}` |
+| `idp_logout_initiated` | `signOut` of a federated session returned a [logout URL of the IdP](/reference/engine/tenant/idp#single-logout) (written alongside `sign_out`) | — | `event_data = {all}` |
+| `idp_backchannel_logout` | The IdP sent a valid [back-channel logout](/reference/engine/tenant/idp#back-channel-logout) request, even when it matched no live session | — | `event_data = {sid, sub, revokedCount}` |
 
 ### Authorization changes (since 2.2)
 
@@ -100,6 +112,8 @@ A few auth events carry extra context so security-relevant outcomes stay disting
 | `mail_template_change` | `addMailTemplate`, `removeMailTemplate` | `{action: 'add' \| 'remove', mailType, projectSlug?, variant?}` |
 | `custom_role_change` | `createCustomRole`, `updateCustomRole`, `deleteCustomRole` | `{operation, after}` on create, `{operation, before, after}` on update, `{operation, before, removedAssignments, removedAssignmentIdentityIds}` on delete — all three share one `type`, so `operation` is what tells them apart |
 | `tenant_config_change` | `configure` | `{input}` — full ConfigInput with `captcha.secret` redacted to `***` |
+| `auth_policy_change` | `createAuthPolicy`, `updateAuthPolicy`, `deleteAuthPolicy` (success) | `{operation, id, policy}` — `operation` is `create`, `update` or `delete`; `policy` is the submitted input and is missing on `delete` |
+| `mfa_reset` | `resetPersonMfa` | *(no event data)* — `target_person_id` is the person whose second factors and backup codes were removed. A call for an unknown person is recorded as a failure with `metadata.requestedPersonId` |
 | `person_invite` | `invite`, `unmanagedInvite` | `{projectSlug, email, isNew, memberships}` |
 
 ### Workload identity events (since 2.2)

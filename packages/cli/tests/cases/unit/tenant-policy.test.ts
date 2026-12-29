@@ -51,7 +51,7 @@ const policyRow = {
 const authLogRow = {
 	id: 'log-1',
 	createdAt: '2026-08-10T12:34:56.000Z',
-	type: 'sign_in',
+	type: 'login',
 	success: false,
 	personInputIdentifier: 'a@b.cz',
 	errorCode: 'INVALID_CREDENTIALS',
@@ -164,13 +164,13 @@ describe('TenantPolicyClient', () => {
 	test('readAuthLog forwards the paging arguments and keeps hasMore', async () => {
 		const { clients, requests } = createClients({ authLog: { hasMore: true, entries: [authLogRow] } })
 
-		const page = await clients.policy.readAuthLog({ filter: { types: ['sign_in'] }, limit: 1, offset: 4 })
+		const page = await clients.policy.readAuthLog({ filter: { types: ['login'] }, limit: 1, offset: 4 })
 
 		expect(page.hasMore).toBe(true)
 		expect(page.entries[0]).toEqual({
 			id: 'log-1',
 			createdAt: '2026-08-10T12:34:56.000Z',
-			type: 'sign_in',
+			type: 'login',
 			success: false,
 			invokedByIdentityId: null,
 			personId: null,
@@ -184,7 +184,7 @@ describe('TenantPolicyClient', () => {
 			metadata: null,
 			eventData: null,
 		})
-		expect(requests[0].variables).toEqual({ filter: { types: ['sign_in'] }, limit: 1, offset: 4 })
+		expect(requests[0].variables).toEqual({ filter: { types: ['login'] }, limit: 1, offset: 4 })
 	})
 })
 
@@ -693,12 +693,12 @@ describe('tenant auth-log', () => {
 		const { output } = createTestOutput()
 
 		await new TenantAuthLogCommand(createProvider()).run(
-			['--type', 'sign_in', '--type', 'sign_out', '--failed', '--person', 'p1', '--created-after', '2026-01-01T00:00:00Z'],
+			['--type', 'login', '--type', 'sign_out', '--failed', '--person', 'p1', '--created-after', '2026-01-01T00:00:00Z'],
 			output,
 		)
 
 		expect(sentRequests[0].variables).toEqual({
-			filter: { types: ['sign_in', 'sign_out'], success: false, personId: 'p1', createdAfter: '2026-01-01T00:00:00Z' },
+			filter: { types: ['login', 'sign_out'], success: false, personId: 'p1', createdAfter: '2026-01-01T00:00:00Z' },
 			offset: 0,
 		})
 	})

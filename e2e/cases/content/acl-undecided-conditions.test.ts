@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from 'bun:test'
-import { createTester } from '../../src/tester'
+import { createTester } from '../../src/tester.js'
 import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@contember/schema-definition'
 
 // A permission that evaluates to NULL denies, and an empty condition such as `{ status: {} }` neither allows nor denies.

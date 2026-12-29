@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Acl, Actions, Model, Schema, Validation } from '@contember/schema'
 import { c, createSchema } from '@contember/schema-definition'
-import { emptySchema, restrictSchemaToModel, SchemaValidator } from '../../../src/index.js'
+import { emptySchema, normalizeSchema, restrictSchemaToModel, SchemaValidator } from '../../../src/index.js'
 
 namespace BlogModel {
 	export class Article {
@@ -115,6 +115,39 @@ describe('rights', () => {
 			base: { variables: {}, stages: ['live'], entities: {} },
 			reader: { variables: {}, stages: '*', entities: {} },
 			other: { variables: { scope: { ...gone, entityName: 'Author' } }, stages: '*', entities },
+		})
+	})
+
+	for (const name of ['admin', 'content_admin']) {
+		test(`${name} that may do nothing gets no default rights`, () => {
+			const roles = restrictRoles({
+				[name]: { variables: { scope: { type: Acl.VariableType.entity, entityName: 'Unknown' } }, entities: {}, content: { export: false } },
+			})
+			const { content, system, s3, debug } = normalizeSchema({ ...emptySchema, model, acl: { roles } }).acl.roles[name]
+			expect({ content, system, s3, debug }).toStrictEqual({
+				content: { export: false, import: false, refreshMaterializedView: false },
+				system: { history: false, export: false, import: false },
+				s3: {},
+				debug: false,
+			})
+		})
+	}
+
+	test('a role that may do nothing keeps a stated `false`, also an inherited one, which holds for the other roles of an identity', () => {
+		const roles = restrictRoles({
+			base: { variables: {}, entities: { Article: { predicates: {}, operations: { read: { title: true }, customPrimary: false } } } },
+			reader: {
+				inherits: ['base'],
+				variables: { scope: { type: Acl.VariableType.entity, entityName: 'Unknown' } },
+				entities: {
+					Unknown: { predicates: {}, operations: { customPrimary: false } },
+					Article: { predicates: {}, operations: { refreshMaterializedView: false } },
+					Author: { predicates: {}, operations: { read: { name: true }, customPrimary: true } },
+				},
+			},
+		})
+		expect(roles.reader.entities).toStrictEqual({
+			Article: { predicates: {}, operations: { customPrimary: false, refreshMaterializedView: false } },
 		})
 	})
 })

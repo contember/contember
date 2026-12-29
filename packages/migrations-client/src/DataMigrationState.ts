@@ -52,6 +52,7 @@ export class DataMigrationStateResolver {
 				// A replayed history has no rights yet, and its patches need the triggers as they were.
 				this.schema = restrictSchemaToModel(this.schema)
 			}
+			this.schema = { ...this.schema, acl: denyRefreshOfNewViews(this.schema.acl, previous.model, next.model) }
 		}
 	}
 
@@ -105,6 +106,27 @@ const removesName = (previous: Model.Schema, next: Model.Schema): boolean =>
 		const nextEntity = next.entities[name]
 		return nextEntity !== entity && (!nextEntity || Object.keys(entity.fields).some(field => !nextEntity.fields[field]))
 	})
+
+/** `content.refreshMaterializedView` of a role holds for every view that no role of the identity denies, so also for a new one. */
+const denyRefreshOfNewViews = (acl: Acl.Schema, previous: Model.Schema, next: Model.Schema): Acl.Schema => {
+	const newViews = Object.values(next.entities).filter(it => it.view?.materialized && !previous.entities[it.name]?.view?.materialized)
+	if (newViews.length === 0) {
+		return acl
+	}
+	const denyIn = ({ predicates, operations }: Acl.EntityPermissions = { predicates: {}, operations: {} }): Acl.EntityPermissions => ({
+		predicates,
+		operations: { ...operations, refreshMaterializedView: false },
+	})
+	return {
+		...acl,
+		roles: Object.fromEntries(
+			Object.entries(acl.roles).map(([name, role]) => [
+				name,
+				{ ...role, entities: { ...role.entities, ...Object.fromEntries(newViews.map(it => [it.name, denyIn(role.entities[it.name])])) } },
+			]),
+		),
+	}
+}
 
 const intersectModel = (model: Model.Schema, other: Model.Schema): Model.Schema => ({
 	...model,

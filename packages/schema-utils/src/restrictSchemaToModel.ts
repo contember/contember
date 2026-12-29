@@ -1,4 +1,4 @@
-import { Acl, Actions, Model, Schema, Validation, Writable } from '@contember/schema'
+import { Acl, Actions, Model, ProjectRole, Schema, Validation, Writable } from '@contember/schema'
 import { getRoleVariables } from './acl/index.js'
 import { getTargetEntity } from './model/index.js'
 import { AclValidator, ActionsValidator, ValidationValidator } from './validation/index.js'
@@ -25,7 +25,8 @@ const restrictAcl = (acl: Acl.Schema, model: Model.Schema): Acl.Schema => ({
 				.some(variable => variable.type === Acl.VariableType.entity && !model.entities[variable.entityName])
 			if (hasUndefinedVariable) {
 				// The variable cannot stay, and without it the role could be assumed by who does not have its value. So it may do nothing.
-				return [name, { stages: role.stages, variables: {}, entities: {} }]
+				const entities = getStatedDenials(name, acl, model)
+				return [name, { stages: role.stages, variables: {}, entities, ...(rolesWithDefaults.includes(name) ? deniedDefaults : {}) }]
 			}
 			const entities = Object.entries(role.entities)
 				.filter(([entityName]) => model.entities[entityName])
@@ -34,6 +35,34 @@ const restrictAcl = (acl: Acl.Schema, model: Model.Schema): Acl.Schema => ({
 		}),
 	),
 })
+
+/** `normalizeSchema` allows these roles what their definition does not state. */
+const rolesWithDefaults: readonly string[] = [ProjectRole.ADMIN, ProjectRole.CONTENT_ADMIN]
+
+const deniedDefaults = {
+	content: { export: false, import: false, refreshMaterializedView: false },
+	system: { history: false, export: false, import: false },
+	s3: {},
+	debug: false,
+}
+
+/** Where the role or one it inherits states `false`, other roles of the same identity do not get the default, which may be `true`. */
+const getStatedDenials = (roleName: string, acl: Acl.Schema, model: Model.Schema): Acl.Permissions => {
+	const { inherits = [], entities } = acl.roles[roleName]
+	const result: Writable<Acl.Permissions> = {}
+	for (const permissions of [...inherits.map(it => getStatedDenials(it, acl, model)), entities]) {
+		for (const [entityName, { operations }] of Object.entries(permissions)) {
+			const denials = {
+				...(operations.customPrimary === false ? { customPrimary: false } : {}),
+				...(operations.refreshMaterializedView === false ? { refreshMaterializedView: false } : {}),
+			}
+			if (model.entities[entityName] && Object.keys(denials).length > 0) {
+				result[entityName] = { predicates: {}, operations: { ...result[entityName]?.operations, ...denials } }
+			}
+		}
+	}
+	return result
+}
 
 const restrictEntityPermissions = (
 	{ predicates, operations }: Acl.EntityPermissions,

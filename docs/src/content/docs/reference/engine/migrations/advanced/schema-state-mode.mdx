@@ -105,7 +105,7 @@ With `--until`, while later migrations remain, the server does not get the state
 
 A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) uses the Content API while the model is not yet the final one, and other users work with the project at the same time. Until the last migrations run, the project therefore keeps the ACL, validation, actions and settings it has on the server, with these changes:
 
-- What names a removed or renamed entity or field is left out. A permission whose predicate cannot be evaluated is denied, never widened. A role with a variable of a removed entity may do nothing.
+- What names a removed or renamed entity or field is left out. A permission whose predicate cannot be evaluated is denied, never widened. A role with a variable of a removed entity may do nothing. Nobody except an `admin` or `content_admin` that your ACL does not define may refresh a new or recreated materialized view.
 - `admin` also gets the unconditional `read`, `create`, `update` and `delete` rights that `state/acl.json` gives it to the entities and fields that already exist, so the function can work with what the same run created.
 - An `admin` role that the server does not define stays unrestricted.
 

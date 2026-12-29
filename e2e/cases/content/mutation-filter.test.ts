@@ -106,6 +106,29 @@ test('Content API: a rejected relation-only update rolls back the whole transact
 	expect(await readState(tester)).toEqual([untouchedArticle])
 })
 
+for (const alias of ['ok', 'errorMessage', 'errors', 'validation']) {
+	test(`Content API: a rejected update aliased ${alias} rolls back the whole transaction`, async () => {
+		const tester = await createArticleTester()
+
+		await tester(`mutation {
+			transaction {
+				trxOk: ok
+				createArticle(data: { slug: "b" }) { ok }
+				${alias}: updateArticle(by: { slug: "missing" }, data: { title: "x" }) {
+					ok
+					errors { type }
+				}
+			}
+		}`)
+			.expect(200)
+			.expect(response => {
+				expect(response.body.data.transaction).toEqual({ trxOk: false, createArticle: { ok: false }, [alias]: rejected })
+			})
+
+		expect(await readState(tester)).toEqual([untouchedArticle])
+	})
+}
+
 test('Content API: a relation-only update is written when its filter matches', async () => {
 	const tester = await createArticleTester()
 

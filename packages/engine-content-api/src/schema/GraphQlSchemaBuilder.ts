@@ -1,6 +1,7 @@
 import {
 	GraphQLBoolean,
 	GraphQLFieldConfig,
+	GraphQLFieldResolver,
 	GraphQLInputObjectType,
 	GraphQLNamedType,
 	GraphQLNonNull,
@@ -16,7 +17,7 @@ import { ValidationQueriesProvider } from './ValidationQueriesProvider.js'
 import { Context } from '../types.js'
 import { ResultSchemaTypeProvider } from './ResultSchemaTypeProvider.js'
 import { RefreshViewMutationProvider } from './RefreshViewMutationProvider.js'
-import { transactionQueryAstFilter } from '../resolvers/MutationResolver.js'
+import { transactionQueryAstFilter, TransactionResult } from '../resolvers/MutationResolver.js'
 import { aliasAwareResolver } from './utils.js'
 
 type BuildArgs = {
@@ -24,6 +25,11 @@ type BuildArgs = {
 	mutations?: Map<string, GraphQLFieldConfig<any, Context, any>>
 	types?: GraphQLNamedType[]
 }
+
+/** Hands the resolver of a mutation or a query the results by alias, as if they were its parent. */
+const createTransactionFieldResolver =
+	(resolve: GraphQLFieldResolver<any, Context>): GraphQLFieldResolver<TransactionResult, Context> => (parent, args, context, info) =>
+		resolve(parent.fields, args, context, info)
 
 export class GraphQlSchemaBuilder {
 	constructor(
@@ -93,10 +99,12 @@ export class GraphQlSchemaBuilder {
 					validation: {
 						type: new GraphQLNonNull(this.resultSchemaTypeProvider.validationResultType),
 					},
-					...Object.fromEntries(mutations),
+					...Object.fromEntries(
+						Array.from(mutations, ([name, field]) => [name, { ...field, resolve: createTransactionFieldResolver(field.resolve ?? aliasAwareResolver) }]),
+					),
 					query: {
 						type: queryObjectType,
-						resolve: aliasAwareResolver,
+						resolve: createTransactionFieldResolver(aliasAwareResolver),
 					},
 				},
 			})

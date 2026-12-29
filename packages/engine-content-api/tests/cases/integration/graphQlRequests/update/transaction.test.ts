@@ -276,3 +276,92 @@ test.each(['op_2', 'ok', 'errorMessage', 'errors', 'validation'])('returns null 
 		},
 	})
 })
+
+const authorSchema = new SchemaBuilder()
+	.entity('Author', e => e.column('name', c => c.type(Model.ColumnType.String)))
+	.buildSchema()
+
+const sqlFindAuthor = (id: string, found: boolean) => ({
+	sql: SQL`select "root_"."id" from "public"."author" as "root_" where "root_"."id" = ?`,
+	parameters: [id],
+	response: { rows: found ? [{ id }] : [] },
+})
+
+const sqlUpdateAuthor = (id: string) => ({
+	sql:
+		SQL`with "newData_" as (select ? :: text as "name", "root_"."name" as "name_old__", "root_"."id"  from "public"."author" as "root_"  where "root_"."id" = ?) 
+		update  "public"."author" set  "name" =  "newData_"."name"   from "newData_"  where "author"."id" = "newData_"."id"  returning "name_old__"`,
+	parameters: ['John', id],
+	response: { rows: [{ name_old__: 'Jack' }] },
+})
+
+const sqlReadAuthor = (id: string) => ({
+	sql: SQL`select "root_"."name" as "root_name", "root_"."id" as "root_id" from "public"."author" as "root_" where "root_"."id" = ?`,
+	parameters: [id],
+	response: { rows: [{ root_name: 'John', root_id: id }] },
+})
+
+test.each(['ok', 'errorMessage', 'errors', 'validation'])('rolls back when a mutation aliased %s fails', async alias => {
+	await execute({
+		schema: authorSchema,
+		query: GQL`mutation {
+        transaction {
+          trxOk: ok
+          trxErrorMessage: errorMessage
+          trxErrors: errors { type }
+          trxValidation: validation { valid }
+          first: updateAuthor(by: {id: "${testUuid(1)}"}, data: {name: "John"}) {
+            ok
+          }
+          ${alias}: updateAuthor(by: {id: "${testUuid(2)}"}, data: {name: "John"}) {
+            ok
+            errors { type }
+          }
+        }
+      }`,
+		executes: failedTransaction([
+			sqlFindAuthor(testUuid(1), true),
+			sqlUpdateAuthor(testUuid(1)),
+			sqlFindAuthor(testUuid(2), false),
+		]),
+		return: {
+			data: {
+				transaction: {
+					trxOk: false,
+					trxErrorMessage: `Execution has failed:\n${alias}: NotFoundOrDenied (for input {"id":"${testUuid(2)}"})`,
+					trxErrors: [{ type: 'NotFoundOrDenied' }],
+					trxValidation: { valid: true },
+					first: { ok: false },
+					[alias]: { ok: false, errors: [{ type: 'NotFoundOrDenied' }] },
+				},
+			},
+		},
+	})
+})
+
+test.each([
+	{ authorExists: true, trxErrors: [], data: { author: { name: 'John' } } },
+	{ authorExists: false, trxErrors: [{ type: 'NotFoundOrDenied' }], data: null },
+])('returns errors under an alias next to a query aliased errors %p', async ({ authorExists, trxErrors, data }) => {
+	const id = testUuid(1)
+	await execute({
+		schema: authorSchema,
+		query: GQL`mutation {
+        transaction {
+          e: errors { type }
+          updateAuthor(by: {id: "${id}"}, data: {name: "John"}) {
+            ok
+          }
+          errors: query {
+            author: getAuthor(by: {id: "${id}"}) {
+              name
+            }
+          }
+        }
+      }`,
+		executes: authorExists
+			? sqlTransaction([sqlFindAuthor(id, true), sqlUpdateAuthor(id), sqlReadAuthor(id)])
+			: failedTransaction([sqlFindAuthor(id, false)]),
+		return: { data: { transaction: { e: trxErrors, updateAuthor: { ok: authorExists }, errors: data } } },
+	})
+})

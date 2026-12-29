@@ -58,6 +58,15 @@ const createRootResolver = (timerPrefix: string, resolve: RootResolve): Resolver
 		return resolve(context, info)
 	})
 
+/** Hands the resolver of a mutation or a query the results by alias, as if they were its parent. */
+const createTransactionFieldResolver = (resolve: ResolverFn<unknown, Context>): ResolverFn<unknown, Context> => (parent, args, context, info) => {
+	// a mutation resolver without a parent would execute the mutation
+	if (typeof parent !== 'object' || parent === null || !('fields' in parent)) {
+		throw new ImplementationException('Expected a transaction result')
+	}
+	return resolve(parent.fields, args, context, info)
+}
+
 const createQueryResolvers = (entity: Model.Entity, astFactory: JsonQueryAstFactory) => ({
 	get: createRootResolver(
 		'GraphQL.query',
@@ -223,7 +232,10 @@ export class JsonContentSchemaBuilder {
 		}
 		const hasMutations = Object.keys(mutations).length > 0
 		if (hasMutations) {
-			const transactionMutations = { ...mutations }
+			const transactionMutations: Record<string, JsonOutputField> = {}
+			for (const [name, field] of Object.entries(mutations)) {
+				transactionMutations[name] = field.resolve ? { ...field, resolve: createTransactionFieldResolver(field.resolve) } : field
+			}
 			const options = registry.inputObject('MutationTransactionOptions', () => ({
 				deferForeignKeyConstraints: [boolean],
 				deferUniqueConstraints: [boolean],
@@ -234,7 +246,7 @@ export class JsonContentSchemaBuilder {
 				errors: { type: this.getErrorListType() },
 				validation: { type: nonNullRef(this.getValidationResultType()) },
 				...transactionMutations,
-				query: { type: namedRef('Query'), resolve: aliasAwareResolver },
+				query: { type: namedRef('Query'), resolve: createTransactionFieldResolver(aliasAwareResolver) },
 			}))
 			mutations.transaction = {
 				type: nonNullRef(mutationTransaction),

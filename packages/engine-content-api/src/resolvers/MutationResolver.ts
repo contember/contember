@@ -46,6 +46,9 @@ export const transactionQueryAstFilter = (node: GraphQlFieldNode, path: string[]
 /** Selects the fields of a single mutation result that are resolved from the database. */
 export const mutationResultQueryAstFilter = (node: GraphQlFieldNode, path: string[]): boolean => path.length !== 1 || node.name.value === 'node'
 
+/** The results of the mutations and queries of a transaction by alias, apart from its own fields: an alias may be `ok`. */
+export type TransactionResult = Result.TransactionResult & { fields: Record<string, unknown> }
+
 export type TransactionOptions = {
 	deferForeignKeyConstraints?: boolean
 	deferUniqueConstraints?: boolean
@@ -60,9 +63,8 @@ export class MutationResolver {
 	) {}
 
 	/** `queryAst` must be created with `transactionQueryAstFilter`. */
-	public async resolveTransaction(queryAst: ObjectNode, options: TransactionOptions): Promise<Result.TransactionResult> {
+	public async resolveTransaction(queryAst: ObjectNode, options: TransactionOptions): Promise<TransactionResult> {
 		const mutationFields = queryAst.fields.filter(field => field.name !== 'query')
-		const queryFields = queryAst.fields.filter(field => field.name === 'query')
 
 		const prefixErrors = <T extends { path: Result.PathFragment[]; paths?: Result.PathFragment[][] }>(
 			errors: T[],
@@ -78,8 +80,10 @@ export class MutationResolver {
 
 		// The mutation field whose validation or execution runs; a failure thrown out of the transaction names it.
 		let currentField: string | undefined
-		const result = await this.transaction(async mapper => {
+		let fields: Record<string, unknown> = {}
+		const result = await this.transaction<Result.TransactionResult>(async mapper => {
 			currentField = undefined
+			fields = {}
 			if (options?.deferForeignKeyConstraints) {
 				logger.debug('MutationResolver: deferring foreign constraints')
 				await mapper.constraintHelper.setConstraintsDeferred('foreignKey')
@@ -132,8 +136,8 @@ export class MutationResolver {
 			}
 			currentField = undefined
 			if (validationErrors.length) {
+				fields = validationResult
 				return {
-					__typename: 'MutationTransaction',
 					ok: false,
 					errorMessage: this.stringifyValidationErrors(validationErrors),
 					errors: [],
@@ -141,17 +145,15 @@ export class MutationResolver {
 						valid: false,
 						errors: validationErrors,
 					},
-					...validationResult,
 				}
 			}
 
-			const trxResult: Record<string, any> = {}
 			for (const field of queryAst.fields) {
 				if (!(field instanceof ObjectNode)) {
 					throw new ImplementationException()
 				}
 				if (field.name === 'query') {
-					trxResult[field.alias] = await executeReadOperations(field, mapper)
+					fields[field.alias] = await executeReadOperations(field, mapper)
 					continue
 				}
 
@@ -184,6 +186,7 @@ export class MutationResolver {
 					logger.debug('MutationResolver: Field evaluation failed', { result, field: field.alias })
 					const validationErrors = result.validation ? prefixErrors(result.validation.errors, field.alias) : []
 					const executionErrors = prefixErrors(result.errors, field.alias)
+					fields = { ...validationResult, [field.alias]: result }
 					return {
 						ok: false,
 						errors: executionErrors,
@@ -199,34 +202,25 @@ export class MutationResolver {
 						]
 							.filter(it => it !== undefined)
 							.join('\n'),
-						...validationResult,
-						[field.alias]: result,
 					}
 				}
-				trxResult[field.alias] = result
+				fields[field.alias] = result
 				currentField = undefined
 			}
 
-			return {
-				__typename: 'MutationTransaction',
-				ok: true,
-				errors: [],
-				validation: { valid: true, errors: [] },
-				...trxResult,
-			}
+			return { ok: true, errors: [], validation: { valid: true, errors: [] } }
 		}, failure => {
 			const errors = currentField === undefined ? failure.errors : prefixErrors(failure.errors, currentField)
+			// Every mutation field of the transaction is non-null; each one reports the failure of the whole.
+			fields = Object.fromEntries(mutationFields.map(field => [field.alias, { ...failure, node: null }]))
 			return {
-				__typename: 'MutationTransaction',
 				...failure,
 				errors,
 				errorMessage: currentField === undefined ? failure.errorMessage : this.stringifyExecutionErrors(errors) ?? failure.errorMessage,
-				// Every mutation field of the transaction is non-null; each one reports the failure of the whole.
-				...Object.fromEntries(mutationFields.map(field => [field.alias, { ...failure, node: null }])),
 			}
 		})
-		// A failed transaction has no query data; the alias may equal a field of the result itself, such as `ok`.
-		return result.ok ? result : { ...result, ...Object.fromEntries(queryFields.map(field => [field.alias, null])) }
+		// A failed transaction has no query data; after a failed COMMIT the queries have already run.
+		return { ...result, fields: result.ok ? fields : Object.fromEntries(mutationFields.map(field => [field.alias, fields[field.alias]])) }
 	}
 
 	public async resolveUpdate(

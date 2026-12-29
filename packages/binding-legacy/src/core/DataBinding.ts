@@ -30,7 +30,7 @@ import { EventManager } from './EventManager.js'
 import { createBatchUpdatesOptions } from './factories/index.js'
 import { MutationGenerator, SubMutationOperation } from './MutationGenerator.js'
 import { QueryGenerator } from './QueryGenerator.js'
-import { StateIterator } from './state/index.js'
+import { EntityState, StateIterator } from './state/index.js'
 import { StateInitializer } from './StateInitializer.js'
 import { TreeAugmenter } from './TreeAugmenter.js'
 import { TreeStore } from './TreeStore.js'
@@ -129,11 +129,12 @@ export class DataBinding<Node> {
 
 			const mutationResult = MutationGenerator.getPersistMutation(this.treeStore, this.queryBuilder)
 
-			if (mutationResult.operations.length === 0) {
+			const { mutations, operations, entitiesWithStubs } = mutationResult
+
+			if (operations.length === 0) {
+				this.treeAugmenter.initializeStubs(entitiesWithStubs)
 				return await this.processEmptyPersistMutation(onPersistSuccess)
 			}
-
-			const { mutations, operations } = mutationResult
 
 			let response: DataBindingTransactionResult
 			try {
@@ -161,7 +162,7 @@ export class DataBinding<Node> {
 			}
 
 			if (response.ok && Object.values(response.data).every(it => it.ok)) {
-				return await this.processSuccessfulPersistResult(response, operations, onPersistSuccess)
+				return await this.processSuccessfulPersistResult(response, operations, entitiesWithStubs, onPersistSuccess)
 			} else {
 				if (response.errorMessage) {
 					console.debug(response.errorMessage)
@@ -207,6 +208,7 @@ export class DataBinding<Node> {
 	private async processSuccessfulPersistResult(
 		mutationData: DataBindingTransactionResult,
 		operations: SubMutationOperation[],
+		entitiesWithStubs: readonly EntityState[],
 		onPersistSuccess: PersistOptions['onPersistSuccess'],
 	) {
 		const persistedEntityIds = Object.values(mutationData.data).map(it => it.node?.id).filter((id): id is EntityId => id !== undefined)
@@ -218,6 +220,7 @@ export class DataBinding<Node> {
 		try {
 			await this.eventManager.asyncTransaction(async () => {
 				this.resetTreeAfterSuccessfulPersist()
+				this.treeAugmenter.initializeStubs(entitiesWithStubs)
 				this.treeAugmenter.updatePersistedData(
 					Object.fromEntries(
 						Object.entries(mutationData.data).map(([placeholderName, subTreeResponse]) => [

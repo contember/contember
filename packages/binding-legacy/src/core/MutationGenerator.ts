@@ -45,17 +45,21 @@ export type SubMutationOperation =
 export type PersistMutationResult = {
 	mutations: Record<string, ContentMutation<ReceivedEntityData>>
 	operations: SubMutationOperation[]
+	/** Rows whose data were also needed from places that nobody has asked for yet. Those places are still stubs. */
+	entitiesWithStubs: readonly EntityState[]
 }
 
 // TODO enforce correct expected mutations in dev mode.
 export class MutationGenerator {
 	private aliasCounter = 1
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
+	/** Lists left out because their row has been reached through one of their items. */
+	private readonly listsBackToParent = new Set<EntityListState>()
 	private processedDeletes = new Set<string>()
 	private rootDeletes = new Set<string>()
 
 	/** Rows that are only reached on the way back to their parent, e.g. the other cards of `card.column.cards`. */
-	private separateRows: EntityRealmState[] = []
+	private separateRows: { realm: EntityRealmState; unsentList?: EntityListState }[] = []
 	private isUpdatingSeparateRows = false
 
 	/** Everything in the generated create inputs that is more than a default value. */
@@ -74,11 +78,13 @@ export class MutationGenerator {
 		)
 	}
 
+	/** Leaves the tree as it was. Otherwise the next mutation could be different, e.g. when the server refuses this one. */
 	public static getPersistMutation(treeStore: TreeStore, qb: ContentQueryBuilder): PersistMutationResult {
-		return new MutationGenerator(treeStore, qb).getPersistMutation()
+		const { result, entities } = treeStore.initializeTemporarily(() => new MutationGenerator(treeStore, qb).getPersistMutation())
+		return { ...result, entitiesWithStubs: entities }
 	}
 
-	private getPersistMutation(): PersistMutationResult {
+	private getPersistMutation(): Omit<PersistMutationResult, 'entitiesWithStubs'> {
 		const mutations: Record<string, ContentMutation<any>> = {}
 		const operations: SubMutationOperation[] = []
 
@@ -172,9 +178,13 @@ export class MutationGenerator {
 			this.processedDeletes.add(key)
 		}
 		// Processing a row may add more of them.
-		for (const realm of this.separateRows) {
+		for (const { realm, unsentList } of this.separateRows) {
 			if (realm.entity.isScheduledForDeletion) {
 				continue
+			}
+			if (unsentList !== undefined) {
+				this.processedPlaceholdersByEntity.get(realm.entity)?.delete(unsentList.blueprint.marker.placeholderName)
+				this.droppedRelationReporter.removeUnsentBackReference(unsentList)
 			}
 			// The input covers every place that shows the row, and so the response has to as well.
 			let markers = getEntityMarker(realm).fields.markers
@@ -197,7 +207,14 @@ export class MutationGenerator {
 		}
 		// Only a shortcut: the count includes nested rows, even those that are shared with other rows and sent from there.
 		if (Array.from(row.entity.realms.values()).some(it => it.type === 'entityRealm' && it.unpersistedChangesCount !== 0)) {
-			this.separateRows.push(row)
+			this.separateRows.push({ realm: row })
+		}
+	}
+
+	/** The row is now reached directly, so the list can be sent, but only once all the other changes of its items are known. */
+	private addUnsentList(row: EntityRealmState, list: StateNode | EntityRealmStateStub) {
+		if (list.type === 'entityList' && this.listsBackToParent.delete(list)) {
+			this.separateRows.push({ realm: row, unsentList: list })
 		}
 	}
 
@@ -647,6 +664,12 @@ export class MutationGenerator {
 				const handledState = processedPlaceholders.get(placeholderName)
 				if (handledState !== undefined) {
 					this.droppedRelationReporter.addSkipped(handledState, fieldState)
+					if (
+						fieldState.type === 'entityList' && fieldState.blueprint.marker instanceof HasManyRelationMarker
+						&& fieldState.blueprint.marker.parameters.field !== pathBack?.fieldBackToParent
+					) {
+						this.addUnsentList(currentState, handledState)
+					}
 					continue
 				}
 				if (this.isUpdatingSeparateRows && fieldState.type === 'field' && !fieldState.hasUnpersistedChanges) {
@@ -714,6 +737,7 @@ export class MutationGenerator {
 							continue
 						}
 						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+							this.listsBackToParent.add(fieldState)
 							this.droppedRelationReporter.addUnsentBackReference(currentState, fieldState)
 							for (const row of fieldState.children.values()) {
 								if (row.entity !== pathBack.parent.entity && persistedEntityIds.has(row.entity.id.value)) {

@@ -105,13 +105,13 @@ export class StateInitializer {
 				realmKey,
 				getAccessor: () => this.materializeEntityRealm(stub).getAccessor(),
 			}
-			this.registerEntityRealm(stub)
+			this.treeStore.registerRealm(stub)
 
 			return stub
 		}
 		const realm = this.createEntityRealm(blueprint, realmKey, entity, copyFrom)
 
-		this.registerEntityRealm(realm)
+		this.treeStore.registerRealm(realm)
 
 		const marker = getEntityMarker(realm)
 		const pathBack = this.treeStore.getPathBackToParent(realm)
@@ -236,7 +236,7 @@ export class StateInitializer {
 
 		const entityRealm = this.createEntityRealm(blueprint, realmKey, entity)
 
-		this.registerEntityRealm(entityRealm)
+		this.treeStore.registerRealm(entityRealm)
 
 		// if (blueprint.creationParameters.forceCreation && !entity.id.existsOnServer) {
 		// 	entityRealm.unpersistedChangesCount += 1
@@ -278,19 +278,6 @@ export class StateInitializer {
 		return entityRealm
 	}
 
-	private registerEntityRealm(entityRealm: EntityRealmState | EntityRealmStateStub) {
-		const { realmKey, blueprint, entity } = entityRealm
-
-		this.treeStore.entityRealmStore.set(entityRealm.realmKey, entityRealm)
-
-		if (blueprint.type === 'listEntity') {
-			blueprint.parent.children.set(entity.id.value, entityRealm)
-		} else if (blueprint.type === 'hasOne') {
-			blueprint.parent.children.set(blueprint.marker.placeholderName, entityRealm)
-		}
-		entity.realms.set(realmKey, entityRealm)
-	}
-
 	public initializeEntityState(id: RuntimeId, entityName: EntityName): EntityState {
 		const entityId = id.uniqueValue
 
@@ -307,7 +294,7 @@ export class StateInitializer {
 			maidenId: id instanceof UnpersistedEntityDummyId ? id : undefined,
 			realms: new Map(),
 		}
-		this.treeStore.entityStore.set(entityId, entityState)
+		this.treeStore.registerEntity(entityState)
 
 		return entityState
 	}

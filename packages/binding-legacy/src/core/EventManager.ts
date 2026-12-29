@@ -163,6 +163,9 @@ export class EventManager {
 	}
 
 	public registerNewlyInitialized(newlyInitialized: StateNode) {
+		if (this.treeStore.isInitializingTemporarily) {
+			return
+		}
 		const initializeListeners = this.getEventListeners(newlyInitialized, { type: 'initialize' })
 
 		if (initializeListeners === undefined) {

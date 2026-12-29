@@ -50,7 +50,7 @@ React components declare what data they need via `<Field>`, `<HasOne>`, `<HasMan
 
 ## Persist Flow
 
-1. `MutationGenerator.getPersistMutation()` traverses dirty state
+1. `MutationGenerator.getPersistMutation()` traverses dirty state and leaves it as it was: parts of the tree it has to initialize are put back afterwards, so a refused save can be repeated
 2. Creates `create`/`update`/`delete` mutations batched by entity
 3. Executes via ContentClient
 4. Merges response into `TreeStore.persistedData`

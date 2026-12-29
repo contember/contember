@@ -365,3 +365,29 @@ test.each([
 		return: { data: { transaction: { e: trxErrors, updateAuthor: { ok: authorExists }, errors: data } } },
 	})
 })
+
+test('returns null for a query of a failed transaction aliased like an Object.prototype member', async () => {
+	await execute({
+		schema: authorSchema,
+		query: GQL`mutation {
+        transaction {
+          updateAuthor(by: {id: "${testUuid(1)}"}, data: {name: "John"}) {
+            ok
+          }
+          toString: query {
+            author: getAuthor(by: {id: "${testUuid(1)}"}) {
+              name
+            }
+          }
+        }
+      }`,
+		executes: failedTransaction([sqlFindAuthor(testUuid(1), false)]),
+		return: { data: { transaction: { updateAuthor: { ok: false }, toString: null } } },
+		// graphql-js builds the query tree with a plain object, where this alias hits Object.prototype
+		graphqlJsReturn: {
+			errors: [{ message: 'GraphQlQueryAstFactory: cannot merge Function and ObjectNode' }],
+			data: null,
+		},
+		graphqlJsExecutes: [],
+	})
+})

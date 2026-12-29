@@ -65,6 +65,7 @@ export class MutationResolver {
 	/** `queryAst` must be created with `transactionQueryAstFilter`. */
 	public async resolveTransaction(queryAst: ObjectNode, options: TransactionOptions): Promise<TransactionResult> {
 		const mutationFields = queryAst.fields.filter(field => field.name !== 'query')
+		const queryFields = queryAst.fields.filter(field => field.name === 'query')
 
 		const prefixErrors = <T extends { path: Result.PathFragment[]; paths?: Result.PathFragment[][] }>(
 			errors: T[],
@@ -220,7 +221,8 @@ export class MutationResolver {
 			}
 		})
 		// A failed transaction has no query data; after a failed COMMIT the queries have already run.
-		return { ...result, fields: result.ok ? fields : Object.fromEntries(mutationFields.map(field => [field.alias, fields[field.alias]])) }
+		// Set to null, not left out: on a missing alias such as `toString` a resolver would find a member of Object.prototype.
+		return { ...result, fields: result.ok ? fields : { ...fields, ...Object.fromEntries(queryFields.map(field => [field.alias, null])) } }
 	}
 
 	public async resolveUpdate(

@@ -24,6 +24,7 @@ import {
 	SchemaVersionBuilder,
 	SnapshotFile,
 	SnapshotManager,
+	SplitDeployRequiredError,
 	SystemClient,
 	VERSION_LATEST,
 } from '@contember/migrations-client'
@@ -134,7 +135,7 @@ class RecordingTenantClientProvider extends TenantClientProvider {
 }
 
 class RecordingMigrationExecutor extends MigrationExecutor {
-	constructor(private readonly events: Event[]) {
+	constructor(private readonly events: Event[], private readonly executionError: Error | undefined) {
 		super(new SchemaMigrator(new ModificationHandlerFactory(ModificationHandlerFactory.defaultFactoryMap)))
 	}
 
@@ -145,6 +146,9 @@ class RecordingMigrationExecutor extends MigrationExecutor {
 			later: (args.laterMigrations ?? []).map(it => it.name),
 			isReplay: args.isReplay,
 		})
+		if (this.executionError) {
+			throw this.executionError
+		}
 		await args.client.migrate([])
 	}
 }
@@ -204,6 +208,7 @@ const createHarness = async (
 		answers = [],
 		targets = {},
 		rejection,
+		executionError,
 		loadSchema = async () => emptySchema,
 	}: {
 		state?: boolean
@@ -215,6 +220,7 @@ const createHarness = async (
 		answers?: readonly string[]
 		targets?: Actions.Schema['targets']
 		rejection?: MigrateError
+		executionError?: Error
 		loadSchema?: () => Promise<Schema>
 	} = {},
 ) => {
@@ -292,7 +298,7 @@ const createHarness = async (
 		projectProvider,
 		schemaVersionBuilder,
 		migrationPrinter,
-		new RecordingMigrationExecutor(events),
+		new RecordingMigrationExecutor(events, executionError),
 		statusFacade,
 		stateManager,
 		snapshotFacade,
@@ -513,6 +519,24 @@ test('a pending rights migration is not refused for another part, nor for anothe
 	await stateManager.extractState(role(['b', 'a']))
 
 	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
+})
+
+test('a pending trigger migration is refused for another order of a payload path', async () => {
+	const targeting = (payloadPath: string[]): Schema => ({
+		...emptySchema,
+		actions: { targets: { hook: { type: 'webhook', name: 'hook', url: 'http://localhost', payloadPath } }, triggers: {} },
+	})
+	const { facade, filesManager, stateManager } = await createHarness({ state: true, loadSchema: async () => targeting(['a', 'b']) })
+	await writeMigration(filesManager, '2024-01-02-120000-trigger', [{ modification: 'removeTrigger', triggerName: 'old' }])
+	await stateManager.extractState(targeting(['b', 'a']))
+
+	await expect(facade.execute({ requireConfirmation: false })).rejects.toThrow('state/ files do not match')
+})
+
+test('a run that has to be split ends with a stable error code', async () => {
+	const { facade } = await createHarness({ state: true, migration: true, executionError: new SplitDeployRequiredError(['roles.editor']) })
+	const error = await facade.execute({ requireConfirmation: false }).then(() => null, (reason: unknown) => reason)
+	expect(error instanceof CliError ? [error.code, error.exitCode] : error).toStrictEqual(['SPLIT_DEPLOY_REQUIRED', ExitCode.InputError])
 })
 
 test('a pending trigger migration is refused for another order that has a meaning', async () => {

@@ -103,23 +103,19 @@ describe('rights', () => {
 		).toStrictEqual({ read: { title: false } })
 	})
 
-	test('a variable of an unknown entity is removed from every role, with the predicates that use it', () => {
-		const inherited: Acl.Variable = { type: Acl.VariableType.condition, fallback: { always: true } }
+	test('a role with a variable of an unknown entity, also an inherited one, may do nothing', () => {
+		const entities = { Article: { predicates: {}, operations: { read: { title: true } } } }
+		const gone = { type: Acl.VariableType.entity, entityName: 'Unknown' } as const
 		const roles = restrictRoles({
-			base: {
-				variables: { scope: inherited },
-				stages: '*',
-				entities: { Article: { predicates: { scoped: { id: 'scope' } }, operations: { read: { title: 'scoped' } } } },
-			},
-			reader: {
-				inherits: ['base'],
-				variables: { scope: { type: Acl.VariableType.entity, entityName: 'Unknown' } },
-				stages: '*',
-				entities: { Article: { predicates: { other: { not: { id: 'scope' } } }, operations: { read: { views: 'other' } } } },
-			},
+			base: { variables: { scope: gone }, stages: ['live'], entities, implicit: true, system: { assumeIdentity: true } },
+			reader: { inherits: ['base'], variables: {}, stages: '*', entities, content: { assumeMembership: true } },
+			other: { variables: { scope: { ...gone, entityName: 'Author' } }, stages: '*', entities },
 		})
-		expect(roles.base).toMatchObject({ variables: {}, entities: { Article: { predicates: {}, operations: { read: { title: false } } } } })
-		expect(roles.reader).toMatchObject({ variables: {}, entities: { Article: { predicates: {}, operations: { read: { views: false } } } } })
+		expect(roles).toStrictEqual({
+			base: { variables: {}, stages: ['live'], entities: {} },
+			reader: { variables: {}, stages: '*', entities: {} },
+			other: { variables: { scope: { ...gone, entityName: 'Author' } }, stages: '*', entities },
+		})
 	})
 })
 

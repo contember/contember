@@ -18,6 +18,7 @@ import {
 	SchemaState,
 	SchemaStateManager,
 	SchemaVersionBuilder,
+	SplitDeployRequiredError,
 	SystemClient,
 	VERSION_LATEST,
 } from '../../../src/index.js'
@@ -82,13 +83,14 @@ const drop = ['2024-01-04-120000', schemaMigration('2024-01-04-120000', withNote
 
 type Entry = readonly [version: string, content: MigrationContent]
 
-const run = async ({ executed, pending, later = [], server, target, isReplay }: {
+const run = async ({ executed, pending, later = [], server, target, isReplay, calls = [] }: {
 	executed: Entry[]
 	pending: Entry[]
 	later?: Entry[]
 	server: Schema
 	target?: SchemaState
 	isReplay?: boolean
+	calls?: { versions: string[]; state: SchemaState | undefined }[]
 }) => {
 	const files = [...executed, ...pending, ...later].map(([version, content]): MigrationFile => ({
 		version,
@@ -104,7 +106,6 @@ const run = async ({ executed, pending, later = [], server, target, isReplay }: 
 			return files
 		}
 	}()
-	const calls: { versions: string[]; state: SchemaState | undefined }[] = []
 	const client = new class extends SystemClient {
 		constructor() {
 			super(new GraphQlClient({ url: 'http://system.test' }))
@@ -344,121 +345,111 @@ test('a right does not pass to another field of the same name', async () => {
 	expect(adminOf(after[0].state)?.entities.Article.operations.read).toStrictEqual({ title: true, id: true })
 })
 
-test('admin gets no right early that would reach further than in the target state', async () => {
-	const current = withAdmin(createSchema(Initial), { entities: initial.acl.roles.admin.entities })
-	const expectNothingNew = async (server: Schema, target: Schema) => {
-		const calls = await run({ executed: [init], pending: [add, fill], server, target: stateOf(target) })
-		expect(adminOf(calls[0].state)).toStrictEqual(server.acl.roles.admin)
-	}
-	await expectNothingNew(withAdmin(current, { implicit: true }), withNote)
-	await expectNothingNew(current, withAdmin(withNote, { stages: ['preview'] }))
-	for (
-		const link of [
-			{ inherits: ['admin'] },
-			{ content: { assumeMembership: { admin: true } } },
-			{ system: { assumeIdentity: true } },
-			{ tenant: { manage: { admin: true } } },
-		]
-	) {
-		const withEditor = (schema: Schema): Schema => ({
-			...schema,
-			acl: { roles: { ...schema.acl.roles, editor: { variables: {}, stages: '*', entities: {}, ...link } } },
-		})
-		await expectNothingNew(withEditor(current), withNote)
+const expectRefused = async (args: Parameters<typeof run>[0], settings: string[]) => {
+	const calls: NonNullable<typeof args.calls> = []
+	const error = await run({ ...args, calls }).then(() => null, (e: unknown) => e)
+	expect(error instanceof SplitDeployRequiredError ? error.settings : error).toStrictEqual(settings)
+	expect(calls).toStrictEqual([])
+}
+const editor = { variables: {}, stages: '*', entities: {} } as const
+const withEditor = (schema: Schema, role: Partial<Acl.RolePermissions> = {}): Schema => ({
+	...schema,
+	acl: { ...schema.acl, roles: { ...schema.acl.roles, editor: { ...editor, ...role } } },
+})
 
-		// A link that the target keeps gives the role the same rights there.
-		const calls = await run({ executed: [init], pending: [add, fill], server: withEditor(current), target: stateOf(withEditor(withNote)) })
-		expect(adminOf(calls[0].state)?.entities.Note.operations.read).toStrictEqual({ id: true, text: true })
+test('a run is refused before the first call when it changes more than the rights to entities', async () => {
+	const site = { type: Acl.VariableType.entity, entityName: 'Article' } as const
+	const cases: [server: Schema, target: Schema, setting: string][] = [
+		[withAdmin(initial, { entities: initial.acl.roles.admin.entities, implicit: true }), withNote, 'roles.admin.implicit'],
+		[initial, withAdmin(withNote, { stages: ['preview'] }), 'roles.admin.stages'],
+		[initial, withAdmin(withNote, { variables: { site } }), 'roles.admin.variables'],
+		[initial, withAdmin(withNote, { inherits: ['admin'] }), 'roles.admin.inherits'],
+		[initial, withEditor(withNote), 'roles.editor'],
+		[withEditor(initial), withNote, 'roles.editor'],
+		[initial, createSchema(WithNote), 'roles.admin'],
+		[withEditor(initial, { inherits: ['admin'] }), withEditor(withNote), 'roles.editor.inherits'],
+		[withEditor(initial, { content: { assumeMembership: { admin: true } } }), withEditor(withNote), 'roles.editor.content'],
+		[withEditor(initial, { tenant: { manage: { admin: true } } }), withEditor(withNote), 'roles.editor.tenant'],
+		[withEditor(initial), withEditor(withNote, { s3: { '**': { read: true } } }), 'roles.editor.s3'],
+	]
+	for (const [server, target, setting] of cases) {
+		await expectRefused({ executed: [init], pending: [add, fill], server, target: stateOf(target) }, [setting])
 	}
 })
 
-test('admin gets a create right with custom primary keys although other roles state nothing about them', async () => {
-	const withCustomPrimary = (schema: Schema): Schema => ({
-		...withAdmin(schema, { entities: new AllowAllPermissionFactory().create(schema.model, true) }),
-	})
-	const target = withCustomPrimary(createSchema(WithNote))
-	const reader = { variables: {}, stages: '*', entities: { Note: { predicates: {}, operations: { read: { text: true } } } } } as const
-	const calls = await run({
+test('a run is refused before the first call also for a later data migration', async () => {
+	const lateFill: Entry = ['2024-01-05-120000', factory('2024-01-05-120000')]
+	await expectRefused({ executed: [init], pending: [fill, add, lateFill], server: initial, target: stateOf(withEditor(withNote)) }, ['roles.editor'])
+})
+
+test('a run is refused when a role loses for a while the entity of its variable', async () => {
+	const recreate = modelMigration('2024-01-02-130000', differ.diffSchemas(withNote, initial, { skipNonModelDiffers: true }))
+	const recreated = modelMigration('2024-01-04-120000', differ.diffSchemas(initial, withNote, { skipNonModelDiffers: true }))
+	const variables = { note: { type: Acl.VariableType.entity, entityName: 'Note' } } as const
+	const server = withEditor(withAdmin(withNote, { entities: {} }), { variables })
+	const target = withEditor(withAdmin(withNote, { entities: initial.acl.roles.admin.entities }), { variables })
+	await expectRefused({ executed: [init, add], pending: [recreate, fill, recreated], server, target: stateOf(target) }, ['roles.editor.variables'])
+})
+
+test('a role with the same settings, and a changed one without a need of new rights, do not refuse the run', async () => {
+	const links = { inherits: ['admin'], tenant: { invite: true, manage: { admin: true } } } as const
+	const [same] = await run({
 		executed: [init],
 		pending: [add, fill],
-		server: withCustomPrimary(createSchema(Initial)),
-		target: stateOf({ ...target, acl: { roles: { ...target.acl.roles, reader } } }),
+		server: withEditor(initial, links),
+		target: stateOf(withEditor(withNote, links)),
 	})
-	expect(adminOf(calls[0].state)?.entities).toStrictEqual(target.acl.roles.admin.entities)
+	expect(adminOf(same.state)?.entities).toMatchObject(withNote.acl.roles.admin.entities)
+
+	const [noNeed] = await run({ executed: [init], pending: [fill], server: initial, target: stateOf(withEditor(initial)) })
+	expect(noNeed.state?.acl).toStrictEqual(initial.acl)
+
+	// Nothing runs as admin here.
+	const calls = await run({ executed: [init], pending: [add], server: initial, target: stateOf(withEditor(withNote)) })
+	expect(calls.map(it => it.versions)).toStrictEqual([[add[0]]])
 })
 
-test('a changed role that cannot act as admin does not hold back the rights of admin', async () => {
-	const withRoles = (schema: Schema, inherits: string[]): Schema => {
-		const role = { variables: {}, stages: '*', entities: {} } as const
-		return { ...schema, acl: { roles: { ...schema.acl.roles, viewer: role, commenter: role, editor: { ...role, inherits } } } }
+const withCustomPrimary = (schema: Schema): Schema => withAdmin(schema, { entities: new AllowAllPermissionFactory().create(schema.model, true) })
+const importing = (customPrimary?: boolean): Partial<Acl.RolePermissions> => ({
+	entities: { Article: { predicates: {}, operations: { create: { title: true }, ...(customPrimary === undefined ? {} : { customPrimary }) } } },
+})
+
+test('admin gets an early create right with its own setting of custom primary keys', async () => {
+	const server = withEditor(withCustomPrimary(createSchema(Initial)), importing())
+	const target = withEditor(withCustomPrimary(createSchema(WithNote)), importing())
+	const [same] = await run({ executed: [init], pending: [add, fill], server, target: stateOf(target) })
+	expect(adminOf(same.state)?.entities).toStrictEqual(target.acl.roles.admin.entities)
+
+	// Only on the new entity.
+	const { Note } = target.acl.roles.admin.entities
+	const onlyNote = withAdmin(withNote, { entities: { ...withNote.acl.roles.admin.entities, Note } })
+	const [added] = await run({ executed: [init], pending: [add, fill], server: initial, target: stateOf(onlyNote) })
+	expect(adminOf(added.state)?.entities).toMatchObject(onlyNote.acl.roles.admin.entities)
+})
+
+test('a run is refused when admin alone does not decide on custom primary keys', async () => {
+	const adminSetting = 'roles.admin.entities.Article.operations.customPrimary'
+	const editorSetting = 'roles.editor.entities.Article.operations.customPrimary'
+	const refuse = (server: Schema, target: Schema, settings: string[]) =>
+		expectRefused({ executed: [init], pending: [add, fill], server, target: stateOf(target) }, settings)
+	await refuse(initial, withCustomPrimary(createSchema(WithNote)), [adminSetting])
+	await refuse(withCustomPrimary(createSchema(Initial)), withNote, [adminSetting])
+	await refuse(initial, { ...withNote, acl: { ...withNote.acl, customPrimary: true } }, ['customPrimary', adminSetting])
+	for (const value of [true, false]) {
+		await refuse(withEditor(initial, importing(value)), withEditor(withNote, importing(value)), [editorSetting])
+		await refuse(withEditor(initial, importing(value)), withEditor(withNote), [editorSetting])
+		await refuse(withEditor(initial), withEditor(withNote, importing(value)), [editorSetting])
 	}
-	const calls = await run({
-		executed: [init],
-		pending: [add, fill],
-		server: withRoles(initial, ['viewer']),
-		target: stateOf(withRoles(withNote, ['viewer', 'commenter'])),
-	})
-	expect(adminOf(calls[0].state)?.entities.Note.operations.read).toStrictEqual({ id: true, text: true })
-
-	// Reached through a third role.
-	const chain = (schema: Schema, inherits: string[]): Schema => {
-		const result = withRoles(schema, inherits)
-		return { ...result, acl: { roles: { ...result.acl.roles, viewer: { ...result.acl.roles.viewer, inherits: ['admin'] } } } }
-	}
-	const [held] = await run({ executed: [init], pending: [add, fill], server: chain(initial, ['viewer']), target: stateOf(chain(withNote, [])) })
-	expect(adminOf(held.state)?.entities.Note).toBeUndefined()
 })
 
-test('admin gets no right early from a role that it inherits, which may have it only on some stages', async () => {
-	const drafts = { variables: {}, stages: ['preview'], entities: { Note: withNote.acl.roles.admin.entities.Note } }
-	const { Note, ...entities } = withNote.acl.roles.admin.entities
-	const target: Schema = { ...withNote, acl: { roles: { admin: { variables: {}, stages: '*', entities, inherits: ['drafts'] }, drafts } } }
-	const calls = await run({ executed: [init], pending: [add, fill], server: initial, target: stateOf(target) })
-	expect(Note).toBeDefined()
-	expect(adminOf(calls[0].state)?.entities.Note).toBeUndefined()
-	expect(adminOf(calls[0].state)?.entities.Article.operations.read?.slug).toBe(true)
-})
+test('a run that leaves migrations out ends with the current rights, also after a data migration', async () => {
+	const calls = await run({ executed: [init], pending: [add, fill], later: [drop], server: initial, target: stateOf(final) })
+	expect(calls.map(it => it.versions)).toStrictEqual([[add[0]], [fill[0]], []])
+	expect(adminOf(calls[0].state)?.entities.Note).toBeDefined()
+	expect(calls[2].state).toStrictEqual(stateOf(initial))
 
-test('admin does not combine a new create right with custom primary keys that only one state allows', async () => {
-	const target: Schema = { ...withNote, acl: { ...withNote.acl, customPrimary: true } }
-	const calls = await run({ executed: [init], pending: [add, fill], server: initial, target: stateOf(target) })
-	const entities = adminOf(calls[0].state)?.entities
-	expect(entities?.Article.operations.create).toStrictEqual(initial.acl.roles.admin.entities.Article.operations.create)
-	expect(entities?.Article.operations.read?.slug).toBe(true)
-	expect(entities?.Note.operations).toMatchObject({ create: { text: true }, customPrimary: true })
-	expect(calls[0].state?.acl.customPrimary).toBeUndefined()
-
-	// The value is merged over all roles of an identity, so another role counts too.
-	const withImporter = (schema: Schema, entities: Acl.Permissions): Schema => ({
-		...schema,
-		acl: { roles: { ...schema.acl.roles, importer: { variables: {}, stages: '*', inherits: ['admin'], entities } } },
-	})
-	const [imported] = await run({
-		executed: [init],
-		pending: [add, fill],
-		server: withImporter(initial, { Article: { predicates: {}, operations: { create: { title: true }, customPrimary: true } } }),
-		target: stateOf(withImporter(withNote, {})),
-	})
-	expect(adminOf(imported.state)?.entities.Article.operations.create?.slug).toBeUndefined()
-	expect(adminOf(imported.state)?.entities.Note.operations.create?.text).toBe(true)
-
-	const throughOnly = withAdmin(createSchema(Initial), {
-		entities: { Article: { predicates: {}, operations: { through: { create: { title: true } } } } },
-	})
-	const [first] = await run({ executed: [init], pending: [add, fill], server: throughOnly, target: stateOf(target) })
-	expect(adminOf(first.state)?.entities.Article.operations.create).toBeUndefined()
-	expect(adminOf(first.state)?.entities.Article.operations.customPrimary).toBeUndefined()
-})
-
-test('a target that does not define admin gives it everything, as the server will', async () => {
-	const calls = await run({ executed: [init], pending: [add, fill], server: initial, target: stateOf(createSchema(WithNote)) })
-	expect(adminOf(calls[0].state)?.entities.Note.operations.read).toStrictEqual({ id: true, text: true })
-})
-
-test('a run that leaves migrations out ends with the rights to the model it reached', async () => {
-	const calls = await run({ executed: [init], pending: [add], later: [drop], server: initial, target: stateOf(final) })
-	expect(calls).toHaveLength(1)
-	expect(adminOf(calls[0].state)?.entities).toMatchObject(withNote.acl.roles.admin.entities)
+	const [refusable] = await run({ executed: [init], pending: [add], later: [drop], server: initial, target: stateOf(withEditor(final)) })
+	expect(refusable.state).toStrictEqual(stateOf(initial))
 })
 
 test('a predicate that a new column type makes invalid is denied', async () => {

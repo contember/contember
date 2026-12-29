@@ -99,23 +99,31 @@ Once enabled, the everyday commands take the `state/` directory into account aut
 
 `migrations:execute` sends the current contents of the `state/` directory to the server along with the migrations it runs. This means the server's ACL, validation, actions and settings are brought in line with your state files — even when there are no new migrations to execute, running `migrations:execute` will push state-only changes.
 
-With `--until`, while later migrations remain, the server does not get the state files yet. It keeps its rights, validation, actions and settings, as described for function migrations below. Run `migrations:execute` without `--until` to apply the full state.
+With `--until`, while later migrations remain, the server does not get the state files yet. It keeps its rights, validation, actions and settings, without what names a removed or renamed entity or field. Run `migrations:execute` without `--until` to apply the full state.
 
 #### Function migrations
 
 A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) uses the Content API while the model is not yet the final one, and other users work with the project at the same time. Until the last migrations run, the project therefore keeps the ACL, validation, actions and settings it has on the server, with these changes:
 
-- What names a removed or renamed entity or field is left out. A permission whose predicate cannot be evaluated is denied, never widened.
+- What names a removed or renamed entity or field is left out. A permission whose predicate cannot be evaluated is denied, never widened. A role with a variable of a removed entity may do nothing.
 - `admin` also gets the unconditional `read`, `create`, `update` and `delete` rights that `state/acl.json` gives it to the entities and fields that already exist, so the function can work with what the same run created.
 - An `admin` role that the server does not define stays unrestricted.
 
 An explicit `admin` role does not get these in advance:
 
 - A right to a field that the same run both creates and removes: neither the old nor the new state names it. Execute the migrations up to the function from an older commit first.
-- A conditional right, that is one with `when`, a right that applies only through a relation, and a right from a role that `admin` inherits.
-- A `create` right to an entity for which the roles of the old and the new state differ in `customPrimary`, or when `admin` inherits another role.
-- `refreshMaterializedView`.
-- Any new right, when the same run changes who can act as `admin` or where: its `implicit` flag or stages, or the `inherits`, `implicit`, `stages`, `tenant`, `system` or `content` settings of another role that can inherit, assume or manage `admin`. Deploy such a change separately, before the function.
+- A conditional right, that is one with `when`, a right that applies only through a relation, a right from a role that `admin` inherits, and `refreshMaterializedView`. Deploy them before the function.
+
+##### When you have to split a deploy
+
+The rights in advance would apply to everyone who can act as `admin` during the run. So when the function runs with an explicit `admin` that needs them, the run may change nothing in the ACL except rights to entities. Otherwise `migrations:execute` refuses it with `SPLIT_DEPLOY_REQUIRED`, before it changes anything, and names the settings. They are:
+
+- a role that is added or removed,
+- any setting of a role other than its rights to entities: `variables`, `inherits`, `stages`, `implicit`, `tenant`, `system`, `content`, `s3` and others,
+- the default of `customPrimary`,
+- `customPrimary` of an entity to which `admin` gets a new `create` right (also one to a new field), when its value for `admin` changes, or when another role states a value for that entity.
+
+Deploy the migrations and the `state/` files without the function first, then the function. A run without a function migration is never refused, and neither is one where `admin` gets no new right.
 
 When all migrations replay on an empty project, the roles in your ACL have no rights until the last migrations run; `admin` and `content_admin` are unrestricted, as in a project without an ACL.
 

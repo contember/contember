@@ -281,6 +281,31 @@ test('removing a field of a predicate denies the rows while a data migration run
 	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
 }, 60000)
 
+test('a run that also adds a role is refused and changes nothing; split in two, it passes', async () => {
+	const v1 = await deployV1()
+	const v2 = withRights(WithSlugAndNote, { reader: publicReader })
+	await writeModelMigration('2024-01-02-120000-add', v1, v2)
+	await writeFactory('2024-01-03-120000-fill', copySubtitle)
+	await writeState(v2)
+	const readServer = async () => (await query(`/system/${project}`, `query { schema executedMigrations { version } }`)).data
+	const before = await readServer()
+
+	const refused = await execute()
+	expect(refused.exitCode).not.toBe(0)
+	expect(refused.stderr).toContain('SPLIT_DEPLOY_REQUIRED')
+	expect(refused.stderr).toContain('roles.reader')
+	expect(before.executedMigrations).toHaveLength(1)
+	expect(await readServer()).toStrictEqual(before)
+
+	const factory = join(migrationsDir, '2024-01-03-120000-fill.ts')
+	await fs.rename(factory, join(workspace, 'fill.ts'))
+	expect(await execute()).toMatchObject({ exitCode: 0 })
+	await fs.rename(join(workspace, 'fill.ts'), factory)
+	expect(await execute()).toMatchObject({ exitCode: 0 })
+	expect((await content(`query { listArticle { slug } }`)).data).toStrictEqual({ listArticle: [{ slug: 'World' }] })
+	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
+}, 60000)
+
 namespace WithoutWatched {
 	export class Article {
 		title = def.stringColumn()

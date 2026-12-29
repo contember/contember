@@ -9,6 +9,7 @@ import {
 	SchemaStateManager,
 	SchemaVersionBuilder,
 	SnapshotFile,
+	SplitDeployRequiredError,
 } from '@contember/migrations-client'
 import { MigrationsStatusFacade } from './MigrationsStatusFacade.js'
 import { MigrationSnapshotFacade } from './MigrationSnapshotFacade.js'
@@ -196,6 +197,9 @@ export class MigrationExecutionFacade {
 				force,
 			})
 		} catch (e) {
+			if (e instanceof SplitDeployRequiredError) {
+				throw new CliError(e.message, { code: 'SPLIT_DEPLOY_REQUIRED', exitCode: ExitCode.InputError })
+			}
 			if (isViewReplaceFailure(e)) {
 				this.output.error(
 					"\nAn in-place view update (CREATE OR REPLACE VIEW) failed — Postgres rejects it (SQLSTATE 42P16) when a view's"
@@ -364,18 +368,20 @@ const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError &&
 const isViewReplaceFailure = (e: unknown): boolean =>
 	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')
 
-/** The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently. */
-const orderedLists = new Set(['orderBy', 'args', 'inherits', 'path', 'value', 'parameters'])
+/** Everything inside these keeps its order. The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently. */
+const orderedLists = new Set(['orderBy', 'args', 'inherits', 'path', 'value', 'parameters', 'payloadPath', 'body'])
 
 /** As the JSON in the files, without the order of keys, and of items where it carries no meaning. */
-const toComparable = (value: unknown, name?: string): unknown => {
+const toComparable = (value: unknown, isOrdered = false): unknown => {
 	if (Array.isArray(value)) {
-		const items = value.map(it => toComparable(it))
-		return name && orderedLists.has(name) ? items : items.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
+		const items = value.map(it => toComparable(it, isOrdered))
+		return isOrdered ? items : items.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
 	}
 	if (typeof value === 'object' && value !== null) {
 		return Object.fromEntries(
-			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([key, it]) => [key, toComparable(it, key)]),
+			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map((
+				[key, it],
+			) => [key, toComparable(it, isOrdered || orderedLists.has(key))]),
 		)
 	}
 	return value

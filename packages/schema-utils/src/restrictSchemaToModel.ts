@@ -1,4 +1,5 @@
 import { Acl, Actions, Model, Schema, Validation, Writable } from '@contember/schema'
+import { getRoleVariables } from './acl/index.js'
 import { getTargetEntity } from './model/index.js'
 import { AclValidator, ActionsValidator, ValidationValidator } from './validation/index.js'
 
@@ -16,28 +17,23 @@ export const restrictSchemaToModel = (schema: Schema): Schema => ({
 const filterRecord = <T>(record: { readonly [key: string]: T }, predicate: (value: T, key: string) => boolean): Record<string, T> =>
 	Object.fromEntries(Object.entries(record).filter(([key, value]) => predicate(value, key)))
 
-const restrictAcl = (acl: Acl.Schema, model: Model.Schema): Acl.Schema => {
-	// By name in every role: inherited variables share names, and another role's definition must not take over a removed one.
-	const undefinedVariables = new Set(
-		Object.values(acl.roles).flatMap(role =>
-			Object.entries(role.variables)
-				.filter(([, variable]) => variable.type === Acl.VariableType.entity && !model.entities[variable.entityName])
-				.map(([name]) => name)
-		),
-	)
-	return {
-		...acl,
-		roles: Object.fromEntries(
-			Object.entries(acl.roles).map(([name, role]) => {
-				const variables = filterRecord(role.variables, (_, variable) => !undefinedVariables.has(variable))
-				const entities = Object.entries(role.entities)
-					.filter(([entityName]) => model.entities[entityName])
-					.map(([entityName, permissions]) => [entityName, restrictEntityPermissions(permissions, model, model.entities[entityName], variables)])
-				return [name, { ...role, variables, entities: Object.fromEntries(entities) }]
-			}),
-		),
-	}
-}
+const restrictAcl = (acl: Acl.Schema, model: Model.Schema): Acl.Schema => ({
+	...acl,
+	roles: Object.fromEntries(
+		Object.entries(acl.roles).map(([name, role]) => {
+			const hasUndefinedVariable = Object.values(getRoleVariables(name, acl))
+				.some(variable => variable.type === Acl.VariableType.entity && !model.entities[variable.entityName])
+			if (hasUndefinedVariable) {
+				// The variable cannot stay, and without it the role could be assumed by who does not have its value. So it may do nothing.
+				return [name, { stages: role.stages, variables: {}, entities: {} }]
+			}
+			const entities = Object.entries(role.entities)
+				.filter(([entityName]) => model.entities[entityName])
+				.map(([entityName, permissions]) => [entityName, restrictEntityPermissions(permissions, model, model.entities[entityName], role.variables)])
+			return [name, { ...role, entities: Object.fromEntries(entities) }]
+		}),
+	),
+})
 
 const restrictEntityPermissions = (
 	{ predicates, operations }: Acl.EntityPermissions,

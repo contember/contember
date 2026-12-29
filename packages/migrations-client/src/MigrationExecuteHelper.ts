@@ -76,32 +76,17 @@ export class MigrationExecutor {
 			batchSchemaState = undefined
 		}
 
+		// Before the first call, so that a refused run changes nothing.
+		const statesBeforeFactories = schemaState && await this.planStates({ client, migrations, laterMigrations, schemaState, isReplay })
+
 		if (migrations.length > 0) {
 			log('Executing...')
-		}
-
-		let stateResolver: DataMigrationStateResolver | undefined
-		/** The state for the model that the server has before `remaining` run. Sent in the same call as the migrations leading to it. */
-		const resolveStateBefore = async (remaining: MigrationToExecuteOkStatus[]): Promise<SchemaState | undefined> => {
-			const newSchemaMigrations = migrationsToRun.filter(isSchemaMigration)
-			if (!schemaState || (stateResolver && newSchemaMigrations.length === 0)) {
-				return undefined
-			}
-			stateResolver ??= new DataMigrationStateResolver(this.schemaMigrator, isReplay ? emptySchema : await client.getSchema(), isReplay)
-			for (const migration of newSchemaMigrations) {
-				try {
-					stateResolver.apply(migration)
-				} catch (e) {
-					throw new Error(`Migration ${migration.name} does not fit the schema on the server: ${e instanceof Error ? e.message : e}`, { cause: e })
-				}
-			}
-			return stateResolver.getState(schemaState, await getSchemaMigrations(remaining))
 		}
 
 		for (const [index, migration] of migrations.entries()) {
 			const migrationContent = await migration.localMigration.getContent()
 			if (migrationContent.type === 'factory') {
-				batchSchemaState = await resolveStateBefore([...migrations.slice(index), ...laterMigrations])
+				batchSchemaState = statesBeforeFactories?.get(index)
 				await executeMigrations()
 				const result = await migrationContent.factory({
 					...contentMigrationFactoryArgs,
@@ -113,13 +98,53 @@ export class MigrationExecutor {
 				migrationsToRun.push(migrationContent)
 			}
 		}
-		batchSchemaState = laterMigrations.length > 0 ? await resolveStateBefore(laterMigrations) : schemaState
+		batchSchemaState = laterMigrations.length > 0 ? statesBeforeFactories?.get(migrations.length) : schemaState
 		await executeMigrations()
 		if (migrations.length > 0) {
 			log('Migration executed')
 		}
 	}
+
+	/**
+	 * The states to send before the factories, by the index of the factory in `migrations`, and at the end of a run that leaves later
+	 * migrations out. Each goes in the same call as the migrations leading to its model.
+	 */
+	private async planStates({ client, migrations, laterMigrations, schemaState, isReplay }: {
+		client: SystemClient
+		migrations: MigrationToExecuteOkStatus[]
+		laterMigrations: MigrationToExecuteOkStatus[]
+		schemaState: SchemaState
+		isReplay: boolean
+	}): Promise<Map<number, SchemaState>> {
+		const states = new Map<number, SchemaState>()
+		const contents = await Promise.all([...migrations, ...laterMigrations].map(it => it.localMigration.getContent()))
+		const stops = contents.slice(0, migrations.length).flatMap((it, index) => it.type === 'factory' ? [index] : [])
+		if (laterMigrations.length > 0) {
+			stops.push(migrations.length)
+		}
+		if (stops.length === 0) {
+			return states
+		}
+		const resolver = new DataMigrationStateResolver(this.schemaMigrator, isReplay ? emptySchema : await client.getSchema(), isReplay)
+		let start = 0
+		for (const stop of stops) {
+			const applied = contents.slice(start, stop).filter(isSchemaMigration)
+			applied.forEach(it => applyMigration(resolver, it))
+			if (stop === migrations.length) {
+				states.set(stop, resolver.getCurrentState())
+			} else if (start === 0 || applied.length > 0) {
+				states.set(stop, resolver.getFactoryState(schemaState, contents.slice(stop).filter(isSchemaMigration)))
+			}
+			start = stop + 1
+		}
+		return states
+	}
 }
 
-const getSchemaMigrations = async (migrations: MigrationToExecuteOkStatus[]): Promise<SchemaMigration[]> =>
-	(await Promise.all(migrations.map(it => it.localMigration.getContent()))).filter(isSchemaMigration)
+const applyMigration = (resolver: DataMigrationStateResolver, migration: SchemaMigration): void => {
+	try {
+		resolver.apply(migration)
+	} catch (e) {
+		throw new Error(`Migration ${migration.name} does not fit the schema on the server: ${e instanceof Error ? e.message : e}`, { cause: e })
+	}
+}

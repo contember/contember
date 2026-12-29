@@ -110,4 +110,15 @@ describe.skipIf(!testBuiltCli)('the packed CLI installed by npm runs under Node'
 		expect(validate.stderr).toContain('Project schema is valid')
 		expect(validate.exitCode).toBe(0)
 	}, 30_000)
+
+	test('the generated project documentation contains its styles', async () => {
+		const result = await runCli('run.js', 'project', 'generate-doc', '--output', 'doc.html')
+		expect(result.stderr).not.toContain('ENOENT')
+		expect(result.exitCode).toBe(0)
+
+		const html = fs.readFileSync(join(project, 'doc.html'), 'utf8')
+		expect(html).toContain('Article')
+		const styles = html.slice(html.indexOf('<style>'), html.indexOf('</style>'))
+		expect(styles).toContain('.font-bold {')
+	}, 30_000)
 })

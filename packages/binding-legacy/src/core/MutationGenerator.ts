@@ -46,13 +46,14 @@ export type PersistMutationResult = {
 	mutations: Record<string, ContentMutation<ReceivedEntityData>>
 	operations: SubMutationOperation[]
 	/** Rows whose data were also needed from places that nobody has asked for yet. Those places are still stubs. */
-	entitiesWithStubs: ReadonlySet<EntityState>
+	entitiesWithStubs: readonly EntityState[]
 }
 
 // TODO enforce correct expected mutations in dev mode.
 export class MutationGenerator {
 	private aliasCounter = 1
 	private processedPlaceholdersByEntity: ProcessedPlaceholdersByEntity = new Map()
+	private readonly listsBackToParent = new Set<EntityListState>()
 	private processedDeletes = new Set<string>()
 	private rootDeletes = new Set<string>()
 
@@ -650,8 +651,12 @@ export class MutationGenerator {
 				}
 				const handledState = processedPlaceholders.get(placeholderName)
 				if (handledState !== undefined) {
-					this.droppedRelationReporter.addSkipped(handledState, fieldState)
-					continue
+					const isUnsent = handledState.type === 'entityList' && this.listsBackToParent.has(handledState)
+					if (!isUnsent || this.isListBackToParent(fieldState, pathBack?.fieldBackToParent)) {
+						this.droppedRelationReporter.addSkipped(handledState, fieldState)
+						continue
+					}
+					this.droppedRelationReporter.removeUnsentBackReference(handledState)
 				}
 				if (this.isUpdatingSeparateRows && fieldState.type === 'field' && !fieldState.hasUnpersistedChanges) {
 					// At most a default value, which is no reason to write to a row that the page has not started from.
@@ -718,6 +723,8 @@ export class MutationGenerator {
 							continue
 						}
 						if (pathBack?.fieldBackToParent === marker.parameters.field) {
+							// Still to be sent if the row is also reached in another way.
+							this.listsBackToParent.add(fieldState)
 							this.droppedRelationReporter.addUnsentBackReference(currentState, fieldState)
 							for (const row of fieldState.children.values()) {
 								if (row.entity !== pathBack.parent.entity && persistedEntityIds.has(row.entity.id.value)) {
@@ -744,6 +751,11 @@ export class MutationGenerator {
 		}
 
 		return isEmptyObject(result) ? undefined : result
+	}
+
+	private isListBackToParent(state: StateNode | EntityRealmStateStub, fieldBackToParent: FieldName | undefined): boolean {
+		return state.type === 'entityList' && state.blueprint.marker instanceof HasManyRelationMarker
+			&& state.blueprint.marker.parameters.field === fieldBackToParent
 	}
 
 	private canUpdateHasOne(

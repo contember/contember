@@ -27,6 +27,12 @@ export class DroppedRelationReporter {
 		this.unsentBackReferences.set(relation, reachedThrough)
 	}
 
+	/** The relation is going to be sent after all, from another place. */
+	public removeUnsentBackReference(relation: RelationState): void {
+		this.unsentBackReferences.delete(relation)
+		this.skippedByHandled.delete(relation)
+	}
+
 	public addSkipped(handled: ChildState, skipped: ChildState): void {
 		if (skipped.type === 'field' || (handled === skipped && !this.unsentBackReferences.has(handled))) {
 			return

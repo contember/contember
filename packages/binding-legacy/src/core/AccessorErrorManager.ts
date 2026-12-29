@@ -1,7 +1,7 @@
 import { ErrorAccessor } from '@contember/binding-common'
 import { ErrorsPreprocessor } from './ErrorsPreprocessor.js'
 import { EventManager } from './EventManager.js'
-import { EntityListState, EntityRealmState, getEntityMarker, StateIterator, StateNode } from './state/index.js'
+import { EntityListState, EntityRealmState, getEntityMarker, StateNode } from './state/index.js'
 import type { TreeStore } from './TreeStore.js'
 import { SubMutationOperation } from './MutationGenerator.js'
 import { DataBindingTransactionResult } from '@contember/binding-common'
@@ -58,8 +58,10 @@ export class AccessorErrorManager {
 			this.setRootStateErrors(errorTreeRoot)
 			for (const [row, errors] of preprocessor.preprocessSeparateRows()) {
 				// The refused field might be shown only in some of the places.
-				for (const realm of StateIterator.eachSiblingRealm(row)) {
-					this.setEntityStateErrors(realm, errors)
+				for (const realm of row.entity.realms.values()) {
+					if (realm.type === 'entityRealm') {
+						this.setEntityStateErrors(realm, errors)
+					}
 				}
 			}
 

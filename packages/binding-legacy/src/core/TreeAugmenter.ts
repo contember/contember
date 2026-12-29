@@ -37,7 +37,7 @@ export class TreeAugmenter {
 	}
 
 	/** A new row can only be matched with its persisted counterpart in the places that are initialized. */
-	public initializeStubs(entities: ReadonlySet<EntityState>) {
+	public initializeStubs(entities: readonly EntityState[]) {
 		for (const entity of entities) {
 			for (const realm of entity.realms.values()) {
 				if (realm.type === 'entityRealmStub') {

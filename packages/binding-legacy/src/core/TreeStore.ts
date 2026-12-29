@@ -23,7 +23,7 @@ import type { EntityListState, EntityRealmState, EntityRealmStateStub, EntitySta
 import { SubMutationOperation } from './MutationGenerator.js'
 
 interface TemporaryInitializations {
-	entities: Set<EntityState>
+	entities: EntityState[]
 	undo: (() => void)[]
 }
 
@@ -53,13 +53,13 @@ export class TreeStore {
 
 	/**
 	 * Lets the callback initialize the parts of the tree that nobody has asked for yet, and then puts the stubs back.
-	 * Also returns the entities whose stubs have been initialized.
+	 * Also returns the entities whose stubs have been initialized, in that order. Some may repeat, as they can get further stubs meanwhile.
 	 */
-	public initializeTemporarily<Result>(callback: () => Result): { result: Result; entities: ReadonlySet<EntityState> } {
+	public initializeTemporarily<Result>(callback: () => Result): { result: Result; entities: readonly EntityState[] } {
 		if (this.temporaryInitializations !== undefined) {
 			throw new BindingError('Temporary initializations cannot be nested.')
 		}
-		const initializations: TemporaryInitializations = { entities: new Set(), undo: [] }
+		const initializations: TemporaryInitializations = { entities: [], undo: [] }
 		this.temporaryInitializations = initializations
 		try {
 			return { result: callback(), entities: initializations.entities }
@@ -86,7 +86,7 @@ export class TreeStore {
 			return
 		}
 		if (replaced?.type === 'entityRealmStub') {
-			this.temporaryInitializations.entities.add(entity)
+			this.temporaryInitializations.entities.push(entity)
 			this.temporaryInitializations.undo.push(() => this.placeRealm(replaced))
 		} else {
 			// The parent has been initialized temporarily too, so there is no need to remove the realm from it.

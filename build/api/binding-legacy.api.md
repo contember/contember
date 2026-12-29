@@ -362,7 +362,7 @@ export type PersistedEntityDataStore = Map<UniqueEntityId, SingleEntityPersisted
 export type PersistMutationResult = {
     mutations: Record<string, ContentMutation<ReceivedEntityData>>;
     operations: SubMutationOperation[];
-    entitiesWithStubs: ReadonlySet<EntityState>;
+    entitiesWithStubs: readonly EntityState[];
 };
 
 // @public (undocumented)
@@ -433,7 +433,7 @@ export class TreeAugmenter {
     extendPersistedData(newPersistedData: ReceivedDataTree, markerTree: MarkerTreeRoot): void;
     // (undocumented)
     extendTreeStates(newTreeId: TreeRootId | undefined, newMarkerTree: MarkerTreeRoot): void;
-    initializeStubs(entities: ReadonlySet<EntityState>): void;
+    initializeStubs(entities: readonly EntityState[]): void;
     // (undocumented)
     resetCreatingSubTrees(): void;
     // (undocumented)
@@ -466,7 +466,7 @@ export class TreeStore {
     getSubTreeState(mode: 'entityList', treeRootId: TreeRootId | undefined, aliasOrParameters: Alias | SugaredQualifiedEntityList | SugaredUnconstrainedQualifiedEntityList, environment: Environment): EntityListState;
     initializeTemporarily<Result>(callback: () => Result): {
         result: Result;
-        entities: ReadonlySet<EntityState>;
+        entities: readonly EntityState[];
     };
     // (undocumented)
     get isInitializingTemporarily(): boolean;

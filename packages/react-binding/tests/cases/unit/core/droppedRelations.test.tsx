@@ -291,7 +291,7 @@ describe('a dropped change of a relation of a shared row', () => {
 		})
 	}
 
-	it('names the place once if no other one shows the relation', async () => {
+	it('is sent if the relation is only shown on the way back but the row is reached directly too', async () => {
 		harness = await createBindingHarness({
 			schema,
 			data: { article: { id: articleId, title: 'Hello' }, tag: { id: tagId, article: fullArticle } },
@@ -317,15 +317,14 @@ describe('a dropped change of a relation of a shared row', () => {
 		})
 		const { sentData, errors } = await persist(harness)
 
-		expect(errors).toEqual([
-			'A change of Article.tags has not been saved.\n'
-			+ 'The same Article is present in the page several times and only one of the places is used:\n'
-			+ '  not saved: Tag(…).article.tags',
+		expect(errors).toEqual([])
+		expect(sentData).toEqual([
+			{ article: { update: { title: 'Edited' } } },
+			{ tags: [{ alias: expect.any(String), create: { label: 'secret' } }] },
 		])
-		expect(sentData).toEqual([{ article: { update: { title: 'Edited' } } }])
 	})
 
-	it('reports a new list item if the list has been reached through one of its items', async () => {
+	it('sends a new list item even if the list has been reached through one of its items first', async () => {
 		const harness = await mount({
 			article: fullArticle,
 			extra: (
@@ -343,8 +342,41 @@ describe('a dropped change of a relation of a shared row', () => {
 		})
 		const { sentData, errors } = await persist(harness)
 
-		expect(errors).toEqual([reportOf('Article.tags', 'Tag.article.tags', 'Article(…).tags')])
-		expect(sentData).toEqual([{ note: 'Edited' }])
+		expect(errors).toEqual([])
+		expect(sentData).toEqual([{ note: 'Edited' }, { tags: [{ alias: expect.any(String), create: { label: 'secret' } }] }])
+	})
+
+	it('reports a new list item if the row is only ever reached through the items of the list', async () => {
+		harness = await createBindingHarness({
+			schema,
+			data: { tags: [tagId, 'dddddddd-0000-0000-0000-000000000002'].map(id => ({ id, label: 'news', article: fullArticle })) },
+			node: (
+				<EntityListSubTree entities="Tag" alias="tags">
+					<Field field="label" />
+					<HasOne field="article">
+						<HasMany field="tags">
+							<Field field="label" />
+						</HasMany>
+					</HasOne>
+				</EntityListSubTree>
+			),
+		})
+		const { getEntityList } = harness
+		await harness.update(() => {
+			for (const tag of getEntityList('tags')) {
+				tag.getField('label').updateValue('Edited')
+			}
+			Array.from(getEntityList('tags'))[0].getEntity('article').getEntityList('tags')
+				.createNewEntity(getTag => getTag().getField('label').updateValue('secret'))
+		})
+		const { sentData, errors } = await persist(harness)
+
+		expect(sentData).toEqual([{ label: 'Edited' }, { label: 'Edited' }])
+		expect(errors).toEqual([
+			'A change of Article.tags has not been saved.\n'
+			+ 'The same Article is present in the page several times and only one of the places is used:\n'
+			+ '  not saved: Tag.article.tags',
+		])
 	})
 })
 
@@ -621,11 +653,14 @@ describe('a change inside the list of an article that has been reached through o
 			})
 			const { sentData, errors } = await persist(harness)
 
-			expect(sentData).toEqual([{ label: 'Mine' }, { note: 'Edited' }])
+			expect(sentData).toEqual([
+				{ label: 'Mine' },
+				{ tags: [{ alias: expect.any(String), update: { by: { id: otherTagId }, data: { note: 'Edited' } } }] },
+			])
 			expect(errors).toEqual([])
 		})
 
-		it(`is reported when a new tag is added in ${path}`, async () => {
+		it(`is saved without a report when a new tag is added in ${path}`, async () => {
 			const harness = await mountTag()
 			await harness.update(() => {
 				getArticle(harness).getEntityList('tags').createNewEntity(getEntity => getEntity().getField('label').updateValue('secret'))
@@ -633,8 +668,8 @@ describe('a change inside the list of an article that has been reached through o
 			})
 			const { sentData, errors } = await persist(harness)
 
-			expect(sentData).toEqual([{ label: 'Mine' }])
-			expect(errors).toEqual([reportOf('Article.tags', 'Tag(…).article.tags', 'Article(…).tags')])
+			expect(sentData).toEqual([{ label: 'Mine' }, { tags: [{ alias: expect.any(String), create: { label: 'secret' } }] }])
+			expect(errors).toEqual([])
 		})
 	}
 })

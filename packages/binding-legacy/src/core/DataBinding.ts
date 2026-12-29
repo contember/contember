@@ -208,7 +208,7 @@ export class DataBinding<Node> {
 	private async processSuccessfulPersistResult(
 		mutationData: DataBindingTransactionResult,
 		operations: SubMutationOperation[],
-		entitiesWithStubs: ReadonlySet<EntityState>,
+		entitiesWithStubs: readonly EntityState[],
 		onPersistSuccess: PersistOptions['onPersistSuccess'],
 	) {
 		const persistedEntityIds = Object.values(mutationData.data).map(it => it.node?.id).filter((id): id is EntityId => id !== undefined)

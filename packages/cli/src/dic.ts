@@ -211,7 +211,7 @@ export const createContainer = ({ env, version, runtime, workspace, output }: {
 			}))
 		.addService('migrationDescriber', ({ modificationHandlerFactory }) => new MigrationDescriber(modificationHandlerFactory))
 		.addService('migrationPrinter', ({ migrationDescriber, output }) => new MigrationPrinter(migrationDescriber, output))
-		.addService('migrationsExecutor', () => new MigrationExecutor())
+		.addService('migrationsExecutor', ({ schemaMigrator }) => new MigrationExecutor(schemaMigrator))
 		.addService('migrationsStatusResolver', () => new MigrationsStatusResolver())
 		.addService(
 			'migrationSnapshotFacade',

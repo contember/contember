@@ -66,7 +66,7 @@ Enabling state mode on an existing project does not rewrite or remove your histo
 
 Before you switch an existing project, check two things:
 
-- **Open branches.** A branch started before the switch still creates migrations that change ACL, validation, actions or settings, and the `state/` files override them. After such a branch is merged or rebased, run `migrations:diff` so that `state/` contains its change. Until then `migrations:execute` refuses to run with `SCHEMA_STATE_OUTDATED` and names the migrations. If the CLI cannot load your schema from `api/index.ts` (for example in an image with migrations only), it cannot compare them; it warns and lists the migrations in `uncheckedStateChanges` of the `--json` output.
+- **Open branches.** A branch started before the switch still creates migrations that change ACL, validation, actions or settings, and the `state/` files override them. After such a branch is merged or rebased, run `migrations:diff` so that `state/` contains its change. While such a migration is pending and the part it changes differs between `state/` and your schema, `migrations:execute` refuses to run with `SCHEMA_STATE_OUTDATED`. It names the migrations and the first difference. A new project replays all migrations, so there it compares the files every time; your schema must not depend on the environment. If the CLI cannot load your schema from `api/index.ts` (for example in an image with migrations only), it cannot compare them; it warns and lists the migrations in `uncheckedStateChanges` of the `--json` output.
 - **Size.** The files hold the full current state, not changes. With many roles and entities, `acl.json` can have several megabytes, and the engine receives it on every `migrations:execute`. The engine's request limit (`CONTEMBER_HTTP_REQUEST_BODY_SIZE`) must allow it.
 
 :::caution
@@ -99,19 +99,23 @@ Once enabled, the everyday commands take the `state/` directory into account aut
 
 `migrations:execute` sends the current contents of the `state/` directory to the server along with the migrations it runs. This means the server's ACL, validation, actions and settings are brought in line with your state files — even when there are no new migrations to execute, running `migrations:execute` will push state-only changes.
 
-With `--until`, while later migrations remain, the server gets only the rights that fit the model it has reached. Validation, actions and settings stay as they are. Run `migrations:execute` without `--until` to apply the full state.
+With `--until`, while later migrations remain, the server does not get the state files yet. It keeps its rights, validation, actions and settings, as described for function migrations below. Run `migrations:execute` without `--until` to apply the full state.
 
 #### Function migrations
 
-A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) reads the Content API while the model is not yet the final one. The migrations before it are therefore sent with rights prepared for that moment:
+A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) uses the Content API while the model is not yet the final one, and other users work with the project at the same time. Until the last migrations run, the project therefore keeps the ACL, validation, actions and settings it has on the server, with these changes:
 
-- Each role has its rights from `state/acl.json`, without entities and fields that do not exist yet. A permission whose predicate names such a field is denied, never widened.
-- `admin` also keeps the unconditional rights it already has to entities and fields that a later migration removes, so a function can copy a column before it is dropped. An `admin` role that the server does not define yet stays unrestricted until the end.
-- Validation, actions and settings change only with the last migrations.
+- What names a removed or renamed entity or field is left out. A permission whose predicate cannot be evaluated is denied, never widened.
+- `admin` also gets the unconditional rights that `state/acl.json` gives it to the entities and fields that already exist, so the function can work with what the same run created.
+- An `admin` role that the server does not define stays unrestricted.
 
-An explicit `admin` role has no right to a field that one run both creates and removes, because neither the old nor the new state names it. Run the migrations up to the function from an older commit first.
+An explicit `admin` role does not get these in advance:
 
-When all migrations replay on an empty project, the ones made before the switch run with the rights they contain.
+- A right to a field that the same run both creates and removes: neither the old nor the new state names it. Execute the migrations up to the function from an older commit first.
+- A conditional right, that is one with `when`.
+- Any new right, when the new `admin` covers fewer stages, stops being `implicit`, or another role inherits it.
+
+When all migrations replay on an empty project, no role has any rights and `admin` is unrestricted until the last migrations run.
 
 #### `migrations:amend`
 

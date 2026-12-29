@@ -243,58 +243,42 @@ test('the same migrations replay from scratch, also after migrations that carrie
 	expect((await storedSchema()).acl).toStrictEqual(v3.acl)
 }, 60000)
 
-test('between the batches no role holds a right that neither the old nor the new state gives', async () => {
-	const publicOnly = { isPublic: { eq: true } }
-	const v1 = await deployV1({
-		reader: { predicates: { public: publicOnly }, operations: { read: { id: 'public', title: 'public' } } },
+const publicReader: Acl.EntityPermissions = {
+	predicates: { public: { isPublic: { eq: true } } },
+	operations: { read: { id: 'public', title: 'public' } },
+}
+const readerWithoutPublic: Acl.EntityPermissions = { predicates: {}, operations: { read: { id: false, title: false } } }
+
+test('while a data migration fills a new field, a role does not get the rule that relies on it', async () => {
+	const v1 = await deployV1({ reader: publicReader })
+	const v2 = withRights(WithSlugAndNote, {
+		reader: { predicates: { noSlug: { slug: { isNull: true } } }, operations: { read: { id: 'noSlug', title: 'noSlug' } } },
 	})
-	const v2 = withRights(WithSlugAndNote)
-	// The new state guards `title` by a field that only the last migration creates.
-	const guarded = {
-		predicates: { public: publicOnly, approved: { isPublic: { eq: true }, isApproved: { eq: true } } },
-		operations: { read: { id: 'public', title: 'approved', subtitle: 'public' } },
-	}
-	const withoutApproved: Schema = {
-		...v2,
-		model: {
-			...v2.model,
-			entities: {
-				...v2.model.entities,
-				Article: {
-					...v2.model.entities.Article,
-					fields: Object.fromEntries(Object.entries(v2.model.entities.Article.fields).filter(([name]) => name !== 'isApproved')),
-				},
-			},
-		},
-	}
-	await writeModelMigration('2024-01-02-120000-add', v1, { ...withoutApproved, acl: { roles: {} } })
+	await writeModelMigration('2024-01-02-120000-add', v1, v2)
 	await writeFactory('2024-01-03-120000-fill', copySubtitle)
-	await writeModelMigration('2024-01-04-120000-approved', { ...withoutApproved, acl: { roles: {} } }, { ...v2, acl: { roles: {} } })
-	const target = withRights(WithSlugAndNote, { reader: guarded })
-	await writeState(target)
+	await writeState(v2)
 
 	expect(await execute()).toMatchObject({ exitCode: 0 })
-	const during = await schemaDuringFactory()
-	expect(during.acl.roles.reader.entities.Article).toStrictEqual({
-		predicates: { public: publicOnly },
-		operations: { read: { id: 'public', title: false, subtitle: 'public' } },
-	})
-	expect((await storedSchema()).acl).toStrictEqual(target.acl)
+	expect((await schemaDuringFactory()).acl.roles.reader).toStrictEqual(v1.acl.roles.reader)
+	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
 }, 60000)
 
-test('removing a field of a predicate does not open the rows while a data migration runs', async () => {
-	const v1 = await deployV1({
-		reader: { predicates: { public: { isPublic: { eq: true } } }, operations: { read: { id: 'public', title: 'public' } } },
-	})
+test('removing a field of a predicate denies the rows while a data migration runs, also when it fails', async () => {
+	const v1 = await deployV1({ reader: publicReader })
 	const v2 = withRights(WithoutPublic, {
 		reader: { predicates: { hello: { title: { eq: 'Hello' } } }, operations: { read: { id: 'hello', title: 'hello' } } },
 	})
 	await writeModelMigration('2024-01-02-120000-drop', v1, v2)
-	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
+	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { missing } }`, write: `() => []` })
 	await writeState(v2)
 
+	expect((await execute()).exitCode).not.toBe(0)
+	expect((await storedSchema()).acl.roles.reader.entities.Article).toStrictEqual(readerWithoutPublic)
+
+	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
 	expect(await execute()).toMatchObject({ exitCode: 0 })
-	expect((await schemaDuringFactory()).acl.roles.reader).toStrictEqual(v2.acl.roles.reader)
+	expect((await schemaDuringFactory()).acl.roles.reader.entities.Article).toStrictEqual(readerWithoutPublic)
+	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
 }, 60000)
 
 namespace WithoutWatched {
@@ -304,10 +288,8 @@ namespace WithoutWatched {
 	}
 }
 
-test('--until leaves the rights to the model it reached, and a later run finishes them', async () => {
-	const v1 = await deployV1({
-		reader: { predicates: { public: { isPublic: { eq: true } } }, operations: { read: { id: 'public', title: 'public' } } },
-	})
+test('--until leaves the current rights without what was removed, and a later run finishes them', async () => {
+	const v1 = await deployV1({ reader: publicReader })
 	const v2 = withRights(WithoutPublic)
 	const v3 = withRights(WithNoteWithoutPublic, {
 		reader: { predicates: { hello: { title: { eq: 'Hello' } } }, operations: { read: { id: 'hello', title: 'hello' } } },
@@ -318,7 +300,7 @@ test('--until leaves the rights to the model it reached, and a later run finishe
 
 	expect(await execute('--until', '2024-01-02-120000')).toMatchObject({ exitCode: 0 })
 	const { acl } = await storedSchema()
-	expect(acl.roles.reader).toStrictEqual(v3.acl.roles.reader)
+	expect(acl.roles.reader.entities.Article).toStrictEqual(readerWithoutPublic)
 	expect(acl.roles.admin.entities.Note).toBeUndefined()
 
 	expect(await execute()).toMatchObject({ exitCode: 0 })
@@ -355,6 +337,21 @@ const snapshot = async () => {
 	})
 	expect(await proc.exited).toBe(0)
 }
+
+test('a replay from scratch removes a watched field before a rights migration merged later', async () => {
+	const v1 = withRights(V1, { reader: publicReader, triggers: watchTrigger(['title', 'subtitle'], ['id', 'subtitle']) })
+	const v2 = withRights(WithoutWatched, { reader: publicReader, triggers: watchTrigger(['title'], ['id', 'title']) })
+	await writeFullMigration('2024-01-01-120000-init', emptySchema, v1)
+	await writeModelMigration('2024-01-02-120000-drop', v1, v2)
+	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
+	await writeFullMigration('2024-01-04-120000-rights', v2, withRights(WithoutWatched, { triggers: v2.actions.triggers }))
+	const target = withRights(WithoutWatched, { triggers: v2.actions.triggers })
+	await writeState(target)
+
+	expect(await execute()).toMatchObject({ exitCode: 0 })
+	expect((await schemaDuringFactory()).acl.roles).toStrictEqual({})
+	expect(await storedSchema()).toMatchObject({ acl: target.acl, actions: target.actions })
+}, 60000)
 
 test('a project bootstraps from a snapshot older than two model migrations', async () => {
 	const v1 = withRights(V1)
@@ -409,4 +406,7 @@ test('a rights migration that does not fit the rights on the server is overridde
 	const result = await execute()
 	expect(result).toMatchObject({ exitCode: 0 })
 	expect((await storedSchema()).acl).toStrictEqual(v1.acl)
+
+	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
+	expect(await execute()).toMatchObject({ exitCode: 0 })
 }, 60000)

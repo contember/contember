@@ -1,6 +1,6 @@
 import { MigrationPrinter } from './MigrationPrinter.js'
 import {
-	changesSchemaState,
+	getChangedStateParts,
 	isSchemaMigration,
 	MigrateErrorCode,
 	MigrationExecutor,
@@ -14,6 +14,7 @@ import { MigrationsStatusFacade } from './MigrationsStatusFacade.js'
 import { MigrationSnapshotFacade } from './MigrationSnapshotFacade.js'
 import { MigrationVersionHelper } from '@contember/engine-common'
 import { deepCompare } from '@contember/schema-utils'
+import type { SchemaStatePart } from '@contember/schema-migrations'
 import type { SchemaLoader } from '../schema/SchemaLoader.js'
 import { SystemClientProvider } from '../SystemClientProvider.js'
 import { TenantClientProvider } from '../TenantClientProvider.js'
@@ -77,7 +78,7 @@ export class MigrationExecutionFacade {
 
 		if (until && schemaState) {
 			this.output.warn(
-				'Warning: the state files reflect the latest schema. With --until, they are not applied in full while migrations remain: rights that need a later migration are left out, validation, actions and settings stay as they are. Run "migrations execute" without --until to sync them.',
+				'Warning: the state files reflect the latest schema. With --until, they are not applied while migrations remain: rights, validation, actions and settings stay as they are, without what names a removed entity or field. Run "migrations execute" without --until to sync them.',
 			)
 		}
 		if (localMigrations.length === 0 && !mayUpdateStateOnly) {
@@ -167,12 +168,10 @@ export class MigrationExecutionFacade {
 			return false
 		}
 
-		const isEmptyProject = !status.allMigrations.some(it => 'executedMigration' in it)
-		let isSnapshotApplied = false
 		if (snapshot) {
-			// The state is of the latest model. With migrations after the snapshot it is pushed with them, once the model has what it names.
+			// The state is of the latest model. With migrations after the snapshot it is pushed with them; until then the project has no rights.
 			const isLatest = status.migrationsToExecute.every(it => it.version <= snapshot.version)
-			isSnapshotApplied = await this.applySnapshot(snapshot, isLatest ? schemaState : undefined)
+			await this.applySnapshot(snapshot, isLatest ? schemaState : undefined)
 			status = await this.migrationStatusFacade.resolveMigrationsStatus({ force })
 			migrations = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
@@ -186,7 +185,7 @@ export class MigrationExecutionFacade {
 				migrations,
 				schemaState,
 				laterMigrations: status.migrationsToExecute.slice(migrations.length),
-				isReplay: isEmptyProject && !isSnapshotApplied,
+				isReplay: !status.allMigrations.some(it => 'executedMigration' in it),
 				contentMigrationFactoryArgs: {
 					apiToken,
 					apiBaseUrl: project.endpoint,
@@ -224,9 +223,12 @@ export class MigrationExecutionFacade {
 		onUnchecked?: (migrations: string[]) => void,
 	): Promise<void> {
 		const overridden: string[] = []
+		const changedParts = new Set<SchemaStatePart>()
 		for (const { name, localMigration } of migrations) {
-			if (changesSchemaState(await localMigration.getContent())) {
+			const parts = getChangedStateParts(await localMigration.getContent())
+			if (parts.length > 0) {
 				overridden.push(name)
+				parts.forEach(it => changedParts.add(it))
 			}
 		}
 		if (overridden.length === 0) {
@@ -243,11 +245,12 @@ export class MigrationExecutionFacade {
 			onUnchecked?.(overridden)
 			return
 		}
-		// Compared as the JSON the files hold, where an undefined property does not exist.
-		if (deepCompare(JSON.parse(JSON.stringify(projectState)), schemaState, [], () => null).length > 0) {
+		const [difference] = [...changedParts].flatMap(part => deepCompare(toComparable(projectState[part]), toComparable(schemaState[part]), [part]))
+		if (difference) {
 			throw new CliError(
 				'The state/ files do not match the project schema, and they override the changes of ACL, validation, actions or settings'
-					+ ` in pending migrations: ${overridden.join(', ')}. Run "migrations:diff <name>" to update state/, then execute again.`,
+					+ ` in pending migrations: ${overridden.join(', ')}. Run "migrations:diff <name>" to update state/, then execute again.`
+					+ ` First difference of the project schema and state/: ${difference.path.join('.')}: ${difference.message}`,
 				{ code: 'SCHEMA_STATE_OUTDATED', exitCode: ExitCode.InputError },
 			)
 		}
@@ -310,8 +313,7 @@ export class MigrationExecutionFacade {
 		return snapshot
 	}
 
-	/** False when the project is not empty any more, so the snapshot was not applied. */
-	private async applySnapshot(snapshot: SnapshotFile, schemaState?: SchemaState): Promise<boolean> {
+	private async applySnapshot(snapshot: SnapshotFile, schemaState?: SchemaState): Promise<void> {
 		this.output.info(`Bootstrapping from snapshot (collapses ${snapshot.covers.length} migrations up to ${snapshot.version})`)
 		if (snapshot.contentMigrations.length > 0) {
 			this.output.warn(
@@ -327,12 +329,11 @@ export class MigrationExecutionFacade {
 				// concurrent execute on a fresh database). Fall back to a normal replay rather than
 				// crashing — the subsequent status resolution will pick up whatever is left to run.
 				this.output.warn('Snapshot skipped: the project is no longer empty. Falling back to a full replay.')
-				return false
+				return
 			}
 			throw e
 		}
 		this.output.info('Snapshot applied')
-		return true
 	}
 }
 
@@ -362,3 +363,16 @@ const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError &&
 // is a precise signal that an in-place view update — and not some other statement — is what Postgres rejected.
 const isViewReplaceFailure = (e: unknown): boolean =>
 	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')
+
+/** As the JSON in the files, without the order of keys and items: CLI versions write it differently, and it carries no meaning. */
+const toComparable = (value: unknown): unknown => {
+	if (Array.isArray(value)) {
+		return value.map(toComparable).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
+	}
+	if (typeof value === 'object' && value !== null) {
+		return Object.fromEntries(
+			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([key, it]) => [key, toComparable(it)]),
+		)
+	}
+	return value
+}

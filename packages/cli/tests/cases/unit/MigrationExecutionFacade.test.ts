@@ -61,6 +61,8 @@ class RecordingSystemClient extends SystemClient {
 	constructor(
 		private readonly events: Event[],
 		private readonly executedMigrations: ExecutedMigrationInfo[],
+		/** Also when the snapshot is refused, because another run was faster. */
+		private readonly executedBySnapshot: ExecutedMigrationInfo[],
 		private readonly missingUntilCreated: boolean,
 		private readonly rejection: MigrateError | undefined,
 	) {
@@ -84,7 +86,7 @@ class RecordingSystemClient extends SystemClient {
 				new Response(null, { status: 404 }),
 			)
 		}
-		return this.executedMigrations
+		return this.events.some(event => event.type === 'snapshot-apply') ? this.executedBySnapshot : this.executedMigrations
 	}
 
 	override async migrateFromSnapshot(...[, schemaState]: Parameters<SystemClient['migrateFromSnapshot']>): Promise<void> {
@@ -133,7 +135,7 @@ class RecordingTenantClientProvider extends TenantClientProvider {
 
 class RecordingMigrationExecutor extends MigrationExecutor {
 	constructor(private readonly events: Event[]) {
-		super()
+		super(new SchemaMigrator(new ModificationHandlerFactory(ModificationHandlerFactory.defaultFactoryMap)))
 	}
 
 	override async executeMigrations(args: Parameters<MigrationExecutor['executeMigrations']>[0]): Promise<void> {
@@ -255,14 +257,14 @@ const createHarness = async (
 		await snapshotFacade.write(prepared)
 		events.splice(0)
 	}
-	const executedMigrations: ExecutedMigrationInfo[] = []
-	if (remoteExecuted) {
+	const executedBySnapshot: ExecutedMigrationInfo[] = []
+	if (migration) {
 		const [localMigration] = await migrationsResolver.getMigrationFiles()
 		const content = await localMigration.getContent()
 		if (!isSchemaMigration(content)) {
 			throw new Error('Expected a schema migration')
 		}
-		executedMigrations.push({
+		executedBySnapshot.push({
 			name: localMigration.name,
 			version: localMigration.version,
 			formatVersion: content.formatVersion,
@@ -270,7 +272,7 @@ const createHarness = async (
 			executedAt: new Date(0),
 		})
 	}
-	const systemClient = new RecordingSystemClient(events, executedMigrations, remoteMissing, rejection)
+	const systemClient = new RecordingSystemClient(events, remoteExecuted ? executedBySnapshot : [], executedBySnapshot, remoteMissing, rejection)
 	const tenantClient = new RecordingTenantProjectClient(events)
 	const tenantProvider = new RecordingTenantClientProvider(tenantClient)
 	const projectProvider = new RemoteProjectProvider()
@@ -490,6 +492,7 @@ test('refuses a pending rights migration whose change is not in the state files,
 
 	expect(error instanceof CliError ? error.code : null).toBe('SCHEMA_STATE_OUTDATED')
 	expect(error instanceof CliError ? error.message : null).toContain(rightsMigration)
+	expect(error instanceof CliError ? error.message : null).toContain('acl.roles: Missing property: editor not in right')
 	expect(events).toStrictEqual([{ type: 'list-executed' }])
 })
 
@@ -500,6 +503,16 @@ test('executes a pending rights migration when the state files match the project
 
 	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
 	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: withRole.acl }, isReplay: true })
+})
+
+test('a pending rights migration is not refused for another part, nor for another order of items', async () => {
+	const role = (inherits: string[]): Schema => ({ ...emptySchema, acl: { roles: { editor: { stages: '*', entities: {}, variables: {}, inherits } } } })
+	const settings = { content: { uuidVersion: 7 } } as const
+	const { facade, filesManager, stateManager } = await createHarness({ state: true, loadSchema: async () => ({ ...role(['a', 'b']), settings }) })
+	await writeRightsMigration(filesManager)
+	await stateManager.extractState(role(['b', 'a']))
+
+	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
 })
 
 test('a rights migration that cannot be checked runs, and is reported to the caller', async () => {

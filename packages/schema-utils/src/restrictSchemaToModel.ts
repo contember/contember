@@ -93,11 +93,20 @@ const restrictValidation = (validation: Validation.Schema, model: Model.Schema):
 						.filter(([fieldName]) => model.entities[entityName].fields[fieldName])
 						.map(([fieldName, rules]) => [
 							fieldName,
-							rules.filter(rule => validator.validate({ [entityName]: { [fieldName]: [rule] } }).length === 0),
+							rules.filter(rule => isValidRule(validator, entityName, fieldName, rule)),
 						]),
 				),
 			]),
 	)
+}
+
+const isValidRule = (validator: ValidationValidator, entityName: string, fieldName: string, rule: Validation.ValidationRule): boolean => {
+	try {
+		return validator.validate({ [entityName]: { [fieldName]: [rule] } }).length === 0
+	} catch {
+		// It throws on a path to a field that does not exist.
+		return false
+	}
 }
 
 const restrictActions = (actions: Actions.Schema, model: Model.Schema): Actions.Schema => ({

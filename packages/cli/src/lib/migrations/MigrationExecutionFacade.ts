@@ -364,8 +364,8 @@ const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError &&
 const isViewReplaceFailure = (e: unknown): boolean =>
 	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')
 
-/** The order of other lists (watched fields, rules, inherited roles) carries no meaning, and CLI versions write it differently. */
-const orderedLists = new Set(['orderBy', 'args'])
+/** The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently. */
+const orderedLists = new Set(['orderBy', 'args', 'inherits', 'path', 'value', 'parameters'])
 
 /** As the JSON in the files, without the order of keys, and of items where it carries no meaning. */
 const toComparable = (value: unknown, name?: string): unknown => {

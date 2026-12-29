@@ -115,12 +115,16 @@ const addAdminRights = (current: Acl.Schema, target: Acl.Schema, lastingModel: M
 	const entities: Writable<Acl.Permissions> = { ...currentAdmin.entities }
 	for (const entity of Object.values(lastingModel.entities)) {
 		const granted = targetAdmin.entities[entity.name]?.operations ?? {}
-		const permissions = entities[entity.name]
-		const { predicates, operations }: Acl.EntityPermissions = permissions ?? { predicates: {}, operations: {} }
+		const { predicates, operations }: Acl.EntityPermissions = entities[entity.name] ?? { predicates: {}, operations: {} }
 
-		// It applies to every create of the entity, so grants of two states with a different value cannot be combined.
+		// It applies to every create of the entity and is merged over all roles of an identity, so all of them have to agree on it.
 		const customPrimary = granted.customPrimary ?? target.customPrimary ?? false
-		const mayAddCreate = !inherits && (!permissions || (operations.customPrimary ?? current.customPrimary ?? false) === customPrimary)
+		const mayAddCreate = !inherits && [current, target].every(acl =>
+			Object.values(acl.roles).every(role => {
+				const stated = role.entities[entity.name]?.operations
+				return !stated || (stated.customPrimary ?? acl.customPrimary ?? false) === customPrimary
+			})
+		)
 
 		const result: Writable<Acl.EntityOperations> = { ...operations }
 		for (const operation of mayAddCreate ? ['read', 'create', 'update'] as const : ['read', 'update'] as const) {
@@ -150,7 +154,7 @@ const reachesFurther = (current: Acl.Schema, target: Acl.Schema, currentAdmin: A
 	if (targetAdmin.stages !== '*' && deepCompare(currentAdmin.stages, targetAdmin.stages).length > 0) {
 		return true
 	}
-	// By these, another role inherits, assumes or manages `admin`, also through a third role. Not evaluated, they only must not change.
+	// Another role that can act as `admin` keeps these in the target, so there it can use the same grants.
 	const getLinks = ({ inherits, implicit, stages, tenant, system, content }: Partial<Acl.RolePermissions> = {}) => ({
 		inherits,
 		implicit,
@@ -161,7 +165,23 @@ const reachesFurther = (current: Acl.Schema, target: Acl.Schema, currentAdmin: A
 	})
 	return Object.entries(current.roles).some(([name, role]) =>
 		name !== ProjectRole.ADMIN
-		&& (role.inherits || role.tenant || role.system || role.content)
+		&& canReachAdmin(current.roles, name)
 		&& deepCompare(getLinks(role), getLinks(target.roles[name])).length > 0
 	)
+}
+
+/** Whether the role inherits, assumes or manages `admin`, also through other roles. */
+const canReachAdmin = (roles: Acl.Roles, name: string, visited: Set<string> = new Set()): boolean => {
+	if (name === ProjectRole.ADMIN) {
+		return true
+	}
+	const role = roles[name]
+	if (!role || visited.has(name)) {
+		return false
+	}
+	visited.add(name)
+	const rules = [role.content?.assumeMembership, ...Object.values(role.tenant ?? {})]
+	return role.system?.assumeIdentity === true
+		|| rules.includes(true)
+		|| [...role.inherits ?? [], ...rules.flatMap(rule => Object.keys(rule || {}))].some(it => canReachAdmin(roles, it, visited))
 }

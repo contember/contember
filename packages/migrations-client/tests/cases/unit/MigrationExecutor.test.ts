@@ -372,6 +372,28 @@ test('admin gets no right early that would reach further than in the target stat
 	}
 })
 
+test('a changed role that cannot act as admin does not hold back the rights of admin', async () => {
+	const withRoles = (schema: Schema, inherits: string[]): Schema => {
+		const role = { variables: {}, stages: '*', entities: {} } as const
+		return { ...schema, acl: { roles: { ...schema.acl.roles, viewer: role, commenter: role, editor: { ...role, inherits } } } }
+	}
+	const calls = await run({
+		executed: [init],
+		pending: [add, fill],
+		server: withRoles(initial, ['viewer']),
+		target: stateOf(withRoles(withNote, ['viewer', 'commenter'])),
+	})
+	expect(adminOf(calls[0].state)?.entities.Note.operations.read).toStrictEqual({ id: true, text: true })
+
+	// Reached through a third role.
+	const chain = (schema: Schema, inherits: string[]): Schema => {
+		const result = withRoles(schema, inherits)
+		return { ...result, acl: { roles: { ...result.acl.roles, viewer: { ...result.acl.roles.viewer, inherits: ['admin'] } } } }
+	}
+	const [held] = await run({ executed: [init], pending: [add, fill], server: chain(initial, ['viewer']), target: stateOf(chain(withNote, [])) })
+	expect(adminOf(held.state)?.entities.Note).toBeUndefined()
+})
+
 test('admin gets no right early from a role that it inherits, which may have it only on some stages', async () => {
 	const drafts = { variables: {}, stages: ['preview'], entities: { Note: withNote.acl.roles.admin.entities.Note } }
 	const { Note, ...entities } = withNote.acl.roles.admin.entities
@@ -390,6 +412,20 @@ test('admin does not combine a new create right with custom primary keys that on
 	expect(entities?.Article.operations.read?.slug).toBe(true)
 	expect(entities?.Note.operations).toMatchObject({ create: { text: true }, customPrimary: true })
 	expect(calls[0].state?.acl.customPrimary).toBeUndefined()
+
+	// The value is merged over all roles of an identity, so another role counts too.
+	const withImporter = (schema: Schema, entities: Acl.Permissions): Schema => ({
+		...schema,
+		acl: { roles: { ...schema.acl.roles, importer: { variables: {}, stages: '*', inherits: ['admin'], entities } } },
+	})
+	const [imported] = await run({
+		executed: [init],
+		pending: [add, fill],
+		server: withImporter(initial, { Article: { predicates: {}, operations: { create: { title: true }, customPrimary: true } } }),
+		target: stateOf(withImporter(withNote, {})),
+	})
+	expect(adminOf(imported.state)?.entities.Article.operations.create?.slug).toBeUndefined()
+	expect(adminOf(imported.state)?.entities.Note.operations.create?.text).toBe(true)
 
 	const throughOnly = withAdmin(createSchema(Initial), {
 		entities: { Article: { predicates: {}, operations: { through: { create: { title: true } } } } },

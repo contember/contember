@@ -506,7 +506,7 @@ test('executes a pending rights migration when the state files match the project
 })
 
 test('a pending rights migration is not refused for another part, nor for another order of items', async () => {
-	const role = (inherits: string[]): Schema => ({ ...emptySchema, acl: { roles: { editor: { stages: '*', entities: {}, variables: {}, inherits } } } })
+	const role = (stages: string[]): Schema => ({ ...emptySchema, acl: { roles: { editor: { stages, entities: {}, variables: {} } } } })
 	const settings = { content: { uuidVersion: 7 } } as const
 	const { facade, filesManager, stateManager } = await createHarness({ state: true, loadSchema: async () => ({ ...role(['a', 'b']), settings }) })
 	await writeRightsMigration(filesManager)

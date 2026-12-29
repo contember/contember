@@ -614,9 +614,11 @@ describe('an ordinary save of a shared row', () => {
 
 describe('a change inside the list of an article that has been reached through one of its tags', () => {
 	const otherTagId = 'dddddddd-0000-0000-0000-000000000002'
+	const tag = { id: tagId, label: 'news', note: null }
+	const otherTag = { id: otherTagId, label: 'sport', note: null }
 	const article: EntityFixture = {
 		...emptyArticle,
-		tags: [{ id: tagId, label: 'news', note: null }, { id: otherTagId, label: 'sport', note: null }],
+		tags: [tag, otherTag],
 	}
 	const tags = (
 		<HasMany field="tags">
@@ -655,7 +657,7 @@ describe('a change inside the list of an article that has been reached through o
 
 			expect(sentData).toEqual([
 				{ label: 'Mine' },
-				{ tags: [{ alias: expect.any(String), update: { by: { id: otherTagId }, data: { note: 'Edited' } } }] },
+				{ note: 'Edited' },
 			])
 			expect(errors).toEqual([])
 		})
@@ -672,6 +674,60 @@ describe('a change inside the list of an article that has been reached through o
 			expect(errors).toEqual([])
 		})
 	}
+
+	const persistWithEditedTag = async (edit: (harness: BindingHarness) => void) => {
+		const title = <Field field="title" />
+		const otherArticle = { id: otherArticleId, title: 'Other', tags: [] }
+		harness = await createBindingHarness({
+			schema,
+			data: { article, otherArticle, otherTag: { ...otherTag, article }, tag: { ...tag, article } },
+			node: (
+				<>
+					<EntitySubTree entity={`Article(id = '${otherArticleId}')`} alias="otherArticle">{title}{tags}</EntitySubTree>
+					<EntitySubTree entity={`Tag(id = '${otherTagId}')`} alias="otherTag">
+						<HasOne field="article">{title}</HasOne>
+					</EntitySubTree>
+					<EntitySubTree entity={`Article(id = '${articleId}')`} alias="article">{title}{tags}</EntitySubTree>
+					<EntitySubTree entity={`Tag(id = '${tagId}')`} alias="tag">
+						<Field field="label" />
+						<HasOne field="article">{title}{tags}</HasOne>
+					</EntitySubTree>
+				</>
+			),
+		})
+		const { getEntity, update } = harness
+		await update(() => {
+			getEntity('tag').getField('label').updateValue('Mine')
+			getEntity('article').getField('title').updateValue('Edited')
+			edit(harness!)
+		})
+		const { sentData, errors } = await persist(harness)
+		expect(errors).toEqual([])
+		expect(sentData[0]).toEqual({ label: 'Mine', article: { update: { title: 'Edited' } } })
+		return { sentData: sentData.slice(1), harness }
+	}
+	const mutationOf = ({ server }: BindingHarness) => server.requests.filter(it => it.type === 'mutation')[0].query
+
+	it('is sent once when another tag is disconnected', async () => {
+		const { sentData } = await persistWithEditedTag(({ getEntity }) => {
+			const list = getEntity('article').getEntityList('tags')
+			list.disconnectEntity(list.getChildEntityById(otherTagId))
+		})
+		expect(sentData).toEqual([{ tags: [{ alias: expect.any(String), disconnect: { id: otherTagId } }] }])
+	})
+
+	it('does not get in the way of moving another tag to another article', async () => {
+		const { sentData } = await persistWithEditedTag(({ getEntity }) => {
+			getEntity('otherTag').connectEntityAtField('article', getEntity('otherArticle'))
+		})
+		expect(sentData).toEqual([{ article: { connect: { id: otherArticleId } } }])
+	})
+
+	it('is sent once when another tag is deleted in its own sub-tree', async () => {
+		const { sentData, harness } = await persistWithEditedTag(({ getEntity }) => getEntity('otherTag').deleteEntity())
+		expect(sentData).toEqual([])
+		expect(mutationOf(harness).match(/deleteTag\(/g)).toHaveLength(1)
+	})
 })
 
 describe('a relation that the binding fills in with the parent of a row', () => {

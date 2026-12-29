@@ -16,6 +16,8 @@ namespace NestedModel {
 	@acl.allow(all, { read: true })
 	export class Tag {
 		label = def.stringColumn().notNull().unique()
+		// The order of the lists: the order of the labels depends on the collation of the database.
+		position = def.intColumn().notNull()
 		posts = def.oneHasMany(Post, 'tag')
 	}
 
@@ -93,13 +95,13 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 				`{ create: { ${text === null ? '' : `text: "${text}", `}${hidden ? 'deletedBy: "x"' : 'state: "ok"'}, marks: [{ create: { name: "${
 					hidden ? 'no' : 'yes'
 				}" } }]${text === null ? '' : `, author: { create: { name: "${hidden ? 'secret' : text}" } }`} } }`
-			for (const list of lists) {
+			for (const [position, list] of lists.entries()) {
 				for (const hidden of [undefined, ...hiddenTexts]) {
 					const comments = [...list.map(it => comment(it, false)), ...(hidden === undefined ? [] : [comment(hidden, true)])].join(', ')
 					const response = await tester(
 						`mutation { createTag(data: { label: "${JSON.stringify(list).replace(/"/g, '')} ${
 							hidden === undefined ? 'clean' : hidden
-						}", posts: [{ create: { comments: [${comments}], likes: [${comments}] } }] }) { ok } }`,
+						}", position: ${position}, posts: [{ create: { comments: [${comments}], likes: [${comments}] } }] }) { ok } }`,
 					).expect(200)
 					expect(response.body.data.createTag.ok).toBe(true)
 				}
@@ -142,7 +144,7 @@ describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: f
 			const ask = async (hidden: string) => {
 				const parts = filters.map((it, i) => {
 					const filter = `filter: { and: [{ label: { in: [${names(hidden)}] } }, ${it}] }`
-					return `c${i}: paginateTag(${filter}) { pageInfo { totalCount } } p${i}: listTag(${filter}, orderBy: [{ label: desc }], offset: 1, limit: 2) { label }`
+					return `c${i}: paginateTag(${filter}) { pageInfo { totalCount } } p${i}: listTag(${filter}, orderBy: [{ position: desc }], offset: 1, limit: 2) { label }`
 				})
 				const response = await tester(`{ ${parts.join(' ')} }`, { authorizationToken: tokens.get(role) }).expect(200)
 				expect(response.body.errors).toBeUndefined()

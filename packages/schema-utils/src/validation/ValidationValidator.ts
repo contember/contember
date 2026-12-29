@@ -139,6 +139,10 @@ export class ValidationValidator {
 		argument: Validation.PathArgument,
 		entity: Model.Entity,
 	): Model.AnyField | undefined {
+		if (!entity.fields[argument.path[0]]) {
+			errorBuilder.add('VALIDATION_UNDEFINED_FIELD', 'Field not found')
+			return undefined
+		}
 		const isRelation = acceptFieldVisitor(this.model, entity, argument.path[0], {
 			visitColumn: () => false,
 			visitRelation: () => true,

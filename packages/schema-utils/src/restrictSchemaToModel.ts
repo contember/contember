@@ -1,0 +1,141 @@
+import { Acl, Actions, Model, Schema, Validation, Writable } from '@contember/schema'
+import { getTargetEntity } from './model/index.js'
+import { AclValidator, ActionsValidator, ValidationValidator } from './validation/index.js'
+
+/**
+ * Leaves out of ACL, validation and actions whatever names an entity or a field its model does not have.
+ * Every right that remains is one the schema already gave: a permission whose predicate cannot be evaluated is denied.
+ */
+export const restrictSchemaToModel = (schema: Schema): Schema => ({
+	...schema,
+	acl: restrictAcl(schema.acl, schema.model),
+	validation: restrictValidation(schema.validation, schema.model),
+	actions: restrictActions(schema.actions, schema.model),
+})
+
+const filterRecord = <T>(record: { readonly [key: string]: T }, predicate: (value: T, key: string) => boolean): Record<string, T> =>
+	Object.fromEntries(Object.entries(record).filter(([key, value]) => predicate(value, key)))
+
+const restrictAcl = (acl: Acl.Schema, model: Model.Schema): Acl.Schema => {
+	// By name in every role: inherited variables share names, and another role's definition must not take over a removed one.
+	const undefinedVariables = new Set(
+		Object.values(acl.roles).flatMap(role =>
+			Object.entries(role.variables)
+				.filter(([, variable]) => variable.type === Acl.VariableType.entity && !model.entities[variable.entityName])
+				.map(([name]) => name)
+		),
+	)
+	return {
+		...acl,
+		roles: Object.fromEntries(
+			Object.entries(acl.roles).map(([name, role]) => {
+				const variables = filterRecord(role.variables, (_, variable) => !undefinedVariables.has(variable))
+				const entities = Object.entries(role.entities)
+					.filter(([entityName]) => model.entities[entityName])
+					.map(([entityName, permissions]) => [entityName, restrictEntityPermissions(permissions, model, model.entities[entityName], variables)])
+				return [name, { ...role, variables, entities: Object.fromEntries(entities) }]
+			}),
+		),
+	}
+}
+
+const restrictEntityPermissions = (
+	{ predicates, operations }: Acl.EntityPermissions,
+	model: Model.Schema,
+	entity: Model.Entity,
+	variables: Acl.Variables,
+): Acl.EntityPermissions => {
+	const validator = new AclValidator(model)
+	const validPredicates = filterRecord(predicates, (definition, name) => {
+		const entities = { [entity.name]: { predicates: { [name]: definition }, operations: {} } }
+		return validator.validate({ roles: { role: { variables, entities } } }).length === 0
+	})
+	// Denied, not left out: a missing `through` grant would let a legacy `noRoot` grant of the same field apply instead.
+	const restrictPredicate = (predicate: Acl.Predicate): Acl.Predicate =>
+		typeof predicate === 'string' && !Object.hasOwn(validPredicates, predicate) ? false : predicate
+
+	const restrictOperations = <T extends Acl.ThroughOperations>(source: T): T => {
+		const result: Writable<T> = { ...source }
+		for (const operation of ['read', 'create', 'update'] as const) {
+			const fields = source[operation]
+			if (fields !== undefined) {
+				result[operation] = Object.fromEntries(
+					Object.entries(fields)
+						.filter(([field]) => entity.fields[field])
+						.map(([field, predicate]) => [field, restrictPredicate(predicate)]),
+				)
+			}
+		}
+		if (source.delete !== undefined) {
+			result.delete = restrictPredicate(source.delete)
+		}
+		return result
+	}
+
+	return {
+		predicates: validPredicates,
+		operations: {
+			...restrictOperations(operations),
+			...(operations.through !== undefined ? { through: restrictOperations(operations.through) } : {}),
+		},
+	}
+}
+
+const restrictValidation = (validation: Validation.Schema, model: Model.Schema): Validation.Schema => {
+	const validator = new ValidationValidator(model)
+	return Object.fromEntries(
+		Object.entries(validation)
+			.filter(([entityName]) => model.entities[entityName])
+			.map(([entityName, fields]) => [
+				entityName,
+				Object.fromEntries(
+					Object.entries(fields)
+						.filter(([fieldName]) => model.entities[entityName].fields[fieldName])
+						.map(([fieldName, rules]) => [
+							fieldName,
+							rules.filter(rule => validator.validate({ [entityName]: { [fieldName]: [rule] } }).length === 0),
+						]),
+				),
+			]),
+	)
+}
+
+const restrictActions = (actions: Actions.Schema, model: Model.Schema): Actions.Schema => ({
+	...actions,
+	triggers: Object.fromEntries(
+		Object.entries(actions.triggers)
+			.filter(([, trigger]) => model.entities[trigger.entity])
+			.map(([name, trigger]) => [name, restrictTrigger(trigger, model, model.entities[trigger.entity])]),
+	),
+})
+
+const restrictTrigger = (trigger: Actions.AnyTrigger, model: Model.Schema, entity: Model.Entity): Actions.AnyTrigger => {
+	const selection = trigger.selection !== undefined ? { selection: restrictSelection(trigger.selection, model, entity) } : {}
+	if (trigger.type === 'watch') {
+		return { ...trigger, ...selection, watch: restrictSelection(trigger.watch, model, entity) }
+	}
+	if (typeof trigger.update === 'boolean') {
+		return { ...trigger, ...selection }
+	}
+	const fields = trigger.update.filter(field => entity.fields[field])
+	return { ...trigger, ...selection, update: fields.length > 0 ? fields : false }
+}
+
+const restrictSelection = (selection: Actions.SelectionNode, model: Model.Schema, entity: Model.Entity): Actions.SelectionNode => {
+	const validator = new ActionsValidator(model)
+	return selection
+		.map((part): string | Actions.SelectionNodeSub => {
+			if (typeof part === 'string' || !entity.fields[part[0]]) {
+				return part
+			}
+			const [field, args, nested] = part
+			const target = getTargetEntity(model, entity, field)
+			return target ? [field, args, restrictSelection(nested, model, target)] : part
+		})
+		.filter(part =>
+			validator.validate({
+				targets: { target: { type: 'webhook', name: 'target', url: '' } },
+				triggers: { trigger: { type: 'watch', name: 'trigger', entity: entity.name, target: 'target', watch: [part] } },
+			}).length === 0
+		)
+}

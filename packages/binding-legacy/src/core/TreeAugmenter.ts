@@ -5,7 +5,7 @@ import type { EntityId, PlaceholderName, TreeRootId } from '@contember/binding-c
 import { assertNever } from '@contember/binding-common'
 import { EventManager } from './EventManager.js'
 import { OperationsHelpers } from './operations/OperationsHelpers.js'
-import { EntityListState, EntityRealmState, EntityRealmStateStub, getEntityMarker, RootStateNode } from './state/index.js'
+import { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, getEntityMarker, RootStateNode } from './state/index.js'
 import type { StateInitializer } from './StateInitializer.js'
 import type { TreeStore } from './TreeStore.js'
 import { SubMutationOperation } from './MutationGenerator.js'
@@ -33,6 +33,17 @@ export class TreeAugmenter {
 		for (const [placeholderName, newSubTreeMarker] of newMarkerTree.subTrees) {
 			const newState = this.stateInitializer.initializeSubTree(newSubTreeMarker)
 			subTreeStates.set(placeholderName, newState)
+		}
+	}
+
+	/** A new row can only be matched with its persisted counterpart in the places that are initialized. */
+	public initializeStubs(entities: ReadonlySet<EntityState>) {
+		for (const entity of entities) {
+			for (const realm of entity.realms.values()) {
+				if (realm.type === 'entityRealmStub') {
+					realm.getAccessor()
+				}
+			}
 		}
 	}
 

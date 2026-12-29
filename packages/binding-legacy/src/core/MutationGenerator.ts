@@ -45,6 +45,8 @@ export type SubMutationOperation =
 export type PersistMutationResult = {
 	mutations: Record<string, ContentMutation<ReceivedEntityData>>
 	operations: SubMutationOperation[]
+	/** Rows whose data were also needed from places that nobody has asked for yet. Those places are still stubs. */
+	entitiesWithStubs: ReadonlySet<EntityState>
 }
 
 // TODO enforce correct expected mutations in dev mode.
@@ -74,11 +76,13 @@ export class MutationGenerator {
 		)
 	}
 
+	/** Leaves the tree as it was. Otherwise the next mutation could be different, e.g. when the server refuses this one. */
 	public static getPersistMutation(treeStore: TreeStore, qb: ContentQueryBuilder): PersistMutationResult {
-		return new MutationGenerator(treeStore, qb).getPersistMutation()
+		const { result, entities } = treeStore.initializeTemporarily(() => new MutationGenerator(treeStore, qb).getPersistMutation())
+		return { ...result, entitiesWithStubs: entities }
 	}
 
-	private getPersistMutation(): PersistMutationResult {
+	private getPersistMutation(): Omit<PersistMutationResult, 'entitiesWithStubs'> {
 		const mutations: Record<string, ContentMutation<any>> = {}
 		const operations: SubMutationOperation[] = []
 

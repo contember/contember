@@ -22,6 +22,11 @@ import { RequestResponseNormalizer } from './RequestResponseNormalizer.js'
 import type { EntityListState, EntityRealmState, EntityRealmStateStub, EntityState, RootStateNode } from './state/index.js'
 import { SubMutationOperation } from './MutationGenerator.js'
 
+interface TemporaryInitializations {
+	entities: Set<EntityState>
+	undo: (() => void)[]
+}
+
 const emptyEntityIdSet: ReadonlySet<EntityId> = new Set()
 
 export class TreeStore {
@@ -35,9 +40,75 @@ export class TreeStore {
 
 	public readonly persistedData: NormalizedPersistedData = new NormalizedPersistedData(new Map(), new Map())
 
+	/** Set while whatever gets initialized is only temporary. */
+	private temporaryInitializations: TemporaryInitializations | undefined = undefined
+
 	public constructor(
 		private readonly _schema: Schema,
 	) {}
+
+	public get isInitializingTemporarily(): boolean {
+		return this.temporaryInitializations !== undefined
+	}
+
+	/**
+	 * Lets the callback initialize the parts of the tree that nobody has asked for yet, and then puts the stubs back.
+	 * Also returns the entities whose stubs have been initialized.
+	 */
+	public initializeTemporarily<Result>(callback: () => Result): { result: Result; entities: ReadonlySet<EntityState> } {
+		if (this.temporaryInitializations !== undefined) {
+			throw new BindingError('Temporary initializations cannot be nested.')
+		}
+		const initializations: TemporaryInitializations = { entities: new Set(), undo: [] }
+		this.temporaryInitializations = initializations
+		try {
+			return { result: callback(), entities: initializations.entities }
+		} finally {
+			this.temporaryInitializations = undefined
+			for (const step of initializations.undo.reverse()) {
+				step()
+			}
+		}
+	}
+
+	public registerEntity(entity: EntityState): void {
+		const key = entity.id.uniqueValue
+		this.entityStore.set(key, entity)
+		this.temporaryInitializations?.undo.push(() => this.entityStore.delete(key))
+	}
+
+	public registerRealm(realm: EntityRealmState | EntityRealmStateStub): void {
+		const { realmKey, entity } = realm
+		const replaced = this.entityRealmStore.get(realmKey)
+		this.placeRealm(realm)
+
+		if (this.temporaryInitializations === undefined) {
+			return
+		}
+		if (replaced?.type === 'entityRealmStub') {
+			this.temporaryInitializations.entities.add(entity)
+			this.temporaryInitializations.undo.push(() => this.placeRealm(replaced))
+		} else {
+			// The parent has been initialized temporarily too, so there is no need to remove the realm from it.
+			this.temporaryInitializations.undo.push(() => {
+				this.entityRealmStore.delete(realmKey)
+				entity.realms.delete(realmKey)
+			})
+		}
+	}
+
+	private placeRealm(realm: EntityRealmState | EntityRealmStateStub): void {
+		const { realmKey, blueprint, entity } = realm
+
+		this.entityRealmStore.set(realmKey, realm)
+
+		if (blueprint.type === 'listEntity') {
+			blueprint.parent.children.set(entity.id.value, realm)
+		} else if (blueprint.type === 'hasOne') {
+			blueprint.parent.children.set(blueprint.marker.placeholderName, realm)
+		}
+		entity.realms.set(realmKey, realm)
+	}
 
 	public mergeInQueryResponse(response: ReceivedDataTree, markerTree: MarkerTreeRoot): void {
 		RequestResponseNormalizer.mergeInQueryResponse(this.persistedData, response, markerTree)

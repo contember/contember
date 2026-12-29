@@ -57,6 +57,7 @@ export class FakeContentApi {
 
 	private data: SubTreeFixtures = {}
 	private nextFailure: MutationFailure | undefined = undefined
+	private isNextMutationUnreachable = false
 	private idCounter = 0
 
 	public constructor(
@@ -77,6 +78,11 @@ export class FakeContentApi {
 		this.nextFailure = failure
 	}
 
+	/** Make the request of the next persist fail on the network. */
+	public disconnectNextMutation(): void {
+		this.isNextMutationUnreachable = true
+	}
+
 	public createClient(): GraphQlClient {
 		return new GraphQlClient({
 			url: 'http://localhost/content',
@@ -85,7 +91,12 @@ export class FakeContentApi {
 				const type = body.query.startsWith('mutation') ? 'mutation' : 'query'
 				this.requests.push({ type, query: body.query, variables: body.variables })
 
-				const data = type === 'mutation' ? { mut: this.respondToMutation() } : this.respondToQuery()
+				if (type === 'mutation' && this.isNextMutationUnreachable) {
+					this.isNextMutationUnreachable = false
+					throw new TypeError('Failed to fetch')
+				}
+
+				const data = type === 'mutation' ? { mut: this.respondToMutation(body.query) } : this.respondToQuery()
 
 				return new Response(JSON.stringify({ data }), { headers: { 'Content-Type': 'application/json' } })
 			},
@@ -115,37 +126,33 @@ export class FakeContentApi {
 		return response
 	}
 
-	private respondToMutation() {
-		const operations = this.repeatSentOperations()
+	private respondToMutation(query: string) {
 		const failure = this.nextFailure
 		this.nextFailure = undefined
-		const results: Record<string, unknown> = {}
 
-		for (const operation of operations) {
-			results[operation.alias] = failure === undefined
-				? {
-					ok: true,
-					errorMessage: null,
-					errors: [],
-					validation: null,
-					node: this.nodeForOperation(operation),
-				}
-				: {
-					ok: false,
-					errorMessage: failure.errorMessage,
-					errors: failure.errors ?? [],
-					validation: this.validationResult(failure),
-					node: null,
-				}
+		if (failure !== undefined) {
+			const result = {
+				ok: false,
+				errorMessage: failure.errorMessage,
+				errors: failure.errors ?? [],
+				validation: this.validationResult(failure),
+			}
+			const aliases = Array.from(query.matchAll(/\bop_\d+(?=:)/g), ([alias]) => alias)
+			return { ...result, ...Object.fromEntries(aliases.map(alias => [alias, { ...result, node: null }])) }
 		}
 
-		return {
-			ok: failure === undefined,
-			errorMessage: failure?.errorMessage ?? null,
-			errors: failure?.errors ?? [],
-			validation: failure === undefined ? null : this.validationResult(failure),
-			...results,
-		}
+		const operations = this.repeatSentOperations()
+		// A server cannot initialize parts of the page by answering.
+		const { result: results } = this.context.treeStore.initializeTemporarily(() =>
+			operations.map(operation => [operation.alias, {
+				ok: true,
+				errorMessage: null,
+				errors: [],
+				validation: null,
+				node: this.nodeForOperation(operation),
+			}])
+		)
+		return { ok: true, errorMessage: null, errors: [], validation: null, ...Object.fromEntries(results) }
 	}
 
 	/** The binding has already reported whatever it had to, saying it for the second time would only confuse the tests. */
@@ -192,7 +199,11 @@ export class FakeContentApi {
 	/** Same as `fromAccessor`, but a marker may come from any place that shows the entity. */
 	private fromEveryPlace(accessor: EntityAccessor, entity: EntityState, markers: EntityFieldMarkers): WireEntity {
 		const result: WireEntity = { [PRIMARY_KEY_NAME]: this.idOf(accessor), __typename: entity.entityName }
-		const places = Array.from(entity.realms.values(), it => it.type === 'entityRealm' ? it.children : undefined)
+		const places = Array.from(entity.realms.values(), it => {
+			it.getAccessor()
+			const realm = this.context.treeStore.entityRealmStore.get(it.realmKey)
+			return realm?.type === 'entityRealm' ? realm.children : undefined
+		})
 
 		for (const [placeholder, marker] of markers) {
 			if (marker instanceof FieldMarker && marker.fieldName === PRIMARY_KEY_NAME) {

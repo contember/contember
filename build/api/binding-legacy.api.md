@@ -343,7 +343,6 @@ export class FieldAccessorImpl<Value extends FieldValue = FieldValue> implements
 
 // @public (undocumented)
 export class MutationGenerator {
-    // (undocumented)
     static getPersistMutation(treeStore: TreeStore, qb: ContentQueryBuilder): PersistMutationResult;
 }
 
@@ -363,6 +362,7 @@ export type PersistedEntityDataStore = Map<UniqueEntityId, SingleEntityPersisted
 export type PersistMutationResult = {
     mutations: Record<string, ContentMutation<ReceivedEntityData>>;
     operations: SubMutationOperation[];
+    entitiesWithStubs: ReadonlySet<EntityState>;
 };
 
 // @public (undocumented)
@@ -388,8 +388,6 @@ export class StateInitializer {
     //
     // (undocumented)
     initializeEntityRealm(id: RuntimeId, entityName: EntityName, blueprint: EntityRealmBlueprint, copyFrom?: EntityRealmState | EntityRealmStateStub): EntityRealmState | EntityRealmStateStub;
-    // Warning: (ae-forgotten-export) The symbol "EntityState" needs to be exported by the entry point index.d.ts
-    //
     // (undocumented)
     initializeEntityState(id: RuntimeId, entityName: EntityName): EntityState;
     // Warning: (ae-forgotten-export) The symbol "RootStateNode" needs to be exported by the entry point index.d.ts
@@ -435,6 +433,7 @@ export class TreeAugmenter {
     extendPersistedData(newPersistedData: ReceivedDataTree, markerTree: MarkerTreeRoot): void;
     // (undocumented)
     extendTreeStates(newTreeId: TreeRootId | undefined, newMarkerTree: MarkerTreeRoot): void;
+    initializeStubs(entities: ReadonlySet<EntityState>): void;
     // (undocumented)
     resetCreatingSubTrees(): void;
     // (undocumented)
@@ -465,6 +464,12 @@ export class TreeStore {
     getSubTreeState(mode: 'entity', treeRootId: TreeRootId | undefined, aliasOrParameters: Alias | SugaredQualifiedSingleEntity | SugaredUnconstrainedQualifiedSingleEntity, environment: Environment): EntityRealmState;
     // (undocumented)
     getSubTreeState(mode: 'entityList', treeRootId: TreeRootId | undefined, aliasOrParameters: Alias | SugaredQualifiedEntityList | SugaredUnconstrainedQualifiedEntityList, environment: Environment): EntityListState;
+    initializeTemporarily<Result>(callback: () => Result): {
+        result: Result;
+        entities: ReadonlySet<EntityState>;
+    };
+    // (undocumented)
+    get isInitializingTemporarily(): boolean;
     // (undocumented)
     readonly markerTrees: Map<TreeRootId | undefined, MarkerTreeRoot>;
     // (undocumented)
@@ -476,6 +481,10 @@ export class TreeStore {
     // (undocumented)
     get persistedEntityData(): PersistedEntityDataStore;
     // (undocumented)
+    registerEntity(entity: EntityState): void;
+    // (undocumented)
+    registerRealm(realm: EntityRealmState | EntityRealmStateStub): void;
+    // (undocumented)
     get schema(): Schema;
     // (undocumented)
     get subTreePersistedData(): SubTreeDataStore;
@@ -485,6 +494,10 @@ export class TreeStore {
 
 
 export * from "@contember/binding-common";
+
+// Warnings were encountered during analysis:
+//
+// src/core/MutationGenerator.ts:49:2 - (ae-forgotten-export) The symbol "EntityState" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

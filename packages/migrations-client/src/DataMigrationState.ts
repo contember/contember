@@ -117,14 +117,8 @@ const addAdminRights = (current: Acl.Schema, target: Acl.Schema, lastingModel: M
 		const granted = targetAdmin.entities[entity.name]?.operations ?? {}
 		const { predicates, operations }: Acl.EntityPermissions = entities[entity.name] ?? { predicates: {}, operations: {} }
 
-		// It applies to every create of the entity and is merged over all roles of an identity, so all of them have to agree on it.
 		const customPrimary = granted.customPrimary ?? target.customPrimary ?? false
-		const mayAddCreate = !inherits && [current, target].every(acl =>
-			Object.values(acl.roles).every(role => {
-				const stated = role.entities[entity.name]?.operations
-				return !stated || (stated.customPrimary ?? acl.customPrimary ?? false) === customPrimary
-			})
-		)
+		const mayAddCreate = !inherits && canCombineCreate(entity.name, customPrimary, current, target)
 
 		const result: Writable<Acl.EntityOperations> = { ...operations }
 		for (const operation of mayAddCreate ? ['read', 'create', 'update'] as const : ['read', 'update'] as const) {
@@ -144,6 +138,23 @@ const addAdminRights = (current: Acl.Schema, target: Acl.Schema, lastingModel: M
 		}
 	}
 	return { ...current, roles: { ...current.roles, [ProjectRole.ADMIN]: { ...currentAdmin, entities } } }
+}
+
+/**
+ * Custom primary keys apply to every create of the entity, and are merged over all roles of an identity: allowed when any role states
+ * it, the default when none states anything. A create grant of the target must not meet a value that only the current state gives,
+ * nor the other way round.
+ */
+const canCombineCreate = (entity: string, customPrimary: boolean, current: Acl.Schema, target: Acl.Schema): boolean => {
+	const getOperations = (acl: Acl.Schema) => Object.values(acl.roles).flatMap(role => role.entities[entity]?.operations ?? [])
+	if (!customPrimary) {
+		return getOperations(current).every(it => it.customPrimary !== true)
+	}
+	const isAllowedWithAdmin = (acl: Acl.Schema) =>
+		acl.roles[ProjectRole.ADMIN]?.entities[entity]?.operations.customPrimary === true
+		|| (acl.customPrimary === true && getOperations(acl).every(it => it.customPrimary === undefined))
+	return isAllowedWithAdmin(target)
+		&& (isAllowedWithAdmin(current) || getOperations(current).every(it => !it.create && !it.through?.create))
 }
 
 /** Whether the grants would also reach an identity or a stage for which the target does not give them. */

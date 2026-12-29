@@ -372,6 +372,21 @@ test('admin gets no right early that would reach further than in the target stat
 	}
 })
 
+test('admin gets a create right with custom primary keys although other roles state nothing about them', async () => {
+	const withCustomPrimary = (schema: Schema): Schema => ({
+		...withAdmin(schema, { entities: new AllowAllPermissionFactory().create(schema.model, true) }),
+	})
+	const target = withCustomPrimary(createSchema(WithNote))
+	const reader = { variables: {}, stages: '*', entities: { Note: { predicates: {}, operations: { read: { text: true } } } } } as const
+	const calls = await run({
+		executed: [init],
+		pending: [add, fill],
+		server: withCustomPrimary(createSchema(Initial)),
+		target: stateOf({ ...target, acl: { roles: { ...target.acl.roles, reader } } }),
+	})
+	expect(adminOf(calls[0].state)?.entities).toStrictEqual(target.acl.roles.admin.entities)
+})
+
 test('a changed role that cannot act as admin does not hold back the rights of admin', async () => {
 	const withRoles = (schema: Schema, inherits: string[]): Schema => {
 		const role = { variables: {}, stages: '*', entities: {} } as const

@@ -112,10 +112,11 @@ A [function migration](/reference/engine/migrations/content-migrations#utilizing
 An explicit `admin` role does not get these in advance:
 
 - A right to a field that the same run both creates and removes: neither the old nor the new state names it. Execute the migrations up to the function from an older commit first.
-- A conditional right, that is one with `when`.
-- Any new right, when the new `admin` covers fewer stages, stops being `implicit`, or another role inherits it.
+- A conditional right, that is one with `when`, and a right from a role that `admin` inherits.
+- A `create` right to an entity where the old and the new state differ in `customPrimary`, or when `admin` inherits another role.
+- Any new right, when the same run changes who can act as `admin` or where: its `implicit` flag or stages, or the `inherits`, `implicit`, `stages`, `tenant`, `system` or `content` settings of another role. Deploy such a change separately, before the function.
 
-When all migrations replay on an empty project, no role has any rights and `admin` is unrestricted until the last migrations run.
+When all migrations replay on an empty project, the roles in your ACL have no rights until the last migrations run; `admin` and `content_admin` are unrestricted, as in a project without an ACL.
 
 #### `migrations:amend`
 

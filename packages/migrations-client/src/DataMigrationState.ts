@@ -1,6 +1,6 @@
 import { Acl, Model, ProjectRole, Schema, Writable } from '@contember/schema'
 import { isSchemaStateModification, Migration, SchemaMigrator } from '@contember/schema-migrations'
-import { emptySchema, normalizeSchema, restrictSchemaToModel } from '@contember/schema-utils'
+import { deepCompare, emptySchema, normalizeSchema, restrictSchemaToModel } from '@contember/schema-utils'
 import { SchemaState, SchemaStateManager } from './SchemaStateManager.js'
 
 type SchemaMigration = Pick<Migration, 'formatVersion' | 'modifications'>
@@ -21,8 +21,7 @@ export class DataMigrationStateResolver {
 		/** On a replay of the whole history, validation, actions and settings are those of its time. Rights come only at the end. */
 		private readonly isReplay: boolean,
 	) {
-		// An older engine could store a state of a newer model than the one it had.
-		this.schema = restrictSchemaToModel(serverSchema)
+		this.schema = serverSchema
 	}
 
 	public apply(migration: SchemaMigration): void {
@@ -35,20 +34,19 @@ export class DataMigrationStateResolver {
 			// Without the rights: a removed field is dropped out of their predicates, which would widen them.
 			const next = this.schemaMigrator.applyModifications({ ...previous, acl: emptySchema.acl }, [modification], migration.formatVersion)
 			this.schema = { ...next, acl: previous.acl }
-			if (removesName(previous.model, next.model)) {
+			if (!this.isReplay && removesName(previous.model, next.model)) {
 				// At once, so that a right to a removed field does not return with a new field of the same name.
+				// A replayed history has no rights yet, and its patches need the triggers as they were.
 				this.schema = restrictSchemaToModel(this.schema)
 			}
 		}
 	}
 
 	public getState(target: SchemaState, remaining: readonly SchemaMigration[]): SchemaState {
-		const state = SchemaStateManager.schemaStateFromSchema(this.schema)
-		if (!state.acl.roles[ProjectRole.ADMIN]) {
-			// Without a definition, `admin` may do everything.
-			return state
-		}
-		return { ...state, acl: addAdminRights(state.acl, target.acl, this.resolveLastingModel(remaining)) }
+		const state = SchemaStateManager.schemaStateFromSchema(restrictSchemaToModel(this.schema))
+		// Without a definition, `admin` may do everything.
+		const lastingModel = state.acl.roles[ProjectRole.ADMIN] ? this.resolveLastingModel(remaining) : null
+		return lastingModel ? { ...state, acl: addAdminRights(state.acl, target.acl, lastingModel) } : state
 	}
 
 	private applyOverridden(modification: Migration.Modification, formatVersion: number): void {
@@ -62,16 +60,21 @@ export class DataMigrationStateResolver {
 		}
 	}
 
-	/** The model without entities and fields that `remaining` remove or replace. */
-	private resolveLastingModel(remaining: readonly SchemaMigration[]): Model.Schema {
+	/** The model without entities and fields that `remaining` remove or replace. Null when they do not fit; the server refuses them later. */
+	private resolveLastingModel(remaining: readonly SchemaMigration[]): Model.Schema | null {
 		let lasting = this.schema.model
 		let model = this.schema.model
 		for (const { modifications, formatVersion } of remaining) {
 			for (const modification of modifications) {
-				if (!isSchemaStateModification(modification)) {
-					model = this.schemaMigrator.applyModifications({ ...emptySchema, model }, [modification], formatVersion).model
-					lasting = intersectModel(lasting, model)
+				if (isSchemaStateModification(modification)) {
+					continue
 				}
+				try {
+					model = this.schemaMigrator.applyModifications({ ...emptySchema, model }, [modification], formatVersion).model
+				} catch {
+					return null
+				}
+				lasting = intersectModel(lasting, model)
 			}
 		}
 		return lasting
@@ -103,40 +106,30 @@ const intersectModel = (model: Model.Schema, other: Model.Schema): Model.Schema 
 const addAdminRights = (current: Acl.Schema, target: Acl.Schema, lastingModel: Model.Schema): Acl.Schema => {
 	const currentAdmin = current.roles[ProjectRole.ADMIN]
 	// Normalized, because an `admin` that the target does not define may do everything.
-	const targetRoles = resolveInheritedRoles(normalizeSchema({ ...emptySchema, model: lastingModel, acl: target }).acl.roles, ProjectRole.ADMIN)
-	const [targetAdmin] = targetRoles
-	const currentRoles = resolveInheritedRoles(current.roles, ProjectRole.ADMIN)
-
-	const reachesFurther = (currentAdmin.implicit === true && targetAdmin.implicit !== true)
-		|| (targetAdmin.stages !== '*' && JSON.stringify(targetAdmin.stages) !== JSON.stringify(currentAdmin.stages))
-		|| Object.values(current.roles).some(role => role.inherits?.includes(ProjectRole.ADMIN))
-	if (reachesFurther) {
-		// The grants would also apply to an identity or a stage for which the target does not give them.
+	const targetAdmin = normalizeSchema({ ...emptySchema, model: lastingModel, acl: target }).acl.roles[ProjectRole.ADMIN]
+	if (reachesFurther(current, target, currentAdmin, targetAdmin)) {
 		return current
 	}
+	const inherits = [currentAdmin, targetAdmin].some(role => role.inherits && role.inherits.length > 0)
 
 	const entities: Writable<Acl.Permissions> = { ...currentAdmin.entities }
 	for (const entity of Object.values(lastingModel.entities)) {
-		const targetOperations = targetRoles.flatMap(role => role.entities[entity.name]?.operations ?? [])
-		const currentOperations = currentRoles.flatMap(role => role.entities[entity.name]?.operations ?? [])
-		const customPrimary = isCustomPrimaryAllowed(targetOperations, target)
-		// It applies to every create of the entity, so grants of two states with a different value cannot be combined.
-		const mayAddCreate = customPrimary === isCustomPrimaryAllowed(currentOperations, current)
-			|| currentOperations.every(it => it.create === undefined && it.customPrimary === undefined)
-		const isGranted = (operation: `${Acl.Operation}`, isTrue: (operations: Acl.EntityOperations) => boolean) =>
-			targetOperations.some(it => !it.noRoot?.includes(operation) && isTrue(it))
+		const granted = targetAdmin.entities[entity.name]?.operations ?? {}
+		const permissions = entities[entity.name]
+		const { predicates, operations }: Acl.EntityPermissions = permissions ?? { predicates: {}, operations: {} }
 
-		const { predicates, operations }: Acl.EntityPermissions = entities[entity.name] ?? { predicates: {}, operations: {} }
+		// It applies to every create of the entity, so grants of two states with a different value cannot be combined.
+		const customPrimary = granted.customPrimary ?? target.customPrimary ?? false
+		const mayAddCreate = !inherits && (!permissions || (operations.customPrimary ?? current.customPrimary ?? false) === customPrimary)
+
 		const result: Writable<Acl.EntityOperations> = { ...operations }
 		for (const operation of mayAddCreate ? ['read', 'create', 'update'] as const : ['read', 'update'] as const) {
-			const added = Object.keys(entity.fields).filter(field =>
-				operations[operation]?.[field] !== true && isGranted(operation, it => it[operation]?.[field] === true)
-			)
-			if (added.length > 0) {
+			const added = Object.keys(entity.fields).filter(field => granted[operation]?.[field] === true && operations[operation]?.[field] !== true)
+			if (added.length > 0 && !granted.noRoot?.includes(operation)) {
 				result[operation] = { ...operations[operation], ...Object.fromEntries(added.map(field => [field, true])) }
 			}
 		}
-		if (isGranted('delete', it => it.delete === true)) {
+		if (granted.delete === true && !granted.noRoot?.includes('delete')) {
 			result.delete = true
 		}
 		if (result.create !== operations.create) {
@@ -149,17 +142,26 @@ const addAdminRights = (current: Acl.Schema, target: Acl.Schema, lastingModel: M
 	return { ...current, roles: { ...current.roles, [ProjectRole.ADMIN]: { ...currentAdmin, entities } } }
 }
 
-const isCustomPrimaryAllowed = (operations: Acl.EntityOperations[], acl: Acl.Schema): boolean => {
-	const stated = operations.flatMap(it => it.customPrimary ?? [])
-	return stated.length > 0 ? stated.includes(true) : acl.customPrimary ?? false
-}
-
-/** The role first, then all that it inherits. */
-const resolveInheritedRoles = (roles: Acl.Roles, name: string, visited: Set<string> = new Set()): Acl.RolePermissions[] => {
-	const role = roles[name]
-	if (!role || visited.has(name)) {
-		return []
+/** Whether the grants would also reach an identity or a stage for which the target does not give them. */
+const reachesFurther = (current: Acl.Schema, target: Acl.Schema, currentAdmin: Acl.RolePermissions, targetAdmin: Acl.RolePermissions): boolean => {
+	if (currentAdmin.implicit === true && targetAdmin.implicit !== true) {
+		return true
 	}
-	visited.add(name)
-	return [role, ...(role.inherits ?? []).flatMap(inherited => resolveInheritedRoles(roles, inherited, visited))]
+	if (targetAdmin.stages !== '*' && deepCompare(currentAdmin.stages, targetAdmin.stages).length > 0) {
+		return true
+	}
+	// By these, another role inherits, assumes or manages `admin`, also through a third role. Not evaluated, they only must not change.
+	const getLinks = ({ inherits, implicit, stages, tenant, system, content }: Partial<Acl.RolePermissions> = {}) => ({
+		inherits,
+		implicit,
+		stages,
+		tenant,
+		system,
+		content,
+	})
+	return Object.entries(current.roles).some(([name, role]) =>
+		name !== ProjectRole.ADMIN
+		&& (role.inherits || role.tenant || role.system || role.content)
+		&& deepCompare(getLinks(role), getLinks(target.roles[name])).length > 0
+	)
 }

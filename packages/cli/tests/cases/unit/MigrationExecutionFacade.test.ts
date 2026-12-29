@@ -42,7 +42,7 @@ import { TenantClientProvider } from '../../../src/lib/TenantClientProvider.js'
 import { TenantApiTransport } from '../../../src/lib/tenant/TenantApiTransport.js'
 import { TenantCreateProjectDetails, TenantCreateProjectResult, TenantProjectClient } from '../../../src/lib/tenant/clients/TenantProjectClient.js'
 import { createTestOutput } from '../../../../cli-common/tests/lib/testOutput.js'
-import { Acl, Actions, Schema } from '@contember/schema'
+import { Acl, Actions, JSONObject, Schema } from '@contember/schema'
 import { UndefinedActionsVariablesChecker } from '../../../src/lib/actions/UndefinedActionsVariablesChecker.js'
 import { staticTokenCredentials } from '../../../src/lib/credentials/ApiCredentials.js'
 import type { EnvelopeCoverageResult } from '../../../src/lib/tenant/workloadIdentity/envelopeCoverage.js'
@@ -513,6 +513,21 @@ test('a pending rights migration is not refused for another part, nor for anothe
 	await stateManager.extractState(role(['b', 'a']))
 
 	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
+})
+
+test('a pending trigger migration is refused for another order that has a meaning', async () => {
+	const watching = (orderBy: JSONObject[]): Schema => ({
+		...emptySchema,
+		actions: {
+			targets: { hook: { type: 'webhook', name: 'hook', url: 'http://localhost' } },
+			triggers: { watch: { type: 'watch', name: 'watch', entity: 'Article', target: 'hook', watch: [['comments', { orderBy }, ['id']]] } },
+		},
+	})
+	const { facade, filesManager, stateManager } = await createHarness({ state: true, loadSchema: async () => watching([{ a: 'asc' }, { b: 'asc' }]) })
+	await writeMigration(filesManager, '2024-01-02-120000-trigger', [{ modification: 'removeTrigger', triggerName: 'old' }])
+	await stateManager.extractState(watching([{ b: 'asc' }, { a: 'asc' }]))
+
+	await expect(facade.execute({ requireConfirmation: false })).rejects.toThrow('state/ files do not match')
 })
 
 test('a rights migration that cannot be checked runs, and is reported to the caller', async () => {

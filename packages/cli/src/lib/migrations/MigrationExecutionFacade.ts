@@ -364,14 +364,18 @@ const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError &&
 const isViewReplaceFailure = (e: unknown): boolean =>
 	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')
 
-/** As the JSON in the files, without the order of keys and items: CLI versions write it differently, and it carries no meaning. */
-const toComparable = (value: unknown): unknown => {
+/** The order of other lists (watched fields, rules, inherited roles) carries no meaning, and CLI versions write it differently. */
+const orderedLists = new Set(['orderBy', 'args'])
+
+/** As the JSON in the files, without the order of keys, and of items where it carries no meaning. */
+const toComparable = (value: unknown, name?: string): unknown => {
 	if (Array.isArray(value)) {
-		return value.map(toComparable).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
+		const items = value.map(it => toComparable(it))
+		return name && orderedLists.has(name) ? items : items.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
 	}
 	if (typeof value === 'object' && value !== null) {
 		return Object.fromEntries(
-			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([key, it]) => [key, toComparable(it)]),
+			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([key, it]) => [key, toComparable(it, key)]),
 		)
 	}
 	return value

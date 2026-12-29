@@ -88,7 +88,13 @@ export class MigrationExecutor {
 				return undefined
 			}
 			stateResolver ??= new DataMigrationStateResolver(this.schemaMigrator, isReplay ? emptySchema : await client.getSchema(), isReplay)
-			newSchemaMigrations.forEach(it => stateResolver?.apply(it))
+			for (const migration of newSchemaMigrations) {
+				try {
+					stateResolver.apply(migration)
+				} catch (e) {
+					throw new Error(`Migration ${migration.name} does not fit the schema on the server: ${e instanceof Error ? e.message : e}`, { cause: e })
+				}
+			}
 			return stateResolver.getState(schemaState, await getSchemaMigrations(remaining))
 		}
 

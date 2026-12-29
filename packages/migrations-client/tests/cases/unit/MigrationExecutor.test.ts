@@ -145,10 +145,14 @@ const run = async ({ executed, pending, later = [], server, target, isReplay }: 
 	return calls
 }
 
-/** Every grant is one of the current or the target state, with the same predicate. An undefined `admin` may do everything. */
+/** Every root grant is one of the current or the target state, with the same predicate. An undefined `admin` may do everything. */
 const expectRightsOfOneState = (acl: Acl.Schema, current: Acl.Schema, target: Acl.Schema) => {
 	for (const [role, { entities }] of Object.entries(acl.roles)) {
 		for (const [entity, { operations, predicates }] of Object.entries(entities)) {
+			const isDeleteGiven = [current, target].some(({ roles }) => {
+				return (role === 'admin' && !roles.admin) || roles[role]?.entities[entity]?.operations.delete === operations.delete
+			})
+			expect([role, entity, !operations.delete || isDeleteGiven]).toStrictEqual([role, entity, true])
 			for (const operation of ['read', 'create', 'update'] as const) {
 				for (const [field, predicate] of Object.entries(operations[operation] ?? {})) {
 					const given = [current, target].some(({ roles }) => {
@@ -348,10 +352,34 @@ test('admin gets no right early that would reach further than in the target stat
 	}
 	await expectNothingNew(withAdmin(current, { implicit: true }), withNote)
 	await expectNothingNew(current, withAdmin(withNote, { stages: ['preview'] }))
-	await expectNothingNew(
-		{ ...current, acl: { roles: { ...current.acl.roles, editor: { variables: {}, stages: '*', entities: {}, inherits: ['admin'] } } } },
-		withNote,
-	)
+	for (
+		const link of [
+			{ inherits: ['admin'] },
+			{ content: { assumeMembership: { admin: true } } },
+			{ system: { assumeIdentity: true } },
+			{ tenant: { manage: { admin: true } } },
+		]
+	) {
+		const withEditor = (schema: Schema): Schema => ({
+			...schema,
+			acl: { roles: { ...schema.acl.roles, editor: { variables: {}, stages: '*', entities: {}, ...link } } },
+		})
+		await expectNothingNew(withEditor(current), withNote)
+
+		// A link that the target keeps gives the role the same rights there.
+		const calls = await run({ executed: [init], pending: [add, fill], server: withEditor(current), target: stateOf(withEditor(withNote)) })
+		expect(adminOf(calls[0].state)?.entities.Note.operations.read).toStrictEqual({ id: true, text: true })
+	}
+})
+
+test('admin gets no right early from a role that it inherits, which may have it only on some stages', async () => {
+	const drafts = { variables: {}, stages: ['preview'], entities: { Note: withNote.acl.roles.admin.entities.Note } }
+	const { Note, ...entities } = withNote.acl.roles.admin.entities
+	const target: Schema = { ...withNote, acl: { roles: { admin: { variables: {}, stages: '*', entities, inherits: ['drafts'] }, drafts } } }
+	const calls = await run({ executed: [init], pending: [add, fill], server: initial, target: stateOf(target) })
+	expect(Note).toBeDefined()
+	expect(adminOf(calls[0].state)?.entities.Note).toBeUndefined()
+	expect(adminOf(calls[0].state)?.entities.Article.operations.read?.slug).toBe(true)
 })
 
 test('admin does not combine a new create right with custom primary keys that only one state allows', async () => {
@@ -362,6 +390,13 @@ test('admin does not combine a new create right with custom primary keys that on
 	expect(entities?.Article.operations.read?.slug).toBe(true)
 	expect(entities?.Note.operations).toMatchObject({ create: { text: true }, customPrimary: true })
 	expect(calls[0].state?.acl.customPrimary).toBeUndefined()
+
+	const throughOnly = withAdmin(createSchema(Initial), {
+		entities: { Article: { predicates: {}, operations: { through: { create: { title: true } } } } },
+	})
+	const [first] = await run({ executed: [init], pending: [add, fill], server: throughOnly, target: stateOf(target) })
+	expect(adminOf(first.state)?.entities.Article.operations.create).toBeUndefined()
+	expect(adminOf(first.state)?.entities.Article.operations.customPrimary).toBeUndefined()
 })
 
 test('a target that does not define admin gives it everything, as the server will', async () => {
@@ -373,4 +408,48 @@ test('a run that leaves migrations out ends with the rights to the model it reac
 	const calls = await run({ executed: [init], pending: [add], later: [drop], server: initial, target: stateOf(final) })
 	expect(calls).toHaveLength(1)
 	expect(adminOf(calls[0].state)?.entities).toMatchObject(withNote.acl.roles.admin.entities)
+})
+
+test('a predicate that a new column type makes invalid is denied', async () => {
+	const server = withReader(initial, { predicates: { a: { subtitle: { eq: 'a' } } }, operations: { read: { title: 'a' } } })
+	const toInt = modelMigration('2024-01-02-120000', [{
+		modification: 'updateColumnDefinition',
+		entityName: 'Article',
+		fieldName: 'subtitle',
+		definition: { type: 'Integer', columnType: 'integer', nullable: true },
+	}])
+	const calls = await run({ executed: [init], pending: [toInt, fill], server, target: stateOf(initial) })
+	expect(calls[0].state?.acl.roles.reader.entities.Article).toStrictEqual({ predicates: {}, operations: { read: { title: false } } })
+})
+
+test('a replay applies the patches of a trigger to the trigger as it was, and sends it without removed fields', async () => {
+	const watching = (schema: Schema, watch: string[]): Schema => ({
+		...schema,
+		actions: {
+			triggers: { watch: { type: 'watch', name: 'watch', entity: 'Article', target: 'hook', watch } },
+			targets: { hook: { type: 'webhook', name: 'hook', url: 'http://localhost' } },
+		},
+	})
+	const watched = watching(initial, ['subtitle', 'title', 'id'])
+	const dropSubtitle = modelMigration('2024-01-02-120000', [{ modification: 'removeField', entityName: 'Article', fieldName: 'subtitle' }])
+	const unwatchId = modelMigration('2024-01-02-130000', [{
+		modification: 'patchTrigger',
+		triggerName: 'watch',
+		patch: [{ op: 'remove', path: '/watch/2' }],
+	}])
+	const calls = await run({
+		executed: [],
+		pending: [[init[0], schemaMigration(init[0], emptySchema, watched, false)], dropSubtitle, unwatchId, fill],
+		server: emptySchema,
+		target: stateOf(final),
+		isReplay: true,
+	})
+	expect(calls[0].state?.actions.triggers.watch).toMatchObject({ watch: ['title'] })
+})
+
+test('a later migration that does not fit does not stop a run before it', async () => {
+	const misfit = modelMigration('2024-01-05-120000', [{ modification: 'removeField', entityName: 'Gone', fieldName: 'gone' }])
+	const calls = await run({ executed: [init], pending: [add], later: [misfit], server: initial, target: stateOf(withNote) })
+	expect(calls.map(it => [it.versions, it.state?.acl])).toStrictEqual([[[add[0]], initial.acl]])
+	await expect(run({ executed: [init], pending: [misfit, fill], server: initial, target: stateOf(withNote) })).rejects.toThrow(misfit[0])
 })

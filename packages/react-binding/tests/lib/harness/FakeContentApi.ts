@@ -116,7 +116,7 @@ export class FakeContentApi {
 	}
 
 	private respondToMutation() {
-		const { operations } = MutationGenerator.getPersistMutation(this.context.treeStore, this.context.queryBuilder)
+		const operations = this.repeatSentOperations()
 		const failure = this.nextFailure
 		this.nextFailure = undefined
 		const results: Record<string, unknown> = {}
@@ -145,6 +145,17 @@ export class FakeContentApi {
 			errors: failure?.errors ?? [],
 			validation: failure === undefined ? null : this.validationResult(failure),
 			...results,
+		}
+	}
+
+	/** The binding has already reported whatever it had to, saying it for the second time would only confuse the tests. */
+	private repeatSentOperations(): SubMutationOperation[] {
+		const { error } = console
+		console.error = () => {}
+		try {
+			return MutationGenerator.getPersistMutation(this.context.treeStore, this.context.queryBuilder).operations
+		} finally {
+			console.error = error
 		}
 	}
 

@@ -61,7 +61,8 @@ export class MutationResolver {
 
 	/** `queryAst` must be created with `transactionQueryAstFilter`. */
 	public async resolveTransaction(queryAst: ObjectNode, options: TransactionOptions): Promise<Result.TransactionResult> {
-		const mutationFields = queryAst.fields.filter(field => field.name !== 'query' && field.name !== '__typename')
+		const mutationFields = queryAst.fields.filter(field => field.name !== 'query')
+		const queryFields = queryAst.fields.filter(field => field.name === 'query')
 
 		const prefixErrors = <T extends { path: Result.PathFragment[]; paths?: Result.PathFragment[][] }>(
 			errors: T[],
@@ -77,7 +78,7 @@ export class MutationResolver {
 
 		// The mutation field whose validation or execution runs; a failure thrown out of the transaction names it.
 		let currentField: string | undefined
-		return this.transaction(async mapper => {
+		const result = await this.transaction(async mapper => {
 			currentField = undefined
 			if (options?.deferForeignKeyConstraints) {
 				logger.debug('MutationResolver: deferring foreign constraints')
@@ -90,7 +91,7 @@ export class MutationResolver {
 			const validationResult: Record<string, Result.MutationFieldResult> = {}
 			const validationErrors: Result.ValidationError[] = []
 			for (const field of queryAst.fields) {
-				if (field.name === 'query' || field.name === '__typename') {
+				if (field.name === 'query') {
 					continue
 				}
 				if (!(field instanceof ObjectNode)) {
@@ -146,9 +147,6 @@ export class MutationResolver {
 
 			const trxResult: Record<string, any> = {}
 			for (const field of queryAst.fields) {
-				if (field.name === '__typename') {
-					continue
-				}
 				if (!(field instanceof ObjectNode)) {
 					throw new ImplementationException()
 				}
@@ -227,6 +225,8 @@ export class MutationResolver {
 				...Object.fromEntries(mutationFields.map(field => [field.alias, { ...failure, node: null }])),
 			}
 		})
+		// A failed transaction has no query data; the alias may equal a field of the result itself, such as `ok`.
+		return result.ok ? result : { ...result, ...Object.fromEntries(queryFields.map(field => [field.alias, null])) }
 	}
 
 	public async resolveUpdate(

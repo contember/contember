@@ -240,18 +240,17 @@ test('returns aliased queries of a transaction under their aliases', async () =>
 	})
 })
 
-test('returns null for an aliased query of a failed transaction', async () => {
+test.each(['op_2', 'ok', 'errorMessage', 'errors', 'validation'])('returns null for a query aliased %s in a failed transaction', async alias => {
 	await execute({
 		schema: new SchemaBuilder()
 			.entity('Author', e => e.column('name', c => c.type(Model.ColumnType.String)))
 			.buildSchema(),
 		query: GQL`mutation {
         transaction {
-          ok
           op_1: updateAuthor(by: {id: "${testUuid(1)}"}, data: {name: "John"}) {
             ok
           }
-          op_2: query {
+          ${alias}: query {
             author: getAuthor(by: {id: "${testUuid(1)}"}) {
               name
             }
@@ -270,9 +269,8 @@ test('returns null for an aliased query of a failed transaction', async () => {
 		return: {
 			data: {
 				transaction: {
-					ok: false,
 					op_1: { ok: false },
-					op_2: null,
+					[alias]: null,
 				},
 			},
 		},

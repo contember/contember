@@ -34,13 +34,14 @@ type TransactionFailure = {
 	errorMessage: string
 }
 
-/** Selects the fields of `mutation { transaction { … } }` that are resolved from the database. */
+const resultFields = ['__typename', 'ok', 'validation', 'errorMessage', 'errors']
+
+/**
+ * Selects the fields of `mutation { transaction { … } }` that are resolved from the database.
+ * `path` holds aliases, so it does not tell a `query` from a mutation; only the names of the result fields do.
+ */
 export const transactionQueryAstFilter = (node: GraphQlFieldNode, path: string[]): boolean =>
-	(path.length === 1 && !['ok', 'validation', 'errorMessage', 'errors'].includes(node.name.value))
-	|| (path.length === 2 && node.name.value === 'node')
-	|| path.length > 2
-	|| path.length === 0
-	|| (path.length > 1 && path[1] === 'query')
+	path.length === 0 || path.length > 2 || !resultFields.includes(node.name.value)
 
 /** Selects the fields of a single mutation result that are resolved from the database. */
 export const mutationResultQueryAstFilter = (node: GraphQlFieldNode, path: string[]): boolean => path.length !== 1 || node.name.value === 'node'

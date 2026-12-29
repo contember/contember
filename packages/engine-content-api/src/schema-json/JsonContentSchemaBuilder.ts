@@ -234,7 +234,7 @@ export class JsonContentSchemaBuilder {
 				errors: { type: this.getErrorListType() },
 				validation: { type: nonNullRef(this.getValidationResultType()) },
 				...transactionMutations,
-				query: { type: namedRef('Query') },
+				query: { type: namedRef('Query'), resolve: aliasAwareResolver },
 			}))
 			mutations.transaction = {
 				type: nonNullRef(mutationTransaction),

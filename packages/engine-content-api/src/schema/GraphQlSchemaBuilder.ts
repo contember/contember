@@ -17,6 +17,7 @@ import { Context } from '../types.js'
 import { ResultSchemaTypeProvider } from './ResultSchemaTypeProvider.js'
 import { RefreshViewMutationProvider } from './RefreshViewMutationProvider.js'
 import { transactionQueryAstFilter } from '../resolvers/MutationResolver.js'
+import { aliasAwareResolver } from './utils.js'
 
 type BuildArgs = {
 	queries?: Map<string, GraphQLFieldConfig<any, Context, any>>
@@ -95,6 +96,7 @@ export class GraphQlSchemaBuilder {
 					...Object.fromEntries(mutations),
 					query: {
 						type: queryObjectType,
+						resolve: aliasAwareResolver,
 					},
 				},
 			})

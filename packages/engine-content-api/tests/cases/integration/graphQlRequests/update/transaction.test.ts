@@ -178,3 +178,103 @@ test('executes fails a transaction', async () => {
 		},
 	})
 })
+
+test('returns aliased queries of a transaction under their aliases', async () => {
+	await execute({
+		schema: new SchemaBuilder()
+			.entity('Author', e => e.column('name', c => c.type(Model.ColumnType.String)))
+			.buildSchema(),
+		query: GQL`mutation {
+        transaction {
+          before: query {
+            author: getAuthor(by: {id: "${testUuid(1)}"}) {
+              name
+            }
+          }
+          op_1: updateAuthor(by: {id: "${testUuid(1)}"}, data: {name: "John"}) {
+            ok
+          }
+          op_2: query {
+            __typename
+            author: getAuthor(by: {id: "${testUuid(1)}"}) {
+              name
+            }
+          }
+        }
+      }`,
+		executes: [
+			...sqlTransaction([
+				{
+					sql: SQL`select "root_"."name" as "root_name", "root_"."id" as "root_id" from "public"."author" as "root_" where "root_"."id" = ?`,
+					parameters: [testUuid(1)],
+					response: { rows: [{ root_name: 'Jack', root_id: testUuid(1) }] },
+				},
+				{
+					sql: SQL`select "root_"."id" from "public"."author" as "root_" where "root_"."id" = ?`,
+					parameters: [testUuid(1)],
+					response: { rows: [{ id: testUuid(1) }] },
+				},
+				{
+					sql:
+						SQL`with "newData_" as (select ? :: text as "name", "root_"."name" as "name_old__", "root_"."id"  from "public"."author" as "root_"  where "root_"."id" = ?) 
+							update  "public"."author" set  "name" =  "newData_"."name"   from "newData_"  where "author"."id" = "newData_"."id"  returning "name_old__"`,
+					parameters: ['John', testUuid(1)],
+					response: { rows: [{ name_old__: 'Jack' }] },
+				},
+				{
+					sql: SQL`select "root_"."name" as "root_name", "root_"."id" as "root_id" from "public"."author" as "root_" where "root_"."id" = ?`,
+					parameters: [testUuid(1)],
+					response: { rows: [{ root_name: 'John', root_id: testUuid(1) }] },
+				},
+			]),
+		],
+		return: {
+			data: {
+				transaction: {
+					before: { author: { name: 'Jack' } },
+					op_1: { ok: true },
+					op_2: { __typename: 'Query', author: { name: 'John' } },
+				},
+			},
+		},
+	})
+})
+
+test('returns null for an aliased query of a failed transaction', async () => {
+	await execute({
+		schema: new SchemaBuilder()
+			.entity('Author', e => e.column('name', c => c.type(Model.ColumnType.String)))
+			.buildSchema(),
+		query: GQL`mutation {
+        transaction {
+          ok
+          op_1: updateAuthor(by: {id: "${testUuid(1)}"}, data: {name: "John"}) {
+            ok
+          }
+          op_2: query {
+            author: getAuthor(by: {id: "${testUuid(1)}"}) {
+              name
+            }
+          }
+        }
+      }`,
+		executes: [
+			...failedTransaction([
+				{
+					sql: SQL`select "root_"."id" from "public"."author" as "root_" where "root_"."id" = ?`,
+					parameters: [testUuid(1)],
+					response: { rows: [] },
+				},
+			]),
+		],
+		return: {
+			data: {
+				transaction: {
+					ok: false,
+					op_1: { ok: false },
+					op_2: null,
+				},
+			},
+		},
+	})
+})

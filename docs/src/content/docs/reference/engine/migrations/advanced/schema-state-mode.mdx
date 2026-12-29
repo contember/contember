@@ -2,7 +2,7 @@
 title: Schema state mode
 ---
 
-## <span className="version">Engine 2.1+</span> Schema state mode
+## <span className="version">Engine 2.2+</span> Schema state mode
 
 By default, **every** change to your schema produces a migration — including changes to ACL, validation rules, actions and settings. While this keeps a complete, ordered history of the model, it tends to be noisy for the non-model parts of the schema: a small tweak to an ACL predicate or a validation message generates a full migration file, and reviewing those diffs in a migration is awkward.
 
@@ -64,6 +64,15 @@ npm run contember migrations:init-state
 Enabling state mode on an existing project does not rewrite or remove your historical migrations. ACL/validation/actions/settings already captured in past migrations stay there as a baseline; from now on, further changes to those parts are reflected in the `state/` files instead of new migrations.
 :::
 
+Before you switch an existing project, check two things:
+
+- **Open branches.** A branch started before the switch still creates migrations that change ACL, validation, actions or settings, and the `state/` files override them. After such a branch is merged or rebased, run `migrations:diff` so that `state/` contains its change. Until then `migrations:execute` refuses to run with `SCHEMA_STATE_OUTDATED` and names the migrations. If the CLI cannot load your schema from `api/index.ts` (for example in an image with migrations only), it cannot compare them; it warns and lists the migrations in `uncheckedStateChanges` of the `--json` output.
+- **Size.** The files hold the full current state, not changes. With many roles and entities, `acl.json` can have several megabytes, and the engine receives it on every `migrations:execute`. The engine's request limit (`CONTEMBER_HTTP_REQUEST_BODY_SIZE`) must allow it.
+
+:::caution
+Do not go back to a commit without the `state/` directory. The CLI then runs in the classic mode, and the server keeps the ACL, validation, actions and settings of the last state it received.
+:::
+
 #### Opting out for a new project
 
 If you prefer the classic behaviour where everything goes through migrations, create a migration **before** your first `migrations:diff` — for example a blank one:
@@ -90,6 +99,20 @@ Once enabled, the everyday commands take the `state/` directory into account aut
 
 `migrations:execute` sends the current contents of the `state/` directory to the server along with the migrations it runs. This means the server's ACL, validation, actions and settings are brought in line with your state files — even when there are no new migrations to execute, running `migrations:execute` will push state-only changes.
 
+With `--until`, while later migrations remain, the server gets only the rights that fit the model it has reached. Validation, actions and settings stay as they are. Run `migrations:execute` without `--until` to apply the full state.
+
+#### Function migrations
+
+A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) reads the Content API while the model is not yet the final one. The migrations before it are therefore sent with rights prepared for that moment:
+
+- Each role has its rights from `state/acl.json`, without entities and fields that do not exist yet. A permission whose predicate names such a field is denied, never widened.
+- `admin` also keeps the unconditional rights it already has to entities and fields that a later migration removes, so a function can copy a column before it is dropped. An `admin` role that the server does not define yet stays unrestricted until the end.
+- Validation, actions and settings change only with the last migrations.
+
+An explicit `admin` role has no right to a field that one run both creates and removes, because neither the old nor the new state names it. Run the migrations up to the function from an older commit first.
+
+When all migrations replay on an empty project, the ones made before the switch run with the rights they contain.
+
 #### `migrations:amend`
 
 `migrations:amend` works as before for model changes. With state mode enabled, it also refreshes the `state/` files from your current schema, so amending a migration keeps the non-model state in sync.
@@ -100,9 +123,9 @@ When state mode is active, the CLI:
 
 1. Builds the baseline schema from migrations as usual, then **overlays** the contents of the `state/` files on top of it (`acl`, `validation`, `actions`, `settings`). This overlaid schema is what diffs are computed against.
 2. Skips the ACL, validation, actions and settings *differs* when generating migrations (via `skipNonModelDiffers`), so those parts never end up as migration modifications.
-3. On execute, passes the state as a `schemaState` argument to the system API's `migrate` mutation. The server applies any migrations, then overrides the non-model parts of the resulting schema with the provided state before saving.
+3. On execute, passes the state as a `schemaState` argument to the system API's `migrate` mutation. The server applies any migrations, then overrides the non-model parts of the resulting schema with the provided state before saving. Only the model has to be valid after each migration; the whole schema is validated once, with the state applied.
 
-Because the server accepts the state as part of the same `migrate` call, model migrations and non-model state are always applied together and stay consistent.
+Because the server accepts the state as part of the same `migrate` call, model migrations and non-model state are always applied together and stay consistent. A run with function migrations makes several calls, each with a state that fits its model.
 
 :::tip
 The `state/*.json` files are regular schema fragments and are meant to be committed to version control. Review them in pull requests just like any other source file.

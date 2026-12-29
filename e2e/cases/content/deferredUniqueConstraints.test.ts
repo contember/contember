@@ -159,3 +159,50 @@ test('update with failed deferred unique constraints', async () => {
 			},
 		})
 })
+
+test('queries of a transaction with failed deferred unique constraints', async () => {
+	const tester = await createTester(createSchema(DeferredUniqueModel))
+
+	await tester(gql`mutation {
+        postA: createPost(data: {slug: "a", order: 1}) {
+            ok
+        }
+        postB: createPost(data: {slug: "b", order: 2}) {
+            ok
+        }
+    }`)
+		.expect(200)
+	await tester(gql`
+        mutation {
+            transaction(options: {deferUniqueConstraints: true}) {
+                ok
+                upA: updatePost(by: {slug: "a"}, data: {order: 2}) {
+                    ok
+                }
+                query {
+                    getPost(by: {slug: "a"}) {
+                        order
+                    }
+                }
+                aliased: query {
+                    getPost(by: {slug: "a"}) {
+                        order
+                    }
+                }
+            }
+        }
+	`)
+		.expect(200)
+		.expect({
+			data: {
+				transaction: {
+					ok: false,
+					upA: {
+						ok: true,
+					},
+					query: null,
+					aliased: null,
+				},
+			},
+		})
+})

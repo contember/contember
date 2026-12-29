@@ -1,63 +1,67 @@
-export type AuthActionType =
-	| 'login'
-	| 'create_session_token'
-	| 'idp_login'
-	| 'password_reset_init'
-	| 'password_reset'
-	| 'password_change'
-	| 'email_change'
-	| 'email_verify_init'
-	| 'email_verify_complete'
-	| 'email_change_init'
-	| 'email_change_complete'
-	| '2fa_disable'
-	| '2fa_enable'
-	| 'passwordless_login_init'
-	| 'passwordless_login_exchange'
-	| 'passwordless_login'
-	| 'person_disable'
-	| 'person_enable'
-	| 'sign_out'
-	| 'session_revoked_by_user'
-	| 'forced_sign_out'
-	| 'global_role_grant'
-	| 'global_role_revoke'
-	| 'project_membership_create'
-	| 'project_membership_update'
-	| 'project_membership_remove'
-	| 'api_key_create'
-	| 'api_key_disable'
-	| 'idp_create'
-	| 'idp_update'
-	| 'idp_disable'
-	| 'idp_enable'
-	| 'idp_session_revalidated'
-	| 'idp_session_revoked'
-	| 'idp_session_revalidation_failed'
-	| 'idp_logout_initiated'
-	| 'idp_backchannel_logout'
-	| 'idp_disconnect'
-	| 'idp_role_mapped'
-	| 'idp_role_mapping_failed'
-	| 'project_create'
-	| 'project_update'
-	| 'project_secret_change'
-	| 'mail_template_change'
-	| 'tenant_config_change'
-	| 'person_invite'
-	| 'backup_code_generated'
-	| 'backup_code_used'
-	| 'backup_code_regenerated'
-	| 'email_otp_sent'
-	| 'mfa_enrollment_required'
-	| 'mfa_reset'
-	| 'session_expired_idle'
-	| 'session_policy_applied'
-	| 'auth_policy_change'
-	| 'custom_role_change'
-	| 'unusual_login_detected'
-	| 'step_up_required'
-	| 'workload_auth_success'
-	| 'workload_auth_failure'
-	| 'workload_identity_apply'
-	| 'workload_identity_disable'
+/** Every value also needs a migration adding it to the `auth_log_type` enum; authLogTypes.test.ts checks that. */
+export const authActionTypes = [
+	'login',
+	'create_session_token',
+	'idp_login',
+	'password_reset_init',
+	'password_reset',
+	'password_change',
+	'email_change',
+	'email_verify_init',
+	'email_verify_complete',
+	'email_change_init',
+	'email_change_complete',
+	'2fa_disable',
+	'2fa_enable',
+	'passwordless_login_init',
+	'passwordless_login_exchange',
+	'passwordless_login',
+	'person_disable',
+	'person_enable',
+	'sign_out',
+	'session_revoked_by_user',
+	'forced_sign_out',
+	'global_role_grant',
+	'global_role_revoke',
+	'project_membership_create',
+	'project_membership_update',
+	'project_membership_remove',
+	'api_key_create',
+	'api_key_disable',
+	'idp_create',
+	'idp_update',
+	'idp_disable',
+	'idp_enable',
+	'idp_session_revalidated',
+	'idp_session_revoked',
+	'idp_session_revalidation_failed',
+	'idp_logout_initiated',
+	'idp_backchannel_logout',
+	'idp_disconnect',
+	'idp_role_mapped',
+	'idp_role_mapping_failed',
+	'project_create',
+	'project_update',
+	'project_secret_change',
+	'mail_template_change',
+	'tenant_config_change',
+	'person_invite',
+	'backup_code_generated',
+	'backup_code_used',
+	'backup_code_regenerated',
+	'email_otp_sent',
+	'mfa_enrollment_required',
+	'mfa_reset',
+	'session_expired_idle',
+	'session_policy_applied',
+	'auth_policy_change',
+	'custom_role_change',
+	'unusual_login_detected',
+	'step_up_required',
+	'workload_auth_success',
+	'workload_auth_failure',
+	'workload_identity_apply',
+	'workload_identity_disable',
+] as const
+
+export type AuthActionType = typeof authActionTypes[number]

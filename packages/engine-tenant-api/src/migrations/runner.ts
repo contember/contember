@@ -78,6 +78,7 @@ import _20261106120500configanomalymissingsignal from './2026-11-06-120500-confi
 import _20261106120600configpasswordlessuniformresponse from './2026-11-06-120600-config-passwordless-uniform-response.js'
 import _20261218120000workloadidentity from './2026-12-18-120000-workload-identity.js'
 import _20261218120010workloadidentityauthlogtypes from './2026-12-18-120010-workload-identity-auth-log-types.js'
+import _20261229120000idpdisconnectauthlog from './2026-12-29-120000-idp-disconnect-auth-log.js'
 import snapshot from './snapshot.js'
 import { computeTokenHash, Providers } from '../model/index.js'
 import { Logger } from '@contember/logger'
@@ -179,6 +180,7 @@ const migrations = {
 	'2026-11-06-120600-config-passwordless-uniform-response': _20261106120600configpasswordlessuniformresponse,
 	'2026-12-18-120000-workload-identity': _20261218120000workloadidentity,
 	'2026-12-18-120010-workload-identity-auth-log-types': _20261218120010workloadidentityauthlogtypes,
+	'2026-12-29-120000-idp-disconnect-auth-log': _20261229120000idpdisconnectauthlog,
 }
 
 export class TenantMigrationsRunner {

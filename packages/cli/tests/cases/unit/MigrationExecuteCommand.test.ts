@@ -40,6 +40,7 @@ describe('MigrationExecuteCommand', () => {
 				requireConfirmation: false,
 				useSnapshot: false,
 				onEnvelopeCoverage: expect.any(Function),
+				onUncheckedStateChanges: expect.any(Function),
 			},
 		])
 	})
@@ -58,6 +59,7 @@ describe('MigrationExecuteCommand', () => {
 				requireConfirmation: false,
 				useSnapshot: true,
 				onEnvelopeCoverage: expect.any(Function),
+				onUncheckedStateChanges: expect.any(Function),
 			},
 		])
 	})
@@ -74,5 +76,18 @@ describe('MigrationExecuteCommand', () => {
 		expect(await command.run(['--json', '--yes'], output)).toBe(0)
 		expect(JSON.parse(stdout.text)).toStrictEqual({ status: 'completed', until: null, envelopeCoverage })
 		expect(stderr.text).toBe('')
+	})
+
+	test('carries the state changes it could not check in the JSON payload', async () => {
+		const command = new MigrationExecuteCommand({
+			execute: async options => {
+				options.onUncheckedStateChanges?.(['2025-01-01-000001-rights'])
+				return true
+			},
+		})
+		const { output, stdout } = createTestOutput()
+
+		expect(await command.run(['--json', '--yes'], output)).toBe(0)
+		expect(JSON.parse(stdout.text)).toMatchObject({ uncheckedStateChanges: ['2025-01-01-000001-rights'] })
 	})
 })

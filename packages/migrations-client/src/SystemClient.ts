@@ -1,6 +1,7 @@
 import { GraphQlClient } from '@contember/graphql-client'
 import { ExecutedMigration, ExecutedMigrationInfo } from './migrations.js'
-import { SchemaState } from './SchemaStateManager.js'
+import { SchemaState, SchemaStateManager } from './SchemaStateManager.js'
+import { emptySchema, schemaType } from '@contember/schema-utils'
 
 export type MigrateError = {
 	readonly code: MigrateErrorCode
@@ -141,6 +142,13 @@ mutation($version: String!, $modification: MigrationModification!) {
 		if (!result.ok) {
 			throw result.error?.developerMessage
 		}
+	}
+
+	/** ACL, validation, actions and settings stored on the server. */
+	public async getSchemaState(): Promise<SchemaState> {
+		const { schema } = await this.apiClient.execute<{ schema: object }>(`query { schema }`, {})
+		// The model may come from a newer engine and is not needed here.
+		return SchemaStateManager.schemaStateFromSchema(schemaType({ ...schema, model: emptySchema.model }))
 	}
 
 	public async listExecutedMigrations(): Promise<ExecutedMigrationInfo[]> {

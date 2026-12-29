@@ -59,6 +59,12 @@ class TransportSystemClient extends SystemClient {
 		return this.execute(() => this.inner.migrationModify(...args))
 	}
 
+	public override getSchemaState(
+		...args: Parameters<SystemClient['getSchemaState']>
+	): ReturnType<SystemClient['getSchemaState']> {
+		return this.execute(() => this.inner.getSchemaState(...args))
+	}
+
 	public override listExecutedMigrations(
 		...args: Parameters<SystemClient['listExecutedMigrations']>
 	): ReturnType<SystemClient['listExecutedMigrations']> {

@@ -1,5 +1,6 @@
 import { MigrationPrinter } from './MigrationPrinter.js'
 import {
+	changesSchemaState,
 	isSchemaMigration,
 	MigrateErrorCode,
 	MigrationExecutor,
@@ -12,6 +13,8 @@ import {
 import { MigrationsStatusFacade } from './MigrationsStatusFacade.js'
 import { MigrationSnapshotFacade } from './MigrationSnapshotFacade.js'
 import { MigrationVersionHelper } from '@contember/engine-common'
+import { deepCompare } from '@contember/schema-utils'
+import type { SchemaLoader } from '../schema/SchemaLoader.js'
 import { SystemClientProvider } from '../SystemClientProvider.js'
 import { TenantClientProvider } from '../TenantClientProvider.js'
 import { RemoteProjectProvider } from '../project/RemoteProjectProvider.js'
@@ -39,6 +42,7 @@ export class MigrationExecutionFacade {
 		private readonly schemaStateManager: SchemaStateManager,
 		private readonly migrationSnapshotFacade: MigrationSnapshotFacade,
 		private readonly undefinedActionsVariablesChecker: UndefinedActionsVariablesChecker,
+		private readonly schemaLoader: SchemaLoader,
 		private readonly output: Output = new Output(),
 	) {
 	}
@@ -51,6 +55,7 @@ export class MigrationExecutionFacade {
 		useSnapshot = true,
 		onConfirmed,
 		onEnvelopeCoverage,
+		onUncheckedStateChanges,
 	}: {
 		requireConfirmation: boolean | ((migrations: MigrationToExecuteOkStatus[]) => boolean)
 		force?: boolean
@@ -60,22 +65,22 @@ export class MigrationExecutionFacade {
 		onConfirmed?: () => void
 		/** Receives the workload envelope coverage check, so a command can put it into its `--json` payload. */
 		onEnvelopeCoverage?: (result: EnvelopeCoverageResult) => void
+		/** Receives the migrations whose changes state/ overrides and maybe lacks, when the project schema did not load for the check. */
+		onUncheckedStateChanges?: (migrations: string[]) => void
 	}): Promise<boolean> => {
 		const project = this.projectProvider.get()
 		const stateMode = await this.schemaStateManager.isStateMode()
-		let schemaState = stateMode ? await this.schemaStateManager.readState() : undefined
+		const schemaState = stateMode ? await this.schemaStateManager.readState() : undefined
+		// An older target never moves the state on its own, only together with the migrations it runs.
+		const mayUpdateStateOnly = schemaState !== undefined && !until
 		const localMigrations = await this.migrationStatusFacade.getLocalMigrationFiles()
 
-		// The state files always reflect the latest schema. When migrating to an older version, that
-		// state may reference parts of the model that don't exist yet, so skip it rather than push an
-		// inconsistent overlay. Run `migrations execute` without `--until` to sync the schema state.
 		if (until && schemaState) {
 			this.output.warn(
-				'Warning: schema state was not applied because --until targets a specific migration; the state files reflect the latest schema. Run "migrations execute" without --until to sync it.',
+				'Warning: the state files reflect the latest schema. With --until, they are not applied in full while migrations remain: rights that need a later migration are left out, validation, actions and settings stay as they are. Run "migrations execute" without --until to sync them.',
 			)
-			schemaState = undefined
 		}
-		if (localMigrations.length === 0 && !schemaState) {
+		if (localMigrations.length === 0 && !mayUpdateStateOnly) {
 			this.output.info('No migrations to execute')
 			return false
 		}
@@ -86,7 +91,7 @@ export class MigrationExecutionFacade {
 			migrationsToConfirm = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 				: status.migrationsToExecute
-			if (migrationsToConfirm.length === 0 && !schemaState) {
+			if (migrationsToConfirm.length === 0 && !mayUpdateStateOnly) {
 				this.output.info('No migrations to execute')
 				return false
 			}
@@ -94,6 +99,9 @@ export class MigrationExecutionFacade {
 				this.output.info('Will execute following migrations:')
 				migrationsToConfirm.forEach(it => this.output.info(it.name))
 			}
+		}
+		if (schemaState) {
+			await this.assertNoLostStateChange(migrationsToConfirm, schemaState, onUncheckedStateChanges)
 		}
 		if (schemaState && localMigrations.length === 0) {
 			this.output.info('Will update schema state')
@@ -148,19 +156,23 @@ export class MigrationExecutionFacade {
 		let migrations = until
 			? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 			: status.migrationsToExecute
-		if (schemaState && migrations.length === 0) {
+		if (mayUpdateStateOnly && migrations.length === 0) {
 			this.output.info('Updating schema state')
 		}
 		if (snapshot) {
 			this.output.info(`Will bootstrap from snapshot (${snapshot.covers.length} migrations up to ${snapshot.version})`)
 		}
-		if (migrations.length === 0 && !schemaState && !snapshot) {
+		if (migrations.length === 0 && !mayUpdateStateOnly && !snapshot) {
 			this.output.info('No pending migrations to execute')
 			return false
 		}
 
+		const isEmptyProject = !status.allMigrations.some(it => 'executedMigration' in it)
+		let isSnapshotApplied = false
 		if (snapshot) {
-			await this.applySnapshot(snapshot, schemaState)
+			// The state is of the latest model. With migrations after the snapshot it is pushed with them, once the model has what it names.
+			const isLatest = status.migrationsToExecute.every(it => it.version <= snapshot.version)
+			isSnapshotApplied = await this.applySnapshot(snapshot, isLatest ? schemaState : undefined)
 			status = await this.migrationStatusFacade.resolveMigrationsStatus({ force })
 			migrations = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
@@ -173,6 +185,8 @@ export class MigrationExecutionFacade {
 				client: this.systemClientProvider.get(),
 				migrations,
 				schemaState,
+				laterMigrations: status.migrationsToExecute.slice(migrations.length),
+				isReplay: isEmptyProject && !isSnapshotApplied,
 				contentMigrationFactoryArgs: {
 					apiToken,
 					apiBaseUrl: project.endpoint,
@@ -198,6 +212,45 @@ export class MigrationExecutionFacade {
 			async () => (await this.schemaVersionBuilder.buildSchema(until ? MigrationVersionHelper.extractVersion(until) : undefined)).actions,
 		)
 		return true
+	}
+
+	/**
+	 * The state files override what migrations do to ACL, validation, actions and settings. A branch started before the switch to
+	 * schema state mode still brings such migrations; unless state/ was regenerated after the merge, their change would be lost.
+	 */
+	private async assertNoLostStateChange(
+		migrations: MigrationToExecuteOkStatus[],
+		schemaState: SchemaState,
+		onUnchecked?: (migrations: string[]) => void,
+	): Promise<void> {
+		const overridden: string[] = []
+		for (const { name, localMigration } of migrations) {
+			if (changesSchemaState(await localMigration.getContent())) {
+				overridden.push(name)
+			}
+		}
+		if (overridden.length === 0) {
+			return
+		}
+		let projectState: SchemaState
+		try {
+			projectState = SchemaStateManager.schemaStateFromSchema(await this.schemaLoader.loadSchema())
+		} catch (e) {
+			this.output.warn(
+				`Warning: pending migrations change ACL, validation, actions or settings, which the state/ files override: ${overridden.join(', ')}.`
+					+ ` Could not check that state/ contains their changes, because the project schema did not load: ${e instanceof Error ? e.message : e}`,
+			)
+			onUnchecked?.(overridden)
+			return
+		}
+		// Compared as the JSON the files hold, where an undefined property does not exist.
+		if (deepCompare(JSON.parse(JSON.stringify(projectState)), schemaState, [], () => null).length > 0) {
+			throw new CliError(
+				'The state/ files do not match the project schema, and they override the changes of ACL, validation, actions or settings'
+					+ ` in pending migrations: ${overridden.join(', ')}. Run "migrations:diff <name>" to update state/, then execute again.`,
+				{ code: 'SCHEMA_STATE_OUTDATED', exitCode: ExitCode.InputError },
+			)
+		}
 	}
 
 	/**
@@ -257,7 +310,8 @@ export class MigrationExecutionFacade {
 		return snapshot
 	}
 
-	private async applySnapshot(snapshot: SnapshotFile, schemaState?: SchemaState): Promise<void> {
+	/** False when the project is not empty any more, so the snapshot was not applied. */
+	private async applySnapshot(snapshot: SnapshotFile, schemaState?: SchemaState): Promise<boolean> {
 		this.output.info(`Bootstrapping from snapshot (collapses ${snapshot.covers.length} migrations up to ${snapshot.version})`)
 		if (snapshot.contentMigrations.length > 0) {
 			this.output.warn(
@@ -273,11 +327,12 @@ export class MigrationExecutionFacade {
 				// concurrent execute on a fresh database). Fall back to a normal replay rather than
 				// crashing — the subsequent status resolution will pick up whatever is left to run.
 				this.output.warn('Snapshot skipped: the project is no longer empty. Falling back to a full replay.')
-				return
+				return false
 			}
 			throw e
 		}
 		this.output.info('Snapshot applied')
+		return true
 	}
 }
 

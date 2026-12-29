@@ -41,6 +41,7 @@ export class MigrationExecuteCommand extends Command<Args, Options> {
 		const until = input.getOption('until')
 
 		let envelopeCoverage: EnvelopeCoverageResult | null = null
+		const uncheckedStateChanges: string[] = []
 		const changed = await this.migrationExecutorFacade.execute({
 			force,
 			until,
@@ -49,8 +50,16 @@ export class MigrationExecuteCommand extends Command<Args, Options> {
 			onEnvelopeCoverage: result => {
 				envelopeCoverage = result
 			},
+			onUncheckedStateChanges: migrations => {
+				uncheckedStateChanges.push(...migrations)
+			},
 		})
-		const result = { status: changed ? 'completed' : 'noop', until: until ?? null, envelopeCoverage }
+		const result = {
+			status: changed ? 'completed' : 'noop',
+			until: until ?? null,
+			envelopeCoverage,
+			...(uncheckedStateChanges.length > 0 ? { uncheckedStateChanges } : {}),
+		}
 		output.data(result, {
 			human: value => value.status === 'completed' ? 'Migrations executed' : 'No migrations to execute',
 			quiet: value => value.status,

@@ -29,7 +29,7 @@ import {
 } from '@contember/migrations-client'
 import { emptySchema } from '@contember/schema-utils'
 import { c, createSchema } from '@contember/schema-definition'
-import { calculateMigrationChecksum } from '@contember/schema-migrations'
+import { calculateMigrationChecksum, Migration, updateAclSchemaModification } from '@contember/schema-migrations'
 import { CliError, ExitCode } from '@contember/cli-common'
 import { MigrationExecutionFacade } from '../../../src/lib/migrations/MigrationExecutionFacade.js'
 import { MigrationPrinter } from '../../../src/lib/migrations/MigrationPrinter.js'
@@ -53,8 +53,8 @@ type Event =
 	| { type: 'list-executed' }
 	| { type: 'snapshot-lookup' }
 	| { type: 'snapshot-build' }
-	| { type: 'snapshot-apply' }
-	| { type: 'execute-migrations'; schemaState: SchemaState | undefined }
+	| { type: 'snapshot-apply'; schemaState: SchemaState | undefined }
+	| { type: 'execute-migrations'; schemaState: SchemaState | undefined; later: string[]; isReplay: boolean | undefined }
 	| { type: 'list-variables' }
 
 class RecordingSystemClient extends SystemClient {
@@ -87,9 +87,8 @@ class RecordingSystemClient extends SystemClient {
 		return this.executedMigrations
 	}
 
-	override async migrateFromSnapshot(...args: Parameters<SystemClient['migrateFromSnapshot']>): Promise<void> {
-		void args
-		this.events.push({ type: 'snapshot-apply' })
+	override async migrateFromSnapshot(...[, schemaState]: Parameters<SystemClient['migrateFromSnapshot']>): Promise<void> {
+		this.events.push({ type: 'snapshot-apply', schemaState })
 		if (this.rejection) {
 			throw [this.rejection]
 		}
@@ -138,7 +137,12 @@ class RecordingMigrationExecutor extends MigrationExecutor {
 	}
 
 	override async executeMigrations(args: Parameters<MigrationExecutor['executeMigrations']>[0]): Promise<void> {
-		this.events.push({ type: 'execute-migrations', schemaState: args.schemaState })
+		this.events.push({
+			type: 'execute-migrations',
+			schemaState: args.schemaState,
+			later: (args.laterMigrations ?? []).map(it => it.name),
+			isReplay: args.isReplay,
+		})
 		await args.client.migrate([])
 	}
 }
@@ -198,6 +202,7 @@ const createHarness = async (
 		answers = [],
 		targets = {},
 		rejection,
+		loadSchema = async () => emptySchema,
 	}: {
 		state?: boolean
 		migration?: boolean
@@ -208,6 +213,7 @@ const createHarness = async (
 		answers?: readonly string[]
 		targets?: Actions.Schema['targets']
 		rejection?: MigrateError
+		loadSchema?: () => Promise<Schema>
 	} = {},
 ) => {
 	const events: Event[] = []
@@ -294,9 +300,10 @@ const createHarness = async (
 				return []
 			},
 		})),
+		{ loadSchema },
 		io.output,
 	)
-	return { events, facade, io, tenantClient, stateManager }
+	return { events, facade, io, tenantClient, stateManager, filesManager, snapshotFacade }
 }
 
 test('non-interactive state-only execution refuses before any mutation or request', async () => {
@@ -463,6 +470,80 @@ test('warns after executing migrations whose webhook target references an undefi
 		'Warning: webhook target hook references undefined variables: TOKEN. '
 			+ 'Its events wait until they are set (actions set-variables, or the engine environment).',
 	)
+})
+
+const withRole: Schema = { ...emptySchema, acl: { roles: { editor: { variables: {}, stages: '*', entities: {} } } } }
+
+const writeMigration = async (filesManager: MigrationFilesManager, name: string, modifications: Migration.Modification[]) => {
+	await filesManager.createDirIfNotExist()
+	await filesManager.createFile(JSON.stringify({ formatVersion: VERSION_LATEST, modifications }), name)
+}
+const rightsMigration = '2024-01-02-120000-rights'
+const writeRightsMigration = (filesManager: MigrationFilesManager) =>
+	writeMigration(filesManager, rightsMigration, [updateAclSchemaModification.createModification({ schema: withRole.acl })])
+
+test('refuses a pending rights migration whose change is not in the state files, before any mutation', async () => {
+	const { facade, events, filesManager } = await createHarness({ state: true, loadSchema: async () => withRole })
+	await writeRightsMigration(filesManager)
+
+	const error = await facade.execute({ requireConfirmation: false }).then(() => null, (reason: unknown) => reason)
+
+	expect(error instanceof CliError ? error.code : null).toBe('SCHEMA_STATE_OUTDATED')
+	expect(error instanceof CliError ? error.message : null).toContain(rightsMigration)
+	expect(events).toStrictEqual([{ type: 'list-executed' }])
+})
+
+test('executes a pending rights migration when the state files match the project schema', async () => {
+	const { facade, events, filesManager, stateManager } = await createHarness({ state: true, loadSchema: async () => withRole })
+	await writeRightsMigration(filesManager)
+	await stateManager.extractState(withRole)
+
+	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
+	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: withRole.acl }, isReplay: true })
+})
+
+test('a rights migration that cannot be checked runs, and is reported to the caller', async () => {
+	const { facade, io, filesManager } = await createHarness({
+		state: true,
+		loadSchema: () => Promise.reject(new Error('Cannot find module')),
+	})
+	await writeRightsMigration(filesManager)
+	const unchecked: string[][] = []
+
+	expect(await facade.execute({ requireConfirmation: false, onUncheckedStateChanges: it => unchecked.push(it) })).toBe(true)
+	expect(unchecked).toStrictEqual([[rightsMigration]])
+	expect(io.stderr.text).toContain('Cannot find module')
+})
+
+test('without schema state mode, a rights migration never loads the project schema', async () => {
+	const { facade, events, filesManager } = await createHarness({ loadSchema: () => Promise.reject(new Error('must not load')) })
+	await writeRightsMigration(filesManager)
+
+	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
+	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: undefined })
+})
+
+test('the state goes with the snapshot only when no migration follows it', async () => {
+	const { facade, events, filesManager, snapshotFacade } = await createHarness({ state: true, migration: true })
+	await snapshotFacade.write(await snapshotFacade.prepare())
+	await facade.execute({ requireConfirmation: false })
+	expect(events.find(it => it.type === 'snapshot-apply')).toMatchObject({ schemaState: { acl: emptySchema.acl } })
+
+	events.splice(0)
+	await writeMigration(filesManager, '2024-01-02-120000-enum', [{ modification: 'createEnum', enumName: 'status', values: ['a'] }])
+	await facade.execute({ requireConfirmation: false })
+	expect(events.find(it => it.type === 'snapshot-apply')).toMatchObject({ schemaState: undefined })
+	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: emptySchema.acl }, isReplay: false })
+})
+
+test('--until names the migrations left out, and alone does not push the state', async () => {
+	const { facade, events, filesManager } = await createHarness({ state: true, migration: true })
+	await writeMigration(filesManager, '2024-01-02-120000-enum', [{ modification: 'createEnum', enumName: 'status', values: ['a'] }])
+
+	expect(await facade.execute({ requireConfirmation: false, until: '2024-01-01-120000' })).toBe(true)
+	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ later: ['2024-01-02-120000-enum'] })
+
+	expect(await facade.execute({ requireConfirmation: false, until: '2023-01-01-120000' })).toBe(false)
 })
 
 const syncTrust: RemoteWorkloadIdentityTrust = {

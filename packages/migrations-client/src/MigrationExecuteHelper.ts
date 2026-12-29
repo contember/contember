@@ -1,8 +1,10 @@
 import { MigrationToExecuteOkStatus } from './migrations.js'
-import { ContentMigrationFactoryArgs, ResolvedMigrationContent } from './MigrationFile.js'
 import { assertNever } from './utils/assertNever.js'
 import { SystemClient } from './SystemClient.js'
-import { SchemaState } from './SchemaStateManager.js'
+import { SchemaState, SchemaStateManager } from './SchemaStateManager.js'
+import { createDataMigrationState } from './DataMigrationState.js'
+import { changesSchemaState, ContentMigrationFactoryArgs, isSchemaMigration, ResolvedMigrationContent } from './MigrationFile.js'
+import { emptySchema } from '@contember/schema-utils'
 
 export class MigrationExecutor {
 	async executeMigrations({
@@ -11,6 +13,8 @@ export class MigrationExecutor {
 		contentMigrationFactoryArgs,
 		force,
 		schemaState,
+		laterMigrations = [],
+		isReplay = false,
 		log = () => null,
 	}: {
 		client: SystemClient
@@ -18,7 +22,12 @@ export class MigrationExecutor {
 		contentMigrationFactoryArgs: Omit<ContentMigrationFactoryArgs, 'migration'>
 		log: (message: string) => void
 		force?: boolean
+		/** The latest one; of a model that `migrations` followed by `laterMigrations` lead to. */
 		schemaState?: SchemaState
+		/** Pending migrations that this run leaves out. */
+		laterMigrations?: MigrationToExecuteOkStatus[]
+		/** The project was empty and `migrations` replay its whole history. */
+		isReplay?: boolean
 	}): Promise<void> {
 		if (migrations.length === 0 && !schemaState) {
 			return
@@ -68,9 +77,35 @@ export class MigrationExecutor {
 			log('Executing...')
 		}
 
-		for (const migration of migrations) {
+		const { schemaVersionBuilder } = contentMigrationFactoryArgs
+		let current: SchemaState | undefined
+		let isStatePushed = false
+		/** The state for the model that the server has before `remaining` run. Sent in the same call as the migrations leading to it. */
+		const resolveStateBefore = async (remaining: MigrationToExecuteOkStatus[]): Promise<SchemaState | undefined> => {
+			if (!schemaState || (isStatePushed && !migrationsToRun.some(isSchemaMigration))) {
+				return undefined
+			}
+			if (isReplay && await someChangesSchemaState(remaining)) {
+				// Up to the last migration that changes the rights, a replayed history has the rights of its time.
+				return undefined
+			}
+			const replayed = await schemaVersionBuilder.buildSchemaUntil(remaining[0].version)
+			if (!isReplay) {
+				current ??= await client.getSchemaState()
+			}
+			isStatePushed = true
+			return createDataMigrationState({
+				target: schemaState,
+				current: current ?? { ...SchemaStateManager.schemaStateFromSchema(replayed), acl: emptySchema.acl },
+				model: replayed.model,
+				targetModel: (await schemaVersionBuilder.buildSchema()).model,
+			})
+		}
+
+		for (const [index, migration] of migrations.entries()) {
 			const migrationContent = await migration.localMigration.getContent()
 			if (migrationContent.type === 'factory') {
+				batchSchemaState = await resolveStateBefore([...migrations.slice(index), ...laterMigrations])
 				await executeMigrations()
 				const result = await migrationContent.factory({
 					...contentMigrationFactoryArgs,
@@ -82,10 +117,19 @@ export class MigrationExecutor {
 				migrationsToRun.push(migrationContent)
 			}
 		}
-		batchSchemaState = schemaState
+		batchSchemaState = laterMigrations.length > 0 ? await resolveStateBefore(laterMigrations) : schemaState
 		await executeMigrations()
 		if (migrations.length > 0) {
 			log('Migration executed')
 		}
 	}
+}
+
+const someChangesSchemaState = async (migrations: MigrationToExecuteOkStatus[]): Promise<boolean> => {
+	for (const { localMigration } of migrations) {
+		if (changesSchemaState(await localMigration.getContent())) {
+			return true
+		}
+	}
+	return false
 }

@@ -7,6 +7,7 @@ import { Workspace } from '../../lib/workspace/Workspace.js'
 import { RemoteProjectProvider } from '../../lib/project/RemoteProjectProvider.js'
 import { RemoteProjectResolver } from '../../lib/project/RemoteProjectResolver.js'
 import { promptConfirm } from '../../lib/prompt/index.js'
+import type { LateRights } from '@contember/migrations-client'
 import type { EnvelopeCoverageResult } from '../../lib/tenant/workloadIdentity/envelopeCoverage.js'
 
 type Args = {
@@ -31,6 +32,10 @@ export interface DeployResult {
 	adminDeployed: boolean
 	/** Workload envelope rules the deployed schema leaves uncovered; `null` when no migration step ran the check. */
 	envelopeCoverage: EnvelopeCoverageResult | null
+	/** Migrations whose changes the state/ files override and maybe lack; only when that could not be checked. */
+	uncheckedStateChanges?: string[]
+	/** Function migrations that ran before `admin` got some of its rights, in schema state mode. */
+	lateRights?: LateRights[]
 }
 
 export class DeployCommand extends Command<Args, Options> {
@@ -101,6 +106,8 @@ export class DeployCommand extends Command<Args, Options> {
 		let migrationsConfirmed = false
 		let migrationsDeployed = false
 		let envelopeCoverage: EnvelopeCoverageResult | null = null
+		const uncheckedStateChanges: string[] = []
+		const lateRights: LateRights[] = []
 		if (deployMigration) {
 			migrationsDeployed = await this.migrationExecutionFacade.execute({
 				force: false,
@@ -112,6 +119,12 @@ export class DeployCommand extends Command<Args, Options> {
 				},
 				onEnvelopeCoverage: result => {
 					envelopeCoverage = result
+				},
+				onUncheckedStateChanges: migrations => {
+					uncheckedStateChanges.push(...migrations)
+				},
+				onLateRights: it => {
+					lateRights.push(...it)
 				},
 			})
 		}
@@ -149,6 +162,8 @@ export class DeployCommand extends Command<Args, Options> {
 			migrationsDeployed,
 			adminDeployed,
 			envelopeCoverage,
+			...(uncheckedStateChanges.length > 0 ? { uncheckedStateChanges } : {}),
+			...(lateRights.length > 0 ? { lateRights } : {}),
 		}
 		output.data(
 			deployResult,

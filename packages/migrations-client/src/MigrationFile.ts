@@ -1,4 +1,4 @@
-import { Migration } from '@contember/schema-migrations'
+import { getSchemaStatePart, Migration, SchemaStatePart } from '@contember/schema-migrations'
 import { JSONObject } from './utils/json.js'
 import { SchemaVersionBuilder } from './SchemaVersionBuilder.js'
 
@@ -12,6 +12,10 @@ export interface MigrationFile {
 
 export const isSchemaMigration = (content: MigrationContent): content is SchemaMigration =>
 	typeof content !== 'function' && 'modifications' in content
+
+/** The parts of the schema that the migration changes and the state files override in schema state mode. */
+export const getChangedStateParts = (content: MigrationContent): SchemaStatePart[] =>
+	isSchemaMigration(content) ? [...new Set(content.modifications.flatMap(it => getSchemaStatePart(it) ?? []))] : []
 
 export type ResolvedMigrationContent =
 	| SchemaMigration

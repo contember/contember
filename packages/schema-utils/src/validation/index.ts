@@ -1,4 +1,5 @@
 export * from './AclValidator.js'
+export * from './ActionsValidator.js'
 export * from './ModelValidator.js'
 export * from './ValidationValidator.js'
 export * from './errors.js'

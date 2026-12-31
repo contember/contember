@@ -1,8 +1,10 @@
 import {
 	calculateMigrationChecksum,
+	isSchemaStateModification,
 	Migration,
 	MigrationDescriber,
 	MigrationVersionHelper,
+	ModificationDescriptionResult,
 	SchemaUpdateError,
 	validateAddedSql,
 } from '@contember/schema-migrations'
@@ -13,7 +15,14 @@ import { Stage } from '../dtos/index.js'
 import { DatabaseContext } from '../database/index.js'
 import { ExecutedMigrationsResolver } from './ExecutedMigrationsResolver.js'
 import { MigrateErrorCode } from '../../schema/index.js'
-import { calculateSchemaChecksum, emptySchema, SchemaValidator, SchemaValidatorSkippedErrors, ValidationError } from '@contember/schema-utils'
+import {
+	calculateSchemaChecksum,
+	emptySchema,
+	restrictSchemaToModel,
+	SchemaValidator,
+	SchemaValidatorSkippedErrors,
+	ValidationError,
+} from '@contember/schema-utils'
 import { MigrationsDatabaseMetadataResolverStoreFactory, SchemaDatabaseMetadataResolverStore } from '../metadata/index.js'
 import { ContentMigrationQuery, MigrationInput, SchemaStateInput } from './MigrationInput.js'
 import { ContentQueryExecutor } from '../dependencies/index.js'
@@ -52,7 +61,8 @@ export class ProjectMigrator {
 			return
 		}
 		const schemaWithMeta = await this.schemaProvider.fetch({ db })
-		let schema = schemaWithMeta.schema
+		// The state replaces the rights and nothing before that reads them, so no migration has to fit them or keep them valid.
+		let schema = schemaState ? { ...schemaWithMeta.schema, acl: emptySchema.acl } : schemaWithMeta.schema
 		let id = schemaWithMeta.meta.id
 
 		// Validated in the order they run: in any other order the checked schema is not the one saved.
@@ -61,7 +71,7 @@ export class ProjectMigrator {
 			schema,
 			schemaWithMeta.meta.version ?? null,
 			[...migrationsToExecute].sort((a, b) => a.version.localeCompare(b.version)),
-			{ ignoreOrder, skipExecuted },
+			{ ignoreOrder, skipExecuted, schemaState },
 		)
 
 		if (sorted.length === 0 && !schemaState) {
@@ -75,6 +85,10 @@ export class ProjectMigrator {
 				const formatVersion = migration.formatVersion
 
 				for (const modification of migration.modifications) {
+					if (schemaState && isSchemaStateModification(modification)) {
+						schema = this.describeOverridden(schema, modification, formatVersion)?.schema ?? schema
+						continue
+					}
 					;[schema] = await this.applyModification(
 						db.client,
 						stages,
@@ -90,12 +104,14 @@ export class ProjectMigrator {
 				if (!id) {
 					throw new FailedContentMigrationError(migration.version, `Cannot execute content migration without schema`)
 				}
+				// Until the state is applied, triggers and validation may still name a field removed by a migration above.
+				const contentSchema = schemaState ? restrictSchemaToModel(schema) : schema
 				for (const query of migration.queries) {
 					await this.executeContentMigration({
 						version: migration.version,
 						query,
 						db,
-						schema,
+						schema: contentSchema,
 						schemaMeta: { id },
 						stages,
 						databaseMetadata: await metadataStore.getMetadata(db.client.schema),
@@ -115,22 +131,8 @@ export class ProjectMigrator {
 			: schemaWithMeta.meta.version
 
 		if (schemaState) {
-			schema = {
-				...schema,
-				acl: schemaState.acl as Schema['acl'],
-				validation: schemaState.validation as Schema['validation'],
-				actions: schemaState.actions as Schema['actions'],
-				settings: schemaState.settings as Schema['settings'],
-			}
-			// Client-supplied state is otherwise saved blindly; validate it as the normal migration flow would.
-			const errors = SchemaValidator.validate(schema)
-			if (errors.length > 0) {
-				throw new InvalidSchemaError(
-					latestVersion ?? '(schema state)',
-					'Schema state is invalid: \n'
-						+ errors.map(it => `${it.path.join('.')}: [${it.code}] ${it.message}`).join('\n'),
-				)
-			}
+			// Validated in validateMigrations, before anything ran.
+			schema = applySchemaState(schema, schemaState)
 		}
 
 		if (!latestVersion) {
@@ -226,13 +228,12 @@ export class ProjectMigrator {
 		}
 
 		if (schemaState) {
-			schema = {
-				...schema,
-				acl: schemaState.acl as Schema['acl'],
-				validation: schemaState.validation as Schema['validation'],
-				actions: schemaState.actions as Schema['actions'],
-				settings: schemaState.settings as Schema['settings'],
-			}
+			const target = applySchemaState(schema, schemaState)
+			const restricted = restrictSchemaToModel(target)
+			assertValidSchemaState(restricted, latestVersion)
+			const isOfNewerModel = SchemaValidator.validate(target).length > 0
+			// A client can send the latest state while migrations are pending. Its rights then wait for them.
+			schema = isOfNewerModel ? { ...restricted, acl: emptySchema.acl } : target
 		}
 
 		await db.commandBus.execute(
@@ -286,9 +287,10 @@ export class ProjectMigrator {
 		schema: Schema,
 		version: string | null,
 		migrationsToExecute: readonly MigrationInput[],
-		{ ignoreOrder, skipExecuted }: {
+		{ ignoreOrder, skipExecuted, schemaState }: {
 			ignoreOrder: boolean
 			skipExecuted: boolean
+			schemaState?: SchemaStateInput
 		},
 	): Promise<readonly MigrationInput[]> {
 		const executedMigrations = await this.executedMigrationsResolver.getMigrations(db)
@@ -308,8 +310,11 @@ export class ProjectMigrator {
 				throw new MustFollowLatestMigrationError(migration.version, `Must follow latest executed migration ${version}`)
 			}
 			if (migration.type === 'schema') {
-				const described = rejectSchemaUpdateError(migration.version, () => this.migrationDescriber.describeModifications(schema, migration))
-				if (described.length === 0) {
+				const described = rejectSchemaUpdateError(
+					migration.version,
+					() => schemaState ? this.describeWithSchemaState(schema, migration) : this.migrationDescriber.describeModifications(schema, migration),
+				)
+				if (migration.modifications.length === 0) {
 					continue
 				}
 				skippedErrors = [
@@ -325,9 +330,9 @@ export class ProjectMigrator {
 				}
 				// Never filtered by skippedErrors: the migration that adds the SQL would carry its own waiver.
 				this.assertNoSqlErrors(migration.version, sqlErrors)
-				const latestModification = described[described.length - 1]
-				schema = latestModification.schema
-				const errors = SchemaValidator.validate(schema, skippedErrors)
+				schema = previousSchema
+				// The other parts are replaced by the state, so only the result has to be valid.
+				const errors = schemaState ? SchemaValidator.validateModel(schema.model, skippedErrors) : SchemaValidator.validate(schema, skippedErrors)
 				if (errors.length > 0) {
 					throw new InvalidSchemaError(
 						migration.version,
@@ -339,6 +344,10 @@ export class ProjectMigrator {
 
 			toExecute.push(migration)
 		}
+		if (schemaState) {
+			assertValidSchemaState(applySchemaState(schema, schemaState), toExecute[toExecute.length - 1]?.version ?? version ?? '(schema state)')
+			return toExecute
+		}
 		// intentionally not using skippedErrors here
 		const errors = SchemaValidator.validate(schema)
 		if (errors.length > 0) {
@@ -349,6 +358,33 @@ export class ProjectMigrator {
 			)
 		}
 		return toExecute
+	}
+
+	private describeWithSchemaState(schema: Schema, migration: Migration): ModificationDescriptionResult[] {
+		const result: ModificationDescriptionResult[] = []
+		for (const modification of migration.modifications) {
+			const described = isSchemaStateModification(modification)
+				? this.describeOverridden(schema, modification, migration.formatVersion)
+				: this.migrationDescriber.describeModification(schema, modification, { formatVersion: migration.formatVersion })
+			if (described) {
+				schema = described.schema
+				result.push(described)
+			}
+		}
+		return result
+	}
+
+	/**
+	 * A modification of a part that the schema state replaces. It was made against its branch, not the state on the server, so it
+	 * may not fit; null then. Validation and actions that fit apply to the content migrations of the same call.
+	 */
+	private describeOverridden(schema: Schema, modification: Migration.Modification, formatVersion: number): ModificationDescriptionResult | null {
+		try {
+			const described = this.migrationDescriber.describeModification(schema, modification, { formatVersion })
+			return { ...described, schema: { ...described.schema, acl: emptySchema.acl } }
+		} catch {
+			return null
+		}
 	}
 
 	private assertNoSqlErrors(version: string, errors: readonly ValidationError[]): void {
@@ -410,6 +446,24 @@ export class ProjectMigrator {
 			}
 			throw e
 		}
+	}
+}
+
+const applySchemaState = (schema: Schema, state: SchemaStateInput): Schema => ({
+	...schema,
+	acl: state.acl as Schema['acl'],
+	validation: state.validation as Schema['validation'],
+	actions: state.actions as Schema['actions'],
+	settings: state.settings as Schema['settings'],
+})
+
+const assertValidSchemaState = (schema: Schema, version: string): void => {
+	const errors = SchemaValidator.validate(schema)
+	if (errors.length > 0) {
+		throw new InvalidSchemaError(
+			version,
+			'Schema state is invalid: \n' + errors.map(it => `${it.path.join('.')}: [${it.code}] ${it.message}`).join('\n'),
+		)
 	}
 }
 

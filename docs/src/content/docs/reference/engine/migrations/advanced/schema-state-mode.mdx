@@ -2,7 +2,7 @@
 title: Schema state mode
 ---
 
-## <span className="version">Engine 2.1+</span> Schema state mode
+## <span className="version">Engine 2.2+</span> Schema state mode
 
 By default, **every** change to your schema produces a migration — including changes to ACL, validation rules, actions and settings. While this keeps a complete, ordered history of the model, it tends to be noisy for the non-model parts of the schema: a small tweak to an ACL predicate or a validation message generates a full migration file, and reviewing those diffs in a migration is awkward.
 
@@ -64,6 +64,15 @@ npm run contember migrations:init-state
 Enabling state mode on an existing project does not rewrite or remove your historical migrations. ACL/validation/actions/settings already captured in past migrations stay there as a baseline; from now on, further changes to those parts are reflected in the `state/` files instead of new migrations.
 :::
 
+Before you switch an existing project, check two things:
+
+- **Open branches.** A branch started before the switch still creates migrations that change ACL, validation, actions or settings, and the `state/` files override them. After such a branch is merged or rebased, run `migrations:diff` so that `state/` contains its change. While such a migration is pending and the part it changes differs between `state/` and your schema, `migrations:execute` refuses to run with `SCHEMA_STATE_OUTDATED`. It names the migrations and the first difference. A new project replays all migrations, so there it compares the files every time; your schema must not depend on the environment. If the CLI cannot load your schema from `api/index.ts` (for example in an image with migrations only), it cannot compare them; it warns and lists the migrations in `uncheckedStateChanges` of the `--json` output.
+- **Size.** The files hold the full current state, not changes. With many roles and entities, `acl.json` can have several megabytes, and the engine receives it on every `migrations:execute`. The engine's request limit (`CONTEMBER_HTTP_REQUEST_BODY_SIZE`) must allow it.
+
+:::caution
+Do not go back to a commit without the `state/` directory. The CLI then runs in the classic mode, and the server keeps the ACL, validation, actions and settings of the last state it received.
+:::
+
 #### Opting out for a new project
 
 If you prefer the classic behaviour where everything goes through migrations, create a migration **before** your first `migrations:diff` — for example a blank one:
@@ -90,6 +99,45 @@ Once enabled, the everyday commands take the `state/` directory into account aut
 
 `migrations:execute` sends the current contents of the `state/` directory to the server along with the migrations it runs. This means the server's ACL, validation, actions and settings are brought in line with your state files — even when there are no new migrations to execute, running `migrations:execute` will push state-only changes.
 
+With `--until`, while later migrations remain, the server does not get the state files yet. It keeps its rights, validation, actions and settings, without what names a removed or renamed entity or field. Run `migrations:execute` without `--until` to apply the full state.
+
+#### Function migrations
+
+A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) uses the Content API while the model is not yet the final one, and other users work with the project at the same time. Until the last migrations run, the project therefore keeps the ACL, validation, actions and settings it has on the server, with these changes:
+
+- What names a removed or renamed entity or field is left out, and so is what names a relation that now leads to another entity. A permission whose predicate cannot be evaluated is denied, never widened. A role with a variable of a removed entity may do nothing. Nobody except an `admin` or `content_admin` that your ACL does not define may refresh a new or recreated materialized view.
+- A view whose SQL changes in place keeps the rights it has, like a table whose data change. If its new content must not be visible under the old rights, deploy the rights first.
+- An `admin` role that the server does not define stays unrestricted, as before the run.
+
+**No role gets a new right before the end of the run, not even `admin`**, the role that function migrations usually work as. With an `admin` role defined in your ACL, a function therefore cannot work with an entity or a field that the same run creates, and it does not have a right that only the new `state/acl.json` gives. JSON content migrations run inside the engine without the ACL, so this does not apply to them.
+
+When the server already has some migrations, `migrations:execute` lists before it starts to which entities and fields `admin` lacks some of its rights while a function runs. It cannot know what a function will use, so it only warns. `--json` and `--quiet` print no warnings; with `--json` the result has the list in `lateRights`, but only after the run. `admin.stages` in the list means that it lacks a stage, `admin.variables` that its variables change. The list covers only `admin`; if your function uses another role, check it yourself.
+
+##### When to split a deploy
+
+If a function needs such a right, or a change of validation that is only in the new `state/validation.json`, deploy it in two parts:
+
+1. A version of the project with only the migrations before the function, and the `state/` files that `migrations:diff` makes for that version. If a later migration removes a field that the function reads, keep that field in this version, also in the rights.
+2. The function, the migrations after it and their `state/` files.
+
+Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split: there `admin` is unrestricted, and validation follows the migrations. When such a run fails, the next one keeps the validation of that moment; if a later function or JSON content migration needs it relaxed, start again with an empty project, or split the deploy when the project already has data.
+
+##### When a function fails
+
+`migrations:execute` ends with `FUNCTION_MIGRATION_FAILED` and lists what was executed and what was not:
+
+- The migrations before the function are applied and stay applied. The function, the migrations after it and the `state/` files are not, so nothing that a later migration removes is lost.
+- The project keeps the rights, validation, actions and settings it had, without what names a removed entity or field.
+- What the function already wrote stays. The next `migrations:execute` starts the function from its beginning, so write functions that can run again.
+
+If the cause was a missing right or validation, another attempt fails the same way. Deploy the first part described above: its migrations are already executed, so only its `state/` files are applied. Then deploy the second part.
+
+:::caution
+A function whose right depends on a condition does not have to fail. It sees only the rows that the current rights of `admin` allow, and it is recorded as executed. When a later migration removes the source data, split the deploy, or check in the function that it found all the rows.
+:::
+
+When all migrations replay on an empty project, the roles in your ACL have no rights until the last migrations run; `admin` and `content_admin` are unrestricted, as in a project without an ACL.
+
 #### `migrations:amend`
 
 `migrations:amend` works as before for model changes. With state mode enabled, it also refreshes the `state/` files from your current schema, so amending a migration keeps the non-model state in sync.
@@ -100,9 +148,9 @@ When state mode is active, the CLI:
 
 1. Builds the baseline schema from migrations as usual, then **overlays** the contents of the `state/` files on top of it (`acl`, `validation`, `actions`, `settings`). This overlaid schema is what diffs are computed against.
 2. Skips the ACL, validation, actions and settings *differs* when generating migrations (via `skipNonModelDiffers`), so those parts never end up as migration modifications.
-3. On execute, passes the state as a `schemaState` argument to the system API's `migrate` mutation. The server applies any migrations, then overrides the non-model parts of the resulting schema with the provided state before saving.
+3. On execute, passes the state as a `schemaState` argument to the system API's `migrate` mutation. The server applies any migrations, then overrides the non-model parts of the resulting schema with the provided state before saving. Only the model has to be valid after each migration; the whole schema is validated once, with the state applied.
 
-Because the server accepts the state as part of the same `migrate` call, model migrations and non-model state are always applied together and stay consistent.
+Because the server accepts the state as part of the same `migrate` call, model migrations and non-model state are always applied together and stay consistent. A run with function migrations makes several calls, each with a state that fits its model.
 
 :::tip
 The `state/*.json` files are regular schema fragments and are meant to be committed to version control. Review them in pull requests just like any other source file.

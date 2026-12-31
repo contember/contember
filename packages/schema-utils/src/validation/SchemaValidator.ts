@@ -29,6 +29,11 @@ export class SchemaValidator {
 		return SchemaValidator.filterSkipped(allErrors, skippedErrors)
 	}
 
+	/** Only the model, for a caller that replaces the other parts before the schema is saved. */
+	public static validateModel(model: Schema['model'], skippedErrors: SchemaValidatorSkippedErrors[] = []): ValidationError[] {
+		return SchemaValidator.filterSkipped(new ModelValidator(model).validate(), skippedErrors)
+	}
+
 	/** Drops the errors a migration's `skippedErrors` declares, matched by code and, when given, by path. */
 	private static filterSkipped(errors: ValidationError[], skippedErrors: readonly SchemaValidatorSkippedErrors[]): ValidationError[] {
 		if (skippedErrors.length === 0) {

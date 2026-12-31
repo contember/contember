@@ -1,6 +1,9 @@
 import { MigrationPrinter } from './MigrationPrinter.js'
 import {
+	DataMigrationFactoryError,
+	getChangedStateParts,
 	isSchemaMigration,
+	LateRights,
 	MigrateErrorCode,
 	MigrationExecutor,
 	MigrationToExecuteOkStatus,
@@ -12,10 +15,13 @@ import {
 import { MigrationsStatusFacade } from './MigrationsStatusFacade.js'
 import { MigrationSnapshotFacade } from './MigrationSnapshotFacade.js'
 import { MigrationVersionHelper } from '@contember/engine-common'
+import { deepCompare } from '@contember/schema-utils'
+import type { SchemaStatePart } from '@contember/schema-migrations'
+import type { SchemaLoader } from '../schema/SchemaLoader.js'
 import { SystemClientProvider } from '../SystemClientProvider.js'
 import { TenantClientProvider } from '../TenantClientProvider.js'
 import { RemoteProjectProvider } from '../project/RemoteProjectProvider.js'
-import { CliError, ExitCode, Output } from '@contember/cli-common'
+import { CliError, ExitCode, Output, toCliError } from '@contember/cli-common'
 import { GraphQlClientError } from '@contember/graphql-client'
 import { promptSelect } from '../prompt/index.js'
 import { UndefinedActionsVariablesChecker } from '../actions/UndefinedActionsVariablesChecker.js'
@@ -39,6 +45,7 @@ export class MigrationExecutionFacade {
 		private readonly schemaStateManager: SchemaStateManager,
 		private readonly migrationSnapshotFacade: MigrationSnapshotFacade,
 		private readonly undefinedActionsVariablesChecker: UndefinedActionsVariablesChecker,
+		private readonly schemaLoader: SchemaLoader,
 		private readonly output: Output = new Output(),
 	) {
 	}
@@ -51,6 +58,8 @@ export class MigrationExecutionFacade {
 		useSnapshot = true,
 		onConfirmed,
 		onEnvelopeCoverage,
+		onUncheckedStateChanges,
+		onLateRights,
 	}: {
 		requireConfirmation: boolean | ((migrations: MigrationToExecuteOkStatus[]) => boolean)
 		force?: boolean
@@ -60,39 +69,51 @@ export class MigrationExecutionFacade {
 		onConfirmed?: () => void
 		/** Receives the workload envelope coverage check, so a command can put it into its `--json` payload. */
 		onEnvelopeCoverage?: (result: EnvelopeCoverageResult) => void
+		/** Receives the migrations whose changes state/ overrides and maybe lacks, when the project schema did not load for the check. */
+		onUncheckedStateChanges?: (migrations: string[]) => void
+		/** Receives the function migrations of schema state mode that run before `admin` gets some of its rights. */
+		onLateRights?: (lateRights: LateRights[]) => void
 	}): Promise<boolean> => {
 		const project = this.projectProvider.get()
 		const stateMode = await this.schemaStateManager.isStateMode()
-		let schemaState = stateMode ? await this.schemaStateManager.readState() : undefined
+		const schemaState = stateMode ? await this.schemaStateManager.readState() : undefined
+		// An older target never moves the state on its own, only together with the migrations it runs.
+		const mayUpdateStateOnly = schemaState !== undefined && !until
 		const localMigrations = await this.migrationStatusFacade.getLocalMigrationFiles()
 
-		// The state files always reflect the latest schema. When migrating to an older version, that
-		// state may reference parts of the model that don't exist yet, so skip it rather than push an
-		// inconsistent overlay. Run `migrations execute` without `--until` to sync the schema state.
 		if (until && schemaState) {
 			this.output.warn(
-				'Warning: schema state was not applied because --until targets a specific migration; the state files reflect the latest schema. Run "migrations execute" without --until to sync it.',
+				'Warning: the state files reflect the latest schema. With --until, they are not applied while migrations remain: rights, validation, actions and settings stay as they are, without what names a removed entity or field. Run "migrations execute" without --until to sync them.',
 			)
-			schemaState = undefined
 		}
-		if (localMigrations.length === 0 && !schemaState) {
+		if (localMigrations.length === 0 && !mayUpdateStateOnly) {
 			this.output.info('No migrations to execute')
 			return false
 		}
 
 		let migrationsToConfirm: MigrationToExecuteOkStatus[] = []
+		let laterMigrations: MigrationToExecuteOkStatus[] = []
+		let isEmptyProject = true
 		if (localMigrations.length > 0) {
 			const status = await this.resolvePreflightStatus({ force })
+			isEmptyProject = !status.allMigrations.some(it => 'executedMigration' in it)
 			migrationsToConfirm = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 				: status.migrationsToExecute
-			if (migrationsToConfirm.length === 0 && !schemaState) {
+			laterMigrations = status.migrationsToExecute.slice(migrationsToConfirm.length)
+			if (migrationsToConfirm.length === 0 && !mayUpdateStateOnly) {
 				this.output.info('No migrations to execute')
 				return false
 			}
 			if (migrationsToConfirm.length > 0) {
 				this.output.info('Will execute following migrations:')
 				migrationsToConfirm.forEach(it => this.output.info(it.name))
+			}
+		}
+		if (schemaState) {
+			await this.assertNoLostStateChange(migrationsToConfirm, schemaState, onUncheckedStateChanges)
+			if (!isEmptyProject) {
+				await this.warnAboutLateRights({ migrations: migrationsToConfirm, laterMigrations, schemaState, onLateRights })
 			}
 		}
 		if (schemaState && localMigrations.length === 0) {
@@ -148,19 +169,21 @@ export class MigrationExecutionFacade {
 		let migrations = until
 			? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 			: status.migrationsToExecute
-		if (schemaState && migrations.length === 0) {
+		if (mayUpdateStateOnly && migrations.length === 0) {
 			this.output.info('Updating schema state')
 		}
 		if (snapshot) {
 			this.output.info(`Will bootstrap from snapshot (${snapshot.covers.length} migrations up to ${snapshot.version})`)
 		}
-		if (migrations.length === 0 && !schemaState && !snapshot) {
+		if (migrations.length === 0 && !mayUpdateStateOnly && !snapshot) {
 			this.output.info('No pending migrations to execute')
 			return false
 		}
 
 		if (snapshot) {
-			await this.applySnapshot(snapshot, schemaState)
+			// The state is of the latest model. With migrations after the snapshot it is pushed with them; until then the project has no rights.
+			const isLatest = status.migrationsToExecute.every(it => it.version <= snapshot.version)
+			await this.applySnapshot(snapshot, isLatest ? schemaState : undefined)
 			status = await this.migrationStatusFacade.resolveMigrationsStatus({ force })
 			migrations = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
@@ -173,6 +196,7 @@ export class MigrationExecutionFacade {
 				client: this.systemClientProvider.get(),
 				migrations,
 				schemaState,
+				laterMigrations: status.migrationsToExecute.slice(migrations.length),
 				contentMigrationFactoryArgs: {
 					apiToken,
 					apiBaseUrl: project.endpoint,
@@ -183,6 +207,9 @@ export class MigrationExecutionFacade {
 				force,
 			})
 		} catch (e) {
+			if (e instanceof DataMigrationFactoryError) {
+				throw this.describeFactoryError(e)
+			}
 			if (isViewReplaceFailure(e)) {
 				this.output.error(
 					"\nAn in-place view update (CREATE OR REPLACE VIEW) failed — Postgres rejects it (SQLSTATE 42P16) when a view's"
@@ -198,6 +225,99 @@ export class MigrationExecutionFacade {
 			async () => (await this.schemaVersionBuilder.buildSchema(until ? MigrationVersionHelper.extractVersion(until) : undefined)).actions,
 		)
 		return true
+	}
+
+	/**
+	 * The state files override what migrations do to ACL, validation, actions and settings. A branch started before the switch to
+	 * schema state mode still brings such migrations; unless state/ was regenerated after the merge, their change would be lost.
+	 */
+	private async assertNoLostStateChange(
+		migrations: MigrationToExecuteOkStatus[],
+		schemaState: SchemaState,
+		onUnchecked?: (migrations: string[]) => void,
+	): Promise<void> {
+		const overridden: string[] = []
+		const changedParts = new Set<SchemaStatePart>()
+		for (const { name, localMigration } of migrations) {
+			const parts = getChangedStateParts(await localMigration.getContent())
+			if (parts.length > 0) {
+				overridden.push(name)
+				parts.forEach(it => changedParts.add(it))
+			}
+		}
+		if (overridden.length === 0) {
+			return
+		}
+		let projectState: SchemaState
+		try {
+			projectState = SchemaStateManager.schemaStateFromSchema(await this.schemaLoader.loadSchema())
+		} catch (e) {
+			this.output.warn(
+				`Warning: pending migrations change ACL, validation, actions or settings, which the state/ files override: ${overridden.join(', ')}.`
+					+ ` Could not check that state/ contains their changes, because the project schema did not load: ${e instanceof Error ? e.message : e}`,
+			)
+			onUnchecked?.(overridden)
+			return
+		}
+		const [difference] = [...changedParts].flatMap(part =>
+			deepCompare(toComparable(projectState[part], [part]), toComparable(schemaState[part], [part]), [part])
+		)
+		if (difference) {
+			throw new CliError(
+				'The state/ files do not match the project schema, and they override the changes of ACL, validation, actions or settings'
+					+ ` in pending migrations: ${overridden.join(', ')}. Run "migrations:diff <name>" to update state/, then execute again.`
+					+ ` First difference of the project schema and state/: ${difference.path.join('.')}: ${difference.message}`,
+				{ code: 'SCHEMA_STATE_OUTDATED', exitCode: ExitCode.InputError },
+			)
+		}
+	}
+
+	/**
+	 * Which rights a function needs is known only when it runs, so this cannot refuse the run. A function without a right mostly fails,
+	 * but one that only sees fewer rows ends as executed, so the caller has to learn about it also from a run that passes.
+	 */
+	private async warnAboutLateRights({ onLateRights, ...args }: {
+		migrations: MigrationToExecuteOkStatus[]
+		laterMigrations: MigrationToExecuteOkStatus[]
+		schemaState: SchemaState
+		onLateRights?: (lateRights: LateRights[]) => void
+	}): Promise<void> {
+		const lateRights = await this.migrationExecutor.findLateRights({ client: this.systemClientProvider.get(), ...args })
+		if (lateRights.length === 0) {
+			return
+		}
+		onLateRights?.(lateRights)
+		// By lines, because the output drops line breaks inside a message.
+		this.output.warn(
+			'Warning: the state/ files are applied only at the end of the run. Until then, function migrations have only the rights that are on the server now.'
+				+ ' The "admin" role lacks some of its rights to:',
+		)
+		for (const { migration, rights } of lateRights) {
+			this.output.warn(`- in ${migration}: ${listFirst(rights)}`)
+		}
+		this.output.warn(
+			'If a function needs them, it fails after the migrations before it are applied, or it sees fewer rows. In that case do not run this; split the'
+				+ ` deploy in two. ${splitAdvice}`,
+		)
+	}
+
+	private describeFactoryError({ migration, executed, pending, lateRights, cause }: DataMigrationFactoryError): CliError {
+		const { message, exitCode } = toCliError(cause)
+		this.output.error(cause instanceof Error && cause.stack ? cause.stack : message)
+		return new CliError(
+			[
+				// The rest can be a whole request with its response.
+				`Function migration ${migration} failed: ${message.split('\n')[0]}.`,
+				executed.length > 0 ? `Executed before it, and kept: ${executed.join(', ')}.` : 'No migration was executed before it.',
+				`Not executed: ${pending.join(', ')}.`,
+				'The state/ files were not applied: rights, validation and actions are as before, without what names a removed entity or field.',
+				'What the function already wrote stays. The next "migrations:execute" starts it from its beginning.',
+				'If it needs a right or a change of validation that only the new state/ files bring, running it again fails the same way.',
+				...lateRights.length > 0 ? [`The "admin" role lacks some of its rights to: ${listFirst(lateRights)}.`] : [],
+				`Then split the deploy. ${splitAdvice}`,
+			].join(' '),
+			{ code: 'FUNCTION_MIGRATION_FAILED', exitCode, details: { migration, executed, pending, lateRights, cause: message }, cause },
+		)
 	}
 
 	/**
@@ -307,3 +427,34 @@ const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError &&
 // is a precise signal that an in-place view update — and not some other statement — is what Postgres rejected.
 const isViewReplaceFailure = (e: unknown): boolean =>
 	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')
+
+/** Also the way out after a failed run: its first part holds exactly the migrations that are already executed. */
+const splitAdvice = 'First deploy a version of the project that has only the migrations before the function, with the state/ files of that version;'
+	+ ' then deploy the rest. See "Function migrations" in the documentation of schema state mode.'
+
+const listFirst = (items: readonly string[]): string => items.slice(0, 10).join(', ') + (items.length > 10 ? ` and ${items.length - 10} more` : '')
+
+/**
+ * The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently.
+ * By the place in the state, because the names in it may be those of fields.
+ */
+const isOrdered = ([part, group, , ...rest]: readonly string[]): boolean =>
+	(part === 'acl' && rest[0] === 'inherits')
+	|| (part === 'validation' && rest.length > 0)
+	|| (part === 'actions' && (group === 'targets' || rest.includes('orderBy')))
+
+/** As the JSON in the files, without the order of keys, and of items where it carries no meaning. */
+const toComparable = (value: unknown, path: readonly string[]): unknown => {
+	if (Array.isArray(value)) {
+		const items = value.map((it, index) => toComparable(it, [...path, String(index)]))
+		return isOrdered(path) ? items : items.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
+	}
+	if (typeof value === 'object' && value !== null) {
+		return Object.fromEntries(
+			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map((
+				[key, it],
+			) => [key, toComparable(it, [...path, key])]),
+		)
+	}
+	return value
+}

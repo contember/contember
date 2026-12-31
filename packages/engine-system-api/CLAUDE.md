@@ -17,6 +17,8 @@ Mutations: `migrate`, `migrateFromSnapshot` (+ dev-only: `truncate`, `forceMigra
 
 `migrateFromSnapshot` bootstraps an **empty** project: it applies a collapsed schema (`SnapshotInput.modifications`) to every stage once and records the `covers` migrations as executed without replaying their SQL, so the registry ends up identical to a full replay. It is refused (`PROJECT_NOT_EMPTY`) if any migration has already run. Handled by `ProjectMigrator.migrateFromSnapshot`; the CLI side lives in `cli` `MigrationSnapshotFacade`.
 
+With `schemaState` (schema state mode), `migrate` validates only the model after each migration and the whole schema once, with the state on, before anything runs. ACL/validation/actions/settings modifications in the migrations are overridden, so one that does not fit is recorded without being applied. The state may never widen a right between two calls, and no role gets a new one before the last call; the CLI side is `DataMigrationStateResolver` in `migrations-client`.
+
 Migration error codes: `MUST_FOLLOW_LATEST`, `ALREADY_EXECUTED`, `INVALID_FORMAT`, `INVALID_SCHEMA`, `MIGRATION_FAILED`, `CONTENT_MIGRATION_FAILED`, `CONTENT_MIGRATION_NOT_SUCCESSFUL`, `PROJECT_NOT_EMPTY`
 
 ## Migrations snapshot (engine-internal)

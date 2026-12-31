@@ -211,7 +211,7 @@ export const createContainer = ({ env, version, runtime, workspace, output }: {
 			}))
 		.addService('migrationDescriber', ({ modificationHandlerFactory }) => new MigrationDescriber(modificationHandlerFactory))
 		.addService('migrationPrinter', ({ migrationDescriber, output }) => new MigrationPrinter(migrationDescriber, output))
-		.addService('migrationsExecutor', () => new MigrationExecutor())
+		.addService('migrationsExecutor', ({ schemaMigrator }) => new MigrationExecutor(schemaMigrator))
 		.addService('migrationsStatusResolver', () => new MigrationsStatusResolver())
 		.addService(
 			'migrationSnapshotFacade',
@@ -232,6 +232,11 @@ export const createContainer = ({ env, version, runtime, workspace, output }: {
 				new MigrationsStatusFacade(systemClientProvider, migrationsResolver, migrationsStatusResolver, migrationPrinter, output),
 		)
 		.addService(
+			'schemaLoader',
+			({ workspace, jsCodeRunner, runtime }) =>
+				runtime === 'bun' ? new ImportSchemaLoader(workspace) : new TranspilingSchemaLoader(workspace, jsCodeRunner),
+		)
+		.addService(
 			'migrationExecutionFacade',
 			({
 				systemClientProvider,
@@ -243,6 +248,7 @@ export const createContainer = ({ env, version, runtime, workspace, output }: {
 				migrationsStatusFacade,
 				schemaStateManager,
 				migrationSnapshotFacade,
+				schemaLoader,
 				output,
 			}) =>
 				new MigrationExecutionFacade(
@@ -256,6 +262,7 @@ export const createContainer = ({ env, version, runtime, workspace, output }: {
 					schemaStateManager,
 					migrationSnapshotFacade,
 					new UndefinedActionsVariablesChecker(output),
+					schemaLoader,
 					output,
 				),
 		)
@@ -267,11 +274,6 @@ export const createContainer = ({ env, version, runtime, workspace, output }: {
 			'migrationRebaseFacade',
 			({ schemaVersionBuilder, migrationsValidator, systemClientProvider, migrationFilesManager, schemaStateManager }) =>
 				new MigrationRebaseFacade(schemaVersionBuilder, migrationsValidator, systemClientProvider, migrationFilesManager, schemaStateManager),
-		)
-		.addService(
-			'schemaLoader',
-			({ workspace, jsCodeRunner, runtime }) =>
-				runtime === 'bun' ? new ImportSchemaLoader(workspace) : new TranspilingSchemaLoader(workspace, jsCodeRunner),
 		)
 		.addService(
 			'adminDeployer',

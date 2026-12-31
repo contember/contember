@@ -9,8 +9,8 @@ type Grant = {
 
 /**
  * Names the entities (`Article`) and fields (`Article.title`) of the `current` model to which `admin` lacks a right that it has in `server`
- * or in `target`, and those that only this run has, where no state gives it any. Also `admin.stages` and `admin.variables` when they
- * change in `target`. An `admin` that the ACL does not define may do everything, so it lacks nothing.
+ * or in `target`, and those that only this run has, where no state gives it any. Also `admin.stages` when it lacks
+ * one, and `admin.variables` when they change in `target`, for better or worse. An `admin` that the ACL does not define may do everything, so it lacks nothing.
  *
  * It only informs: nobody knows which rights a data migration needs until it runs.
  */
@@ -39,10 +39,12 @@ export const findLateRights = ({ server, current, target }: { server: Schema; cu
 				.map(field => `${entity.name}.${field}`),
 		]
 	})
-	const isChanged = (get: (acl: Acl.Schema) => unknown) => deepCompare(get(currentAcl), get(targetAcl)).length > 0
+	const [currentStages, targetStages] = [currentAcl, targetAcl].map(it => it.roles[ProjectRole.ADMIN].stages ?? [])
+	const lacksStage = currentStages !== '*' && (targetStages === '*' || targetStages.some(it => !currentStages.includes(it)))
+	const [currentVariables, targetVariables] = [currentAcl, targetAcl].map(it => getRoleVariables(ProjectRole.ADMIN, it))
 	return [
-		...isChanged(it => it.roles[ProjectRole.ADMIN].stages) ? ['admin.stages'] : [],
-		...isChanged(it => getRoleVariables(ProjectRole.ADMIN, it)) ? ['admin.variables'] : [],
+		...lacksStage ? ['admin.stages'] : [],
+		...deepCompare(currentVariables, targetVariables).length > 0 ? ['admin.variables'] : [],
 		...entities,
 	]
 }

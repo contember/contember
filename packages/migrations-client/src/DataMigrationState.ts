@@ -16,8 +16,8 @@ type SchemaMigration = Pick<Migration, 'formatVersion' | 'modifications'>
 export class DataMigrationStateResolver {
 	private schema: Schema
 	/**
-	 * Without any role on the server, the pending migrations replay a history, maybe after a run that failed. Then validation, actions
-	 * and settings are those of its time. Rights come only at the end.
+	 * On an empty project, validation, actions and settings are those of the time of each migration. Rights come only at the end.
+	 * Not after a snapshot or a failed run: what the server has then does not have to be the result of the migrations before.
 	 */
 	private readonly isReplay: boolean
 
@@ -26,7 +26,7 @@ export class DataMigrationStateResolver {
 		private readonly serverSchema: Schema,
 	) {
 		this.schema = serverSchema
-		this.isReplay = Object.keys(serverSchema.acl.roles).length === 0
+		this.isReplay = Object.keys(serverSchema.model.entities).length === 0 && Object.keys(serverSchema.acl.roles).length === 0
 	}
 
 	public apply(migration: SchemaMigration): void {
@@ -39,11 +39,13 @@ export class DataMigrationStateResolver {
 			// Without the rights: a removed field is dropped out of their predicates, which would widen them.
 			const next = this.schemaMigrator.applyModifications({ ...previous, acl: emptySchema.acl }, [modification], migration.formatVersion)
 			this.schema = { ...next, acl: previous.acl }
-			const keptModel = withoutReplacedFields(previous.model, next.model)
-			if (!this.isReplay && removesName(previous.model, keptModel)) {
+			if (!this.isReplay) {
 				// At once, so that a right to a removed field does not return with a new field of the same name.
 				// A replayed history has no rights yet, and its patches need the triggers as they were.
-				this.schema = { ...restrictSchemaToModel({ ...this.schema, model: keptModel }), model: next.model }
+				const keptModel = withoutReplacedFields(previous.model, next.model)
+				if (removesName(previous.model, keptModel)) {
+					this.schema = { ...restrictSchemaToModel({ ...this.schema, model: keptModel }), model: next.model }
+				}
 			}
 			this.schema = { ...this.schema, acl: denyRefreshOfNewViews(this.schema.acl, previous.model, next.model) }
 		}
@@ -78,7 +80,7 @@ export class DataMigrationStateResolver {
 const removesName = (previous: Model.Schema, next: Model.Schema): boolean =>
 	Object.entries(previous.entities).some(([name, entity]) => {
 		const nextEntity = next.entities[name]
-		return !nextEntity || Object.keys(entity.fields).some(field => !nextEntity.fields[field])
+		return nextEntity !== entity && (!nextEntity || Object.keys(entity.fields).some(field => !nextEntity.fields[field]))
 	})
 
 /** Leaves out relations that lead to another entity than before under the same name, as after a conversion to a joining entity. */
@@ -88,6 +90,9 @@ const withoutReplacedFields = (previous: Model.Schema, next: Model.Schema): Mode
 		...next,
 		entities: Object.fromEntries(
 			Object.entries(next.entities).map(([name, entity]) => {
+				if (entity === previous.entities[name]) {
+					return [name, entity]
+				}
 				const previousFields = previous.entities[name]?.fields ?? {}
 				const fields = Object.entries(entity.fields).filter(([field, definition]) => {
 					const from = getTarget(previousFields[field])

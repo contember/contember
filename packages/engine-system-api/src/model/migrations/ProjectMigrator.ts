@@ -229,10 +229,11 @@ export class ProjectMigrator {
 
 		if (schemaState) {
 			const target = applySchemaState(schema, schemaState)
+			const restricted = restrictSchemaToModel(target)
+			assertValidSchemaState(restricted, latestVersion)
 			const isOfNewerModel = SchemaValidator.validate(target).length > 0
 			// A client can send the latest state while migrations are pending. Its rights then wait for them.
-			schema = isOfNewerModel ? { ...restrictSchemaToModel(target), acl: emptySchema.acl } : target
-			assertValidSchemaState(schema, latestVersion)
+			schema = isOfNewerModel ? { ...restricted, acl: emptySchema.acl } : target
 		}
 
 		await db.commandBus.execute(

@@ -11,7 +11,7 @@ import { isSchemaStateModification, SchemaMigrator } from '@contember/schema-mig
 /** What `admin`, as which data migration factories work, may not use while one of them runs. */
 export interface LateRights {
 	readonly migration: string
-	/** Entities (`Article`), fields (`Article.title`), and `admin.stages` or `admin.variables` when they change. */
+	/** Entities (`Article`), fields (`Article.title`), `admin.stages` when it lacks one, `admin.variables` when they change. */
 	readonly rights: readonly string[]
 }
 

@@ -255,4 +255,7 @@ test('a snapshot older than the state is saved with the part of the state that i
 	expect(Object.keys(before.acl.roles)).not.toHaveLength(0)
 	expect(await save(stateOf(before))).toStrictEqual([{ ...after, acl: emptySchema.acl }])
 	expect(await save(stateOf(after))).toStrictEqual([after])
+
+	const roles = { reader: { variables: {}, stages: '*', entities: {}, inherits: ['unknown'] } } as const
+	await expect(save({ ...stateOf(before), acl: { roles } })).rejects.toThrow('ACL_UNDEFINED_ROLE')
 })

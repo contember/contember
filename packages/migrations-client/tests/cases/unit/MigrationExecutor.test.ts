@@ -398,13 +398,18 @@ test('names a right that admin loses with a removed field, also when it keeps a 
 	}
 })
 
-test('names a change of stages and variables of admin', async () => {
+test('names a missing stage and a change of variables of admin', async () => {
 	const withFallback = (fallback: Input.Condition) =>
 		withAdmin(createSchema(Initial), { variables: { scope: { type: Acl.VariableType.condition, fallback } } })
 	expect(await getLateRights(withFallback({ never: true }), withFallback({ always: true }), [fill]))
 		.toStrictEqual([{ migration: fill[0], rights: ['admin.variables'] }])
-	expect(await getLateRights(withAdmin(createSchema(Initial), { stages: ['dev'] }), initial, [fill]))
-		.toStrictEqual([{ migration: fill[0], rights: ['admin.stages'] }])
+	const onStages = (stages: Acl.StagesDefinition) => withAdmin(createSchema(Initial), { stages })
+	for (const [server, target] of [[['dev'], '*'], [['dev'], ['live']]] as const) {
+		expect(await getLateRights(onStages(server), onStages(target), [fill])).toStrictEqual([{ migration: fill[0], rights: ['admin.stages'] }])
+	}
+	for (const [server, target] of [['*', ['live']], [['a', 'b'], ['b', 'a']]] as const) {
+		expect(await getLateRights(onStages(server), onStages(target), [fill])).toStrictEqual([])
+	}
 })
 
 test('an undefined admin lacks nothing', async () => {
@@ -477,25 +482,17 @@ test('a query returned by a factory that fails ends the run the same way', async
 	expect(calls.map(it => it.versions)).toStrictEqual([[add[0]], [fill[0]]])
 })
 
-test('a retried replay goes on with the validation of the history', async () => {
+test('only an empty project follows the actions and validation of the migrations, not one after a snapshot', async () => {
 	const required = { validator: { operation: 'defined', args: [] }, message: { text: 'Required' } } as const
-	const relax: Entry = ['2024-01-04-120000', {
-		type: 'schema',
-		version: '2024-01-04-120000',
-		name: '2024-01-04-120000',
-		formatVersion: VERSION_LATEST,
-		modifications: [{ modification: 'updateValidationSchema', schema: {} }],
-	}]
-	const lateFill: Entry = ['2024-01-05-120000', factory('2024-01-05-120000')]
-	const server: Schema = { ...createSchema(Initial), validation: { Article: { title: [required] } } }
-	const calls = await run({ executed: [init], pending: [fill, relax, lateFill], server, target: stateOf(initial) })
-	expect(calls.map(it => [it.versions, it.state?.validation])).toStrictEqual([
-		[[], server.validation],
-		[[fill[0]], undefined],
-		[[relax[0]], {}],
-		[[lateFill[0]], undefined],
-		[[], {}],
+	const old: Entry = modelMigration('2024-01-02-120000', [
+		{ modification: 'updateValidationSchema', schema: { Article: { title: [required] } } },
+		// Its target is in a migration that the snapshot covers, but not in the snapshot.
+		{ modification: 'createTrigger', trigger: { type: 'watch', name: 'watch', entity: 'Article', target: 'hook', watch: ['title'] } },
 	])
+	const [batch] = await run({ executed: [init], pending: [old, fill], server: createSchema(Initial), target: stateOf(initial) })
+	expect(batch.state).toStrictEqual(stateOf(createSchema(Initial)))
+	const [replayed] = await run({ executed: [], pending: [init, old, fill], server: emptySchema, target: stateOf(initial) })
+	expect(replayed.state).toMatchObject({ validation: { Article: { title: [required] } }, actions: { triggers: { watch: { name: 'watch' } } } })
 })
 
 test('a run that leaves migrations out ends with the current rights, also after a data migration', async () => {

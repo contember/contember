@@ -111,7 +111,7 @@ A [function migration](/reference/engine/migrations/content-migrations#utilizing
 
 **No role gets a new right before the end of the run, not even `admin`**, the role that function migrations usually work as. With an `admin` role defined in your ACL, a function therefore cannot work with an entity or a field that the same run creates, and it does not have a right that only the new `state/acl.json` gives. JSON content migrations run inside the engine without the ACL, so this does not apply to them.
 
-When the server already has some migrations, `migrations:execute` lists before it starts to which entities and fields `admin` lacks some of its rights while a function runs. It cannot know what a function will use, so it only warns. `--json` and `--quiet` print no warnings; with `--json` the result has the list in `lateRights`, but only after the run. The list covers the rights of `admin`; if your function uses another role, check it yourself.
+When the server already has some migrations, `migrations:execute` lists before it starts to which entities and fields `admin` lacks some of its rights while a function runs. It cannot know what a function will use, so it only warns. `--json` and `--quiet` print no warnings; with `--json` the result has the list in `lateRights`, but only after the run. `admin.stages` in the list means that it lacks a stage, `admin.variables` that its variables change. The list covers only `admin`; if your function uses another role, check it yourself.
 
 ##### When to split a deploy
 
@@ -120,7 +120,7 @@ If a function needs such a right, or a change of validation that is only in the 
 1. A version of the project with only the migrations before the function, and the `state/` files that `migrations:diff` makes for that version. If a later migration removes a field that the function reads, keep that field in this version, also in the rights.
 2. The function, the migrations after it and their `state/` files.
 
-Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split: there `admin` is unrestricted, and validation follows the migrations.
+Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split: there `admin` is unrestricted, and validation follows the migrations. When such a run fails, the next one keeps the validation of that moment; if a later function needs it relaxed, start again with an empty project.
 
 ##### When a function fails
 

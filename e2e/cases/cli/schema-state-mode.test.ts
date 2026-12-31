@@ -467,8 +467,13 @@ test('an older version without state/ gets a warning that the server keeps the n
 	expect(JSON.parse((await execute('--json')).stdout)).toMatchObject({ status: 'noop', keptServerState: true })
 
 	await writeModelMigration('2024-01-02-120000-add', older, withRights(WithSlugAndNote, reader(false)))
-	expect((await execute()).stderr).toContain(warning)
-	expect((await execute()).stderr).toContain(warning)
+	const pending = await execute('--json')
+	expect(pending).toMatchObject({ exitCode: 0 })
+	expect(JSON.parse(pending.stdout)).toMatchObject({ status: 'completed', keptServerState: true })
+	expect(await executedMigrations()).toStrictEqual(['2024-01-01-120000-init', '2024-01-02-120000-add'])
+	const afterPending = await execute()
+	expect(afterPending).toMatchObject({ exitCode: 0 })
+	expect(afterPending.stderr).toContain(warning)
 	expect((await storedSchema()).acl).toStrictEqual(newer.acl)
 
 	// What migrations:init-state writes in the older version.

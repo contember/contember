@@ -69,7 +69,7 @@ class RecordingSystemClient extends SystemClient {
 		private readonly missingUntilCreated: boolean,
 		private readonly rejection: MigrateError | undefined,
 		private readonly schema: Schema,
-		private readonly schemaState: boolean,
+		private readonly schemaState: boolean | Error,
 	) {
 		super(new GraphQlClient({ url: 'http://system.test', apiToken: 'token' }))
 	}
@@ -80,6 +80,9 @@ class RecordingSystemClient extends SystemClient {
 
 	override async hasSchemaState(): Promise<boolean> {
 		this.events.push({ type: 'has-state' })
+		if (this.schemaState instanceof Error) {
+			throw this.schemaState
+		}
 		return this.schemaState
 	}
 
@@ -236,7 +239,7 @@ const createHarness = async (
 		rejection?: MigrateError
 		executionError?: Error
 		remoteSchema?: Schema
-		remoteState?: boolean
+		remoteState?: boolean | Error
 		loadSchema?: () => Promise<Schema>
 	} = {},
 ) => {
@@ -780,4 +783,20 @@ test('asks for no schema state when the project has its own or nothing is execut
 		expect(io.stderr.text).not.toContain('no state/ directory')
 		await fs.rm(path.join(workDir, 'migrations'), { recursive: true })
 	}
+})
+
+test('a failed question about the schema state does not stop the run', async () => {
+	const remoteState = new GraphQlClientError(
+		'Unavailable',
+		'server error',
+		{ url: 'http://system.test', query: '', variables: {} },
+		new Response(null, { status: 503 }),
+	)
+	const { facade, io } = await createHarness({ migration: true, remoteExecuted: true, remoteState })
+	let kept = 0
+
+	expect(await facade.execute({ requireConfirmation: false, onKeptServerState: () => kept++ })).toBe(false)
+	expect(kept).toBe(0)
+	expect(io.stderr.text).toContain('Could not check whether the server has a schema state')
+	expect(io.stderr.text).toContain('SYSTEM_API_SERVER_ERROR')
 })

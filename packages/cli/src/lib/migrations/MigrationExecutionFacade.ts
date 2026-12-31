@@ -235,7 +235,17 @@ export class MigrationExecutionFacade {
 
 	/** A version from before the switch to schema state mode, for example in a rollback, does not bring back its own rights. */
 	private async warnAboutKeptServerState(onKeptServerState?: () => void): Promise<void> {
-		if (!await this.systemClientProvider.get().hasSchemaState()) {
+		let hasSchemaState: boolean
+		try {
+			hasSchemaState = await this.systemClientProvider.get().hasSchemaState()
+		} catch (error) {
+			if (!(error instanceof CliError)) {
+				throw error
+			}
+			this.output.warn(`Could not check whether the server has a schema state, which this version of the project does not have (${error.code}).`)
+			return
+		}
+		if (!hasSchemaState) {
 			return
 		}
 		onKeptServerState?.()

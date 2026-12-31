@@ -5,7 +5,14 @@ import { createLogger, NullLoggerHandler } from '@contember/logger'
 import { ModificationHandlerFactory, SchemaMigrator } from '@contember/schema-migrations'
 import { calculateSchemaChecksum, emptySchema } from '@contember/schema-utils'
 import { SystemMigrationsRunner } from '../../../src/migrations/index.js'
-import { DatabaseContext, DatabaseContextFactory, ExecutedMigrationsResolver, HasSchemaStateQuery, SchemaProvider } from '../../../src/model/index.js'
+import {
+	DatabaseContext,
+	DatabaseContextFactory,
+	ExecutedMigrationsResolver,
+	HasSchemaStateQuery,
+	MigrationAlterer,
+	SchemaProvider,
+} from '../../../src/model/index.js'
 import { SaveSchemaCommand } from '../../../src/model/commands/schema/SaveSchemaCommand.js'
 
 // The content API reads the stored schema's identity on every request; it has to agree with the full read.
@@ -48,6 +55,8 @@ beforeAll(async () => {
 		.run(createLogger(new NullLoggerHandler()))
 	connection = Connection.create(project.db, throwError)
 	db = dbContextFactory.create(connection)
+	await db.client.query(`INSERT INTO system.schema_migration (id, version, name, migration) VALUES
+		(1, '2026-01-01-000000', 'init', '{"modifications":[]}'), (2, '2026-01-02-000000', 'next', '{"modifications":[]}')`)
 }, 60_000)
 
 afterAll(async () => {
@@ -75,7 +84,6 @@ test.skipIf(!databaseUrl)('the stored schema identity matches the stored schema,
 	expect(await schemaProvider.fetchMeta({ db })).toBeNull()
 	expect(await db.queryHandler.fetch(new HasSchemaStateQuery())).toBe(false)
 
-	await db.client.query(`INSERT INTO system.schema_migration (id, version, name, migration) VALUES (1, '2026-01-01-000000', 'init', '{}')`)
 	await save()
 
 	const meta = await schemaProvider.fetchMeta({ db })
@@ -88,6 +96,7 @@ test.skipIf(!databaseUrl)('the stored schema identity matches the stored schema,
 
 test.skipIf(!databaseUrl)('a schema state is remembered until the schema is built only from migrations', async () => {
 	const hasState = () => db.queryHandler.fetch(new HasSchemaStateQuery())
+	await save(false)
 	expect(await hasState()).toBe(false)
 	await save(true)
 	expect(await hasState()).toBe(true)
@@ -98,6 +107,6 @@ test.skipIf(!databaseUrl)('a schema state is remembered until the schema is buil
 		ON CONFLICT (id) DO UPDATE SET schema = excluded.schema, updated_at = excluded.updated_at, checksum = excluded.checksum,
 			version = excluded.version, migration_id = excluded.migration_id`)
 	expect(await hasState()).toBe(true)
-	await save(false)
+	expect(await new MigrationAlterer(schemaProvider).deleteMigration(db, '2026-01-02-000000')).toMatchObject({ ok: true })
 	expect(await hasState()).toBe(false)
 })

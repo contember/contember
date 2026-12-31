@@ -259,6 +259,11 @@ export type Query = {
 	readonly __typename?: 'Query'
 	readonly events: ReadonlyArray<Event>
 	readonly executedMigrations: ReadonlyArray<ExecutedMigration>
+	/**
+	 * Whether the ACL, validation, actions and settings of the schema come from a `schemaState`. They then stay
+	 * as they are also when a client that has no schema state migrates, except for changes in its migrations.
+	 */
+	readonly hasSchemaState: Scalars['Boolean']['output']
 	readonly schema: Scalars['Schema']['output']
 	readonly stages: ReadonlyArray<Stage>
 }
@@ -649,6 +654,7 @@ export interface PrimaryKeyScalarConfig extends GraphQLScalarTypeConfig<Resolver
 export type QueryResolvers<ContextType = any, ParentType extends ResolversParentTypes['Query'] = ResolversParentTypes['Query']> = {
 	events?: Resolver<ReadonlyArray<ResolversTypes['Event']>, ParentType, ContextType, Partial<QueryEventsArgs>>
 	executedMigrations?: Resolver<ReadonlyArray<ResolversTypes['ExecutedMigration']>, ParentType, ContextType, Partial<QueryExecutedMigrationsArgs>>
+	hasSchemaState?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>
 	schema?: Resolver<ResolversTypes['Schema'], ParentType, ContextType>
 	stages?: Resolver<ReadonlyArray<ResolversTypes['Stage']>, ParentType, ContextType>
 }

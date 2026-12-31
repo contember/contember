@@ -11,7 +11,7 @@ System management API handling schema migrations, stage management, and content 
 
 ## GraphQL API
 
-Queries: `stages`, `executedMigrations`, `events`, `schema`
+Queries: `stages`, `executedMigrations`, `events`, `schema`, `hasSchemaState`
 
 Mutations: `migrate`, `migrateFromSnapshot` (+ dev-only: `truncate`, `forceMigrate`, `migrationModify`, `migrationDelete`)
 
@@ -36,7 +36,7 @@ The system snapshot templates uuid generation via `${randomUuidFn}` (built-in `g
 ## Database Tables (system schema)
 
 - `schema_migration` — executed migrations registry
-- `schema` — current schema snapshot (single-row)
+- `schema` — current schema snapshot (single-row). `has_state`: it contains a `schemaState`; a `migrate` without one keeps the flag, because it keeps the state too
 - `stage` — stages
 - `event` / `event_data` — audit log with event triggers
 - `stage_transaction` — maps transactions to stages

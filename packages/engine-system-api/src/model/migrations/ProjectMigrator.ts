@@ -157,7 +157,7 @@ export class ProjectMigrator {
 					version: latestVersion,
 					checksum: calculateSchemaChecksum(schema),
 				},
-			}),
+			}, schemaState ? true : undefined),
 		)
 	}
 
@@ -245,7 +245,7 @@ export class ProjectMigrator {
 					version: latestVersion,
 					checksum: calculateSchemaChecksum(schema),
 				},
-			}),
+			}, !!schemaState),
 		)
 	}
 

@@ -17,6 +17,11 @@ const schema: DocumentNode = parse(
 		executedMigrations(version: String): [ExecutedMigration!]!
 		events(args: EventsArgs): [Event!]!
 		schema: Schema!
+		"""
+		Whether the ACL, validation, actions and settings of the schema come from a \`schemaState\`. They then stay
+		as they are also when a client that has no schema state migrates, except for changes in its migrations.
+		"""
+		hasSchemaState: Boolean!
 	}
 
 	type Mutation {

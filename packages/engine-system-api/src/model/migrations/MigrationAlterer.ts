@@ -45,7 +45,7 @@ export class MigrationAlterer {
 
 	private async refreshSchema(db: DatabaseContext): Promise<void> {
 		const schemaWithMeta = await this.schemaProvider.buildSchemaFromMigrations(db)
-		await db.commandBus.execute(new SaveSchemaCommand(schemaWithMeta))
+		await db.commandBus.execute(new SaveSchemaCommand(schemaWithMeta, false))
 	}
 }
 

@@ -228,8 +228,10 @@ export class ProjectMigrator {
 		}
 
 		if (schemaState) {
-			// The state may be of a newer model than the snapshot: a client can send it while migrations are pending.
-			schema = restrictSchemaToModel(applySchemaState(schema, schemaState))
+			const target = applySchemaState(schema, schemaState)
+			const isOfNewerModel = SchemaValidator.validate(target).length > 0
+			// A client can send the latest state while migrations are pending. Its rights then wait for them.
+			schema = isOfNewerModel ? { ...restrictSchemaToModel(target), acl: emptySchema.acl } : target
 			assertValidSchemaState(schema, latestVersion)
 		}
 

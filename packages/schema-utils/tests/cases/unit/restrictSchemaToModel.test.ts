@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Acl, Actions, Model, Schema, Validation } from '@contember/schema'
+import { Acl, Actions, JSONObject, Model, Schema, Validation } from '@contember/schema'
 import { c, createSchema } from '@contember/schema-definition'
 import { emptySchema, normalizeSchema, restrictSchemaToModel, SchemaValidator } from '../../../src/index.js'
 
@@ -103,7 +103,7 @@ describe('rights', () => {
 		).toStrictEqual({ read: { title: false } })
 	})
 
-	test('a role with a variable of an unknown entity, also an inherited one, may do nothing', () => {
+	test('a role with a variable of an unknown entity, also an inherited one, may do nothing; it stays implicit', () => {
 		const entities = { Article: { predicates: {}, operations: { read: { title: true } } } }
 		const gone = { type: Acl.VariableType.entity, entityName: 'Unknown' } as const
 		const roles = restrictRoles({
@@ -112,7 +112,7 @@ describe('rights', () => {
 			other: { variables: { scope: { ...gone, entityName: 'Author' } }, stages: '*', entities },
 		})
 		expect(roles).toStrictEqual({
-			base: { variables: {}, stages: ['live'], entities: {} },
+			base: { variables: {}, stages: ['live'], entities: {}, implicit: true },
 			reader: { variables: {}, stages: '*', entities: {} },
 			other: { variables: { scope: { ...gone, entityName: 'Author' } }, stages: '*', entities },
 		})
@@ -170,6 +170,28 @@ test('validation rules that name an unknown field are left out', () => {
 		validation: { Unknown: { id: [required] }, Article: { unknown: [required], title: [required, inContext('unknown'), inContext('views')] } },
 	})
 	expect(result.validation).toStrictEqual({ Article: { title: [required, inContext('views')] } })
+})
+
+test('an `orderBy` of a trigger keeps only the items that the model can order by', () => {
+	const select = (orderBy: JSONObject[]): Actions.SelectionNode => [['articles', { limit: 1, orderBy }, ['title']]]
+	const known: JSONObject[] = [{ title: 'asc' }, { author: { name: 'desc' } }, { _random: true }]
+	const result = restrictSchemaToModel({
+		...emptySchema,
+		model,
+		actions: {
+			targets: { hook: { type: 'webhook', name: 'hook', url: 'http://localhost' } },
+			triggers: {
+				watch: {
+					type: 'watch',
+					name: 'watch',
+					entity: 'Author',
+					target: 'hook',
+					watch: select([{ unknown: 'asc' }, ...known, { author: { unknown: 'asc' } }]),
+				},
+			},
+		},
+	})
+	expect(result.actions.triggers.watch).toMatchObject({ watch: select(known) })
 })
 
 test('triggers keep what the model has; a part whose arguments or fields are unknown is left out whole', () => {

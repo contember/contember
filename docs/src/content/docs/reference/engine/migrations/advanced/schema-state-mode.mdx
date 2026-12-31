@@ -105,21 +105,22 @@ With `--until`, while later migrations remain, the server does not get the state
 
 A [function migration](/reference/engine/migrations/content-migrations#utilizing-functions-in-migrations) uses the Content API while the model is not yet the final one, and other users work with the project at the same time. Until the last migrations run, the project therefore keeps the ACL, validation, actions and settings it has on the server, with these changes:
 
-- What names a removed or renamed entity or field is left out. A permission whose predicate cannot be evaluated is denied, never widened. A role with a variable of a removed entity may do nothing. Nobody except an `admin` or `content_admin` that your ACL does not define may refresh a new or recreated materialized view.
+- What names a removed or renamed entity or field is left out, and so is what names a relation that now leads to another entity. A permission whose predicate cannot be evaluated is denied, never widened. A role with a variable of a removed entity may do nothing. Nobody except an `admin` or `content_admin` that your ACL does not define may refresh a new or recreated materialized view.
+- A view whose SQL changes in place keeps the rights it has, like a table whose data change. If its new content must not be visible under the old rights, deploy the rights first.
 - An `admin` role that the server does not define stays unrestricted, as before the run.
 
 **No role gets a new right before the end of the run, not even `admin`**, the role that function migrations usually work as. With an `admin` role defined in your ACL, a function therefore cannot work with an entity or a field that the same run creates, and it does not have a right that only the new `state/acl.json` gives. JSON content migrations run inside the engine without the ACL, so this does not apply to them.
 
-When the server already has some migrations, `migrations:execute` lists before it starts what `admin` does not have all its rights to yet. It cannot know what a function will use, so it only warns, and with `--json` it returns the list as `lateRights`. The list covers the rights of `admin` to entities and fields; if your function uses another role or other rights, check them yourself.
+When the server already has some migrations, `migrations:execute` lists before it starts to which entities and fields `admin` lacks some of its rights while a function runs. It cannot know what a function will use, so it only warns. `--json` and `--quiet` print no warnings; with `--json` the result has the list in `lateRights`, but only after the run. The list covers the rights of `admin`; if your function uses another role, check it yourself.
 
 ##### When to split a deploy
 
-If a function needs such a right, deploy it in two parts:
+If a function needs such a right, or a change of validation that is only in the new `state/validation.json`, deploy it in two parts:
 
 1. A version of the project with only the migrations before the function, and the `state/` files that `migrations:diff` makes for that version. If a later migration removes a field that the function reads, keep that field in this version, also in the rights.
 2. The function, the migrations after it and their `state/` files.
 
-Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split.
+Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split: there `admin` is unrestricted, and validation follows the migrations.
 
 ##### When a function fails
 
@@ -129,7 +130,7 @@ Each environment that already has data has to get the first part before the seco
 - The project keeps the rights, validation, actions and settings it had, without what names a removed entity or field.
 - What the function already wrote stays. The next `migrations:execute` starts the function from its beginning, so write functions that can run again.
 
-If the cause was a missing right, another attempt fails the same way. Deploy the first part described above: its migrations are already executed, so only its `state/` files are applied. Then deploy the second part.
+If the cause was a missing right or validation, another attempt fails the same way. Deploy the first part described above: its migrations are already executed, so only its `state/` files are applied. Then deploy the second part.
 
 :::caution
 A function whose right depends on a condition does not have to fail. It sees only the rows that the current rights of `admin` allow, and it is recorded as executed. When a later migration removes the source data, split the deploy, or check in the function that it found all the rows.

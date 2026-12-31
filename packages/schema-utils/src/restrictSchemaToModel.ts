@@ -1,4 +1,4 @@
-import { Acl, Actions, Model, ProjectRole, Schema, Validation, Writable } from '@contember/schema'
+import { Acl, Actions, JSONObject, JSONValue, Model, ProjectRole, Schema, Validation, Writable } from '@contember/schema'
 import { getRoleVariables } from './acl/index.js'
 import { getTargetEntity } from './model/index.js'
 import { AclValidator, ActionsValidator, ValidationValidator } from './validation/index.js'
@@ -25,8 +25,15 @@ const restrictAcl = (acl: Acl.Schema, model: Model.Schema): Acl.Schema => ({
 				.some(variable => variable.type === Acl.VariableType.entity && !model.entities[variable.entityName])
 			if (hasUndefinedVariable) {
 				// The variable cannot stay, and without it the role could be assumed by who does not have its value. So it may do nothing.
+				// It stays implicit, because its denials hold only for who has it.
 				const entities = getStatedDenials(name, acl, model)
-				return [name, { stages: role.stages, variables: {}, entities, ...(rolesWithDefaults.includes(name) ? deniedDefaults : {}) }]
+				return [name, {
+					stages: role.stages,
+					variables: {},
+					entities,
+					...(role.implicit ? { implicit: true } : {}),
+					...(rolesWithDefaults.includes(name) ? deniedDefaults : {}),
+				}]
 			}
 			const entities = Object.entries(role.entities)
 				.filter(([entityName]) => model.entities[entityName])
@@ -164,7 +171,7 @@ const restrictSelection = (selection: Actions.SelectionNode, model: Model.Schema
 			}
 			const [field, args, nested] = part
 			const target = getTargetEntity(model, entity, field)
-			return target ? [field, args, restrictSelection(nested, model, target)] : part
+			return target ? [field, restrictOrderBy(args, model, target), restrictSelection(nested, model, target)] : part
 		})
 		.filter(part =>
 			validator.validate({
@@ -173,3 +180,16 @@ const restrictSelection = (selection: Actions.SelectionNode, model: Model.Schema
 			}).length === 0
 		)
 }
+
+/** The validator lets any `orderBy` through. */
+const restrictOrderBy = (args: JSONObject, model: Model.Schema, entity: Model.Entity): JSONObject =>
+	Array.isArray(args.orderBy) ? { ...args, orderBy: args.orderBy.filter(it => isValidOrder(it, model, entity)) } : args
+
+const isValidOrder = (order: JSONValue | undefined, model: Model.Schema, entity: Model.Entity): boolean =>
+	typeof order === 'object' && order !== null && Object.entries(order).every(([field, value]) => {
+		if (field === '_random' || field === '_randomSeeded') {
+			return true
+		}
+		const target = entity.fields[field] && getTargetEntity(model, entity, field)
+		return target ? isValidOrder(value, model, target) : Boolean(entity.fields[field])
+	})

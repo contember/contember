@@ -189,8 +189,9 @@ const matches = (row: Record<string, any>, where: Record<string, any>): boolean 
 	})
 
 /** What an identity with all the roles together may do, as the engine evaluates it; conditional rights by the row. */
-const getRights = (schema: Schema, roles: readonly string[]): Set<string> => {
+const getRights = (schema: Schema, ownRoles: readonly string[]): Set<string> => {
 	const normalized = normalizeSchema(schema)
+	const roles = [...ownRoles, ...Object.keys(normalized.acl.roles).filter(it => normalized.acl.roles[it].implicit)]
 	const factory = new PermissionFactory()
 	const rights = new Set<string>()
 	for (const scope of ['root', 'all'] as const) {
@@ -244,7 +245,7 @@ function* getAcls(): Iterable<Acl.Schema> {
 				for (const importerCustomPrimary of stated) {
 					for (const baseCustomPrimary of [undefined, false]) {
 						for (const refreshMaterializedView of [undefined, false]) {
-							for (const administrator of ['admin', 'content_admin']) {
+							for (const administrator of ['admin', 'content_admin', 'guard']) {
 								yield {
 									customPrimary,
 									roles: {
@@ -286,7 +287,8 @@ function* getAcls(): Iterable<Acl.Schema> {
 										// `normalizeSchema` allows this role whatever it does not state.
 										[administrator]: {
 											variables: scoped,
-											entities: {},
+											implicit: administrator === 'guard',
+											entities: administrator === 'guard' ? { Article: { predicates: {}, operations: { customPrimary: false } } } : {},
 											content: { export: false, import: false, refreshMaterializedView: false },
 											system: { history: false, export: false, import: false },
 											s3: {},
@@ -307,7 +309,7 @@ test('between batches, no combination of roles may do what it could not before',
 	const wider: unknown[] = []
 	for (const acl of getAcls()) {
 		const schemas = await getSchemasBetweenBatches(acl)
-		for (const roles of getCombinations(Object.keys(acl.roles))) {
+		for (const roles of getCombinations(Object.keys(acl.roles).filter(it => !acl.roles[it].implicit))) {
 			const before = getRights({ ...initial, acl }, roles)
 			for (const [batch, schema] of schemas.entries()) {
 				const gained = [...getRights(schema, roles)].filter(it => !before.has(it))

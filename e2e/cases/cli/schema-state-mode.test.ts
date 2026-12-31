@@ -213,7 +213,7 @@ test('a data migration uses what the same run created and will remove, when the 
 
 	const result = await execute()
 	expect(result).toMatchObject({ exitCode: 0 })
-	expect(result.stderr).not.toContain('does not have all its rights')
+	expect(result.stderr).not.toContain('lacks some of its rights')
 	expect((await content(`query { listArticle { slug } listNote { text } }`)).data)
 		.toStrictEqual({ listArticle: [{ slug: 'World' }], listNote: [{ text: 'World' }] })
 	expect((await storedSchema()).acl).toStrictEqual(v3.acl)
@@ -254,7 +254,7 @@ test('a data migration without its rights fails before anything is lost, and the
 	await writeState(v3)
 	const second = await execute()
 	expect(second).toMatchObject({ exitCode: 0 })
-	expect(second.stderr).not.toContain('does not have all its rights')
+	expect(second.stderr).not.toContain('lacks some of its rights')
 	expect((await content(`query { listArticle { slug } listNote { text } }`)).data)
 		.toStrictEqual({ listArticle: [{ slug: 'World' }], listNote: [{ text: 'World' }] })
 	expect((await storedSchema()).acl).toStrictEqual(v3.acl)

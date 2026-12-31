@@ -1,6 +1,5 @@
 import { MigrationPrinter } from './MigrationPrinter.js'
 import {
-	AnyMigrationStatus,
 	DataMigrationFactoryError,
 	getChangedStateParts,
 	isSchemaMigration,
@@ -93,13 +92,15 @@ export class MigrationExecutionFacade {
 		}
 
 		let migrationsToConfirm: MigrationToExecuteOkStatus[] = []
+		let laterMigrations: MigrationToExecuteOkStatus[] = []
 		let isEmptyProject = true
 		if (localMigrations.length > 0) {
 			const status = await this.resolvePreflightStatus({ force })
-			isEmptyProject = !hasExecutedMigration(status)
+			isEmptyProject = !status.allMigrations.some(it => 'executedMigration' in it)
 			migrationsToConfirm = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 				: status.migrationsToExecute
+			laterMigrations = status.migrationsToExecute.slice(migrationsToConfirm.length)
 			if (migrationsToConfirm.length === 0 && !mayUpdateStateOnly) {
 				this.output.info('No migrations to execute')
 				return false
@@ -112,7 +113,7 @@ export class MigrationExecutionFacade {
 		if (schemaState) {
 			await this.assertNoLostStateChange(migrationsToConfirm, schemaState, onUncheckedStateChanges)
 			if (!isEmptyProject) {
-				await this.warnAboutLateRights(migrationsToConfirm, schemaState, onLateRights)
+				await this.warnAboutLateRights({ migrations: migrationsToConfirm, laterMigrations, schemaState, onLateRights })
 			}
 		}
 		if (schemaState && localMigrations.length === 0) {
@@ -196,7 +197,6 @@ export class MigrationExecutionFacade {
 				migrations,
 				schemaState,
 				laterMigrations: status.migrationsToExecute.slice(migrations.length),
-				isReplay: !hasExecutedMigration(status),
 				contentMigrationFactoryArgs: {
 					apiToken,
 					apiBaseUrl: project.endpoint,
@@ -276,52 +276,47 @@ export class MigrationExecutionFacade {
 	 * Which rights a function needs is known only when it runs, so this cannot refuse the run. A function without a right mostly fails,
 	 * but one that only sees fewer rows ends as executed, so the caller has to learn about it also from a run that passes.
 	 */
-	private async warnAboutLateRights(
-		migrations: MigrationToExecuteOkStatus[],
-		schemaState: SchemaState,
-		onLateRights?: (lateRights: LateRights[]) => void,
-	): Promise<void> {
-		const lateRights = await this.migrationExecutor.findLateRights({ client: this.systemClientProvider.get(), migrations, schemaState })
+	private async warnAboutLateRights({ onLateRights, ...args }: {
+		migrations: MigrationToExecuteOkStatus[]
+		laterMigrations: MigrationToExecuteOkStatus[]
+		schemaState: SchemaState
+		onLateRights?: (lateRights: LateRights[]) => void
+	}): Promise<void> {
+		const lateRights = await this.migrationExecutor.findLateRights({ client: this.systemClientProvider.get(), ...args })
 		if (lateRights.length === 0) {
 			return
 		}
 		onLateRights?.(lateRights)
+		// By lines, because the output drops line breaks inside a message.
 		this.output.warn(
-			'Warning: function migrations run with the rights that are on the server now. The state/ files are applied only at the end of the run, so'
-				+ ' the "admin" role does not have all its rights yet to:\n'
-				+ lateRights.map(it => `- in ${it.migration}: ${listFirst(it.rights)}\n`).join('')
-				+ 'If a function needs them, it fails after the migrations before it are applied, or it sees fewer rows.'
-				+ ` In that case do not run this; split the deploy in two. ${splitAdvice}`,
+			'Warning: the state/ files are applied only at the end of the run. Until then, function migrations have only the rights that are on the server now.'
+				+ ' The "admin" role lacks some of its rights to:',
+		)
+		for (const { migration, rights } of lateRights) {
+			this.output.warn(`- in ${migration}: ${listFirst(rights)}`)
+		}
+		this.output.warn(
+			'If a function needs them, it fails after the migrations before it are applied, or it sees fewer rows. In that case do not run this; split the'
+				+ ` deploy in two. ${splitAdvice}`,
 		)
 	}
 
-	private describeFactoryError(error: DataMigrationFactoryError): CliError {
-		const { migration, executed, pending, lateRights, cause } = error
-		if (cause instanceof Error && cause.stack) {
-			this.output.error(cause.stack)
-		}
+	private describeFactoryError({ migration, executed, pending, lateRights, cause }: DataMigrationFactoryError): CliError {
+		const { message, exitCode } = toCliError(cause)
+		this.output.error(cause instanceof Error && cause.stack ? cause.stack : message)
 		return new CliError(
 			[
-				error.message,
+				// The rest can be a whole request with its response.
+				`Function migration ${migration} failed: ${message.split('\n')[0]}.`,
 				executed.length > 0 ? `Executed before it, and kept: ${executed.join(', ')}.` : 'No migration was executed before it.',
-				`Not executed: ${
-					pending.join(', ')
-				}. The state/ files were not applied: rights, validation and actions are as before, without what names a removed entity or field.`,
-				'What the function already wrote stays. You can run "migrations:execute" again; it starts this function from its beginning.',
-				...lateRights.length > 0
-					? [
-						`If the function failed because the "admin" role lacks a right, running it again fails the same way. It does not have all its rights yet to: ${
-							listFirst(lateRights)
-						}. ${splitAdvice}`,
-					]
-					: [],
-			].join('\n'),
-			{
-				code: 'FUNCTION_MIGRATION_FAILED',
-				exitCode: toCliError(cause).exitCode,
-				details: { migration, executed, pending, lateRights },
-				cause,
-			},
+				`Not executed: ${pending.join(', ')}.`,
+				'The state/ files were not applied: rights, validation and actions are as before, without what names a removed entity or field.',
+				'What the function already wrote stays. The next "migrations:execute" starts it from its beginning.',
+				'If it needs a right or a change of validation that only the new state/ files bring, running it again fails the same way.',
+				...lateRights.length > 0 ? [`The "admin" role lacks some of its rights to: ${listFirst(lateRights)}.`] : [],
+				`Then split the deploy. ${splitAdvice}`,
+			].join(' '),
+			{ code: 'FUNCTION_MIGRATION_FAILED', exitCode, details: { migration, executed, pending, lateRights, cause: message }, cause },
 		)
 	}
 
@@ -438,9 +433,6 @@ const splitAdvice = 'First deploy a version of the project that has only the mig
 	+ ' then deploy the rest. See "Function migrations" in the documentation of schema state mode.'
 
 const listFirst = (items: readonly string[]): string => items.slice(0, 10).join(', ') + (items.length > 10 ? ` and ${items.length - 10} more` : '')
-
-const hasExecutedMigration = ({ allMigrations }: { allMigrations: AnyMigrationStatus[] }): boolean =>
-	allMigrations.some(it => 'executedMigration' in it)
 
 /**
  * The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently.

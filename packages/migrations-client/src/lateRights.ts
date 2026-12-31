@@ -1,5 +1,5 @@
-import { Acl, Model, ProjectRole } from '@contember/schema'
-import { deepCompare, emptySchema, normalizeSchema, splitEntityPermissions } from '@contember/schema-utils'
+import { Acl, Model, ProjectRole, Schema } from '@contember/schema'
+import { deepCompare, getRoleVariables, normalizeSchema, splitEntityPermissions } from '@contember/schema-utils'
 
 type Grant = {
 	readonly operation: string
@@ -8,37 +8,43 @@ type Grant = {
 }
 
 /**
- * Names the entities (`Article`) and fields (`Article.title`) of `model` that `admin` lacks rights to under `acl`, and either gets them
- * from `targetAcl`, or did not find them on the server. An `admin` that `acl` does not define may do everything, so it lacks nothing.
+ * Names the entities (`Article`) and fields (`Article.title`) of the `current` model to which `admin` lacks a right that it has in `server`
+ * or in `target`, and those that only this run has, where no state gives it any. Also `admin.stages` and `admin.variables` when they
+ * change in `target`. An `admin` that the ACL does not define may do everything, so it lacks nothing.
  *
  * It only informs: nobody knows which rights a data migration needs until it runs.
  */
-export const findLateRights = ({ model, serverModel, acl, targetAcl }: {
-	model: Model.Schema
-	serverModel: Model.Schema
-	acl: Acl.Schema
-	targetAcl: Acl.Schema
-}): string[] => {
-	if (!acl.roles[ProjectRole.ADMIN]) {
+export const findLateRights = ({ server, current, target }: { server: Schema; current: Schema; target: Schema }): string[] => {
+	if (!current.acl.roles[ProjectRole.ADMIN]) {
 		return []
 	}
-	const normalize = (acl: Acl.Schema) => normalizeSchema({ ...emptySchema, model, acl }).acl
-	const [currentAcl, finalAcl] = [normalize(acl), normalize(targetAcl)]
-	return Object.values(model.entities).flatMap((entity): string[] => {
-		if (!serverModel.entities[entity.name]) {
+	const [serverAcl, currentAcl, targetAcl] = [server, current, target].map(it => normalizeSchema(it).acl)
+	const isLate = (getGrants: (acl: Acl.Schema) => Grant[]) => {
+		const grants = getGrants(currentAcl)
+		return [...getGrants(serverAcl), ...getGrants(targetAcl)].some(grant => !grants.some(it => includesGrant(it, grant)))
+	}
+	const isTemporary = (entity: string, field: string) => !server.model.entities[entity]?.fields[field] || !target.model.entities[entity]?.fields[field]
+
+	const entities = Object.values(current.model.entities).flatMap((entity): string[] => {
+		if (!server.model.entities[entity.name]) {
 			return [entity.name]
-		}
-		const isLate = (getGrants: (acl: Acl.Schema) => Grant[]) => {
-			const current = getGrants(currentAcl)
-			return getGrants(finalAcl).some(grant => !current.some(it => includesGrant(it, grant)))
 		}
 		return [
 			...isLate(it => getEntityGrants(it, ProjectRole.ADMIN, entity)) ? [entity.name] : [],
 			...Object.keys(entity.fields)
-				.filter(field => !serverModel.entities[entity.name].fields[field] || isLate(it => getFieldGrants(it, ProjectRole.ADMIN, entity.name, field)))
+				.filter(field => {
+					const getGrants = (acl: Acl.Schema) => getFieldGrants(acl, ProjectRole.ADMIN, entity.name, field)
+					return isLate(getGrants) || (isTemporary(entity.name, field) && getGrants(currentAcl).length === 0)
+				})
 				.map(field => `${entity.name}.${field}`),
 		]
 	})
+	const isChanged = (get: (acl: Acl.Schema) => unknown) => deepCompare(get(currentAcl), get(targetAcl)).length > 0
+	return [
+		...isChanged(it => it.roles[ProjectRole.ADMIN].stages) ? ['admin.stages'] : [],
+		...isChanged(it => getRoleVariables(ProjectRole.ADMIN, it)) ? ['admin.variables'] : [],
+		...entities,
+	]
 }
 
 const includesGrant = (grant: Grant, other: Grant): boolean =>

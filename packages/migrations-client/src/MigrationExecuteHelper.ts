@@ -5,16 +5,17 @@ import { SchemaState } from './SchemaStateManager.js'
 import { DataMigrationStateResolver } from './DataMigrationState.js'
 import { ContentMigrationFactoryArgs, isSchemaMigration, ResolvedMigrationContent, SchemaMigration } from './MigrationFile.js'
 import { emptySchema } from '@contember/schema-utils'
-import { SchemaMigrator } from '@contember/schema-migrations'
+import { Model, Schema } from '@contember/schema'
+import { isSchemaStateModification, SchemaMigrator } from '@contember/schema-migrations'
 
 /** What `admin`, as which data migration factories work, may not use while one of them runs. */
 export interface LateRights {
 	readonly migration: string
-	/** Entities (`Article`) and fields (`Article.title`). */
+	/** Entities (`Article`), fields (`Article.title`), and `admin.stages` or `admin.variables` when they change. */
 	readonly rights: readonly string[]
 }
 
-/** In schema state mode: a factory threw. Everything before it stays executed, nothing after it has started. */
+/** In schema state mode: a factory, or a query it returned, failed. Everything before it stays executed, nothing after it has started. */
 export class DataMigrationFactoryError extends Error {
 	constructor(
 		public readonly migration: string,
@@ -27,6 +28,13 @@ export class DataMigrationFactoryError extends Error {
 	}
 }
 
+interface PlanArgs {
+	readonly client: SystemClient
+	readonly migrations: MigrationToExecuteOkStatus[]
+	readonly laterMigrations: MigrationToExecuteOkStatus[]
+	readonly schemaState: SchemaState
+}
+
 interface FactoryPlan {
 	/** To send before the factory, in the same call as the migrations leading to its model. Undefined when the last one still holds. */
 	readonly state: SchemaState | undefined
@@ -36,13 +44,10 @@ interface FactoryPlan {
 export class MigrationExecutor {
 	constructor(private readonly schemaMigrator: SchemaMigrator) {}
 
-	/** Rights that the factories in `migrations` do not have yet. Changes nothing; for a project with some migrations executed. */
-	async findLateRights({ client, migrations, schemaState }: {
-		client: SystemClient
-		migrations: MigrationToExecuteOkStatus[]
-		schemaState: SchemaState
-	}): Promise<LateRights[]> {
-		const { factories } = await this.plan({ client, migrations, laterMigrations: [], schemaState, isReplay: false })
+	/** Rights that the factories in `migrations` do not have yet. Changes nothing. */
+	async findLateRights(args: Pick<PlanArgs, 'client' | 'migrations' | 'laterMigrations' | 'schemaState'>): Promise<LateRights[]> {
+		const { migrations } = args
+		const { factories } = await this.plan(args)
 		return [...factories]
 			.map(([index, { lateRights }]) => ({ migration: migrations[index].name, rights: lateRights }))
 			.filter(it => it.rights.length > 0)
@@ -55,7 +60,6 @@ export class MigrationExecutor {
 		force,
 		schemaState,
 		laterMigrations = [],
-		isReplay = false,
 		log = () => null,
 	}: {
 		client: SystemClient
@@ -67,8 +71,6 @@ export class MigrationExecutor {
 		schemaState?: SchemaState
 		/** Pending migrations that this run leaves out. */
 		laterMigrations?: MigrationToExecuteOkStatus[]
-		/** The project was empty and `migrations` replay its whole history. */
-		isReplay?: boolean
 	}): Promise<void> {
 		if (migrations.length === 0 && !schemaState) {
 			return
@@ -115,7 +117,7 @@ export class MigrationExecutor {
 		}
 
 		// Before the first call, so that migrations that do not fit stop the run before it changes anything.
-		const plan = schemaState && await this.plan({ client, migrations, laterMigrations, schemaState, isReplay })
+		const plan = schemaState && await this.plan({ client, migrations, laterMigrations, schemaState })
 
 		if (migrations.length > 0) {
 			log('Executing...')
@@ -129,6 +131,7 @@ export class MigrationExecutor {
 				await executeMigrations()
 				try {
 					migrationsToRun.push(await migrationContent.factory({ ...contentMigrationFactoryArgs, migration: migration.localMigration }))
+					await executeMigrations()
 				} catch (e) {
 					if (!factoryPlan) {
 						throw e
@@ -136,7 +139,6 @@ export class MigrationExecutor {
 					const names = migrations.map(it => it.name)
 					throw new DataMigrationFactoryError(migration.name, names.slice(0, index), names.slice(index), factoryPlan.lateRights, e)
 				}
-				await executeMigrations()
 			} else {
 				migrationsToRun.push(migrationContent)
 			}
@@ -149,13 +151,9 @@ export class MigrationExecutor {
 	}
 
 	/** What to send before the factories, by their index in `migrations`, and at the end of a run that leaves later migrations out. */
-	private async plan({ client, migrations, laterMigrations, schemaState, isReplay }: {
-		client: SystemClient
-		migrations: MigrationToExecuteOkStatus[]
-		laterMigrations: MigrationToExecuteOkStatus[]
-		schemaState: SchemaState
-		isReplay: boolean
-	}): Promise<{ factories: Map<number, FactoryPlan>; stateAtEnd: SchemaState | undefined }> {
+	private async plan(
+		{ client, migrations, laterMigrations, schemaState }: PlanArgs,
+	): Promise<{ factories: Map<number, FactoryPlan>; stateAtEnd: SchemaState | undefined }> {
 		const factories = new Map<number, FactoryPlan>()
 		const contents = await Promise.all(migrations.map(it => it.localMigration.getContent()))
 		const lastFactory = contents.map(it => it.type).lastIndexOf('factory')
@@ -163,7 +161,10 @@ export class MigrationExecutor {
 		if (lastFactory < 0 && !leavesLater) {
 			return { factories, stateAtEnd: undefined }
 		}
-		const resolver = new DataMigrationStateResolver(this.schemaMigrator, isReplay ? emptySchema : await client.getSchema(), isReplay)
+		const server = await client.getSchema()
+		const laterContents = await Promise.all(laterMigrations.map(it => it.localMigration.getContent()))
+		const finalModel = this.resolveModel(server.model, [...contents, ...laterContents].filter(isSchemaMigration))
+		const resolver = new DataMigrationStateResolver(this.schemaMigrator, server)
 		let isSent = false
 		for (const [index, content] of contents.entries()) {
 			if (isSchemaMigration(content)) {
@@ -172,11 +173,27 @@ export class MigrationExecutor {
 					isSent = false
 				}
 			} else if (content.type === 'factory') {
-				factories.set(index, { state: isSent ? undefined : resolver.getCurrentState(), lateRights: resolver.getLateRights(schemaState) })
+				factories.set(index, { state: isSent ? undefined : resolver.getCurrentState(), lateRights: resolver.getLateRights(schemaState, finalModel) })
 				isSent = true
 			}
 		}
 		return { factories, stateAtEnd: leavesLater ? resolver.getCurrentState() : undefined }
+	}
+
+	/** Undefined when the migrations do not fit; the server refuses them later. */
+	private resolveModel(model: Model.Schema, migrations: SchemaMigration[]): Model.Schema | undefined {
+		try {
+			return migrations.reduce<Schema>(
+				(schema, { modifications, formatVersion }) =>
+					this.schemaMigrator.applyModifications(schema, modifications.filter(it => !isSchemaStateModification(it)), formatVersion),
+				{
+					...emptySchema,
+					model,
+				},
+			).model
+		} catch {
+			return undefined
+		}
 	}
 }
 

@@ -56,7 +56,7 @@ type Event =
 	| { type: 'snapshot-lookup' }
 	| { type: 'snapshot-build' }
 	| { type: 'snapshot-apply'; schemaState: SchemaState | undefined }
-	| { type: 'execute-migrations'; schemaState: SchemaState | undefined; later: string[]; isReplay: boolean | undefined }
+	| { type: 'execute-migrations'; schemaState: SchemaState | undefined; later: string[] }
 	| { type: 'list-variables' }
 
 class RecordingSystemClient extends SystemClient {
@@ -150,7 +150,6 @@ class RecordingMigrationExecutor extends MigrationExecutor {
 			type: 'execute-migrations',
 			schemaState: args.schemaState,
 			later: (args.laterMigrations ?? []).map(it => it.name),
-			isReplay: args.isReplay,
 		})
 		if (this.executionError) {
 			throw this.executionError
@@ -526,7 +525,7 @@ test('executes a pending rights migration when the state files match the project
 	await stateManager.extractState(withRole)
 
 	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
-	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: withRole.acl }, isReplay: true })
+	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: withRole.acl } })
 })
 
 test('a pending rights migration is not refused for another part, nor for another order of items', async () => {
@@ -584,7 +583,7 @@ test('names the rights that a function migration will not have, before anything 
 
 test('a failed function migration tells what was executed, what was not and how to split the deploy', async () => {
 	const fail = async (lateRights: string[]) => {
-		const executionError = new DataMigrationFactoryError('b', ['a'], ['b', 'c'], lateRights, new Error('not authorized'))
+		const executionError = new DataMigrationFactoryError('b', ['a'], ['b', 'c'], lateRights, new Error('not authorized\n{ response }'))
 		const { facade, io } = await createHarness({ state: true, migration: true, executionError })
 		const error = await facade.execute({ requireConfirmation: false }).then(() => null, (reason: unknown) => reason)
 		if (!(error instanceof CliError)) {
@@ -595,11 +594,17 @@ test('a failed function migration tells what was executed, what was not and how 
 	}
 	const error = await fail(['Article.slug'])
 	expect(error).toMatchObject({ code: 'FUNCTION_MIGRATION_FAILED', exitCode: ExitCode.InternalError })
-	expect(error.details).toStrictEqual({ migration: 'b', executed: ['a'], pending: ['b', 'c'], lateRights: ['Article.slug'] })
-	expect(error.message).toContain('Migration b failed: not authorized\nExecuted before it, and kept: a.\nNot executed: b, c.')
-	expect(error.message).toContain('Article.slug. First deploy a version')
+	expect(error.details).toStrictEqual({
+		migration: 'b',
+		executed: ['a'],
+		pending: ['b', 'c'],
+		lateRights: ['Article.slug'],
+		cause: 'not authorized\n{ response }',
+	})
+	expect(error.message).toStartWith('Function migration b failed: not authorized. Executed before it, and kept: a. Not executed: b, c.')
+	expect(error.message).toContain('lacks some of its rights to: Article.slug. Then split the deploy. First deploy a version')
 
-	expect((await fail([])).message).not.toContain('First deploy')
+	expect((await fail([])).message).not.toContain('lacks some of its rights')
 })
 
 test('a pending trigger migration is refused for another order that has a meaning', async () => {
@@ -648,7 +653,7 @@ test('the state goes with the snapshot only when no migration follows it', async
 	await writeMigration(filesManager, '2024-01-02-120000-enum', [{ modification: 'createEnum', enumName: 'status', values: ['a'] }])
 	await facade.execute({ requireConfirmation: false })
 	expect(events.find(it => it.type === 'snapshot-apply')).toMatchObject({ schemaState: undefined })
-	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: emptySchema.acl }, isReplay: false })
+	expect(events.find(it => it.type === 'execute-migrations')).toMatchObject({ schemaState: { acl: emptySchema.acl } })
 })
 
 test('--until names the migrations left out, and alone does not push the state', async () => {

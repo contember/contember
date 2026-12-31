@@ -239,15 +239,20 @@ test('modifications of overridden parts that do not fit the stored ones are reco
 	expect(queries.filter(it => /^\s*insert into\s+"system"\."schema_migration"/i.test(it.sql))).toHaveLength(1)
 })
 
-test('a snapshot older than the state is saved with the part of the state that its model has', async () => {
+test('a snapshot older than the state is saved with the part of the state that its model has, and without rights', async () => {
 	const base = createSchema(WithoutSubtitle)
 	const modifications = differ.diffSchemas(emptySchema, base, { skipNonModelDiffers: true })
-	const { migrator, common, savedSchemas } = createRun(null)
-	await migrator.migrateFromSnapshot({
-		...common,
-		snapshot: { formatVersion: VERSION_LATEST, modifications },
-		covers: [schemaMigration('2024-01-01-120000', modifications)],
-		schemaState: stateOf(before),
-	})
-	expect(savedSchemas()).toStrictEqual([after])
+	const save = async (schemaState: SchemaStateInput) => {
+		const { migrator, common, savedSchemas } = createRun(null)
+		await migrator.migrateFromSnapshot({
+			...common,
+			snapshot: { formatVersion: VERSION_LATEST, modifications },
+			covers: [schemaMigration('2024-01-01-120000', modifications)],
+			schemaState,
+		})
+		return savedSchemas()
+	}
+	expect(Object.keys(before.acl.roles)).not.toHaveLength(0)
+	expect(await save(stateOf(before))).toStrictEqual([{ ...after, acl: emptySchema.acl }])
+	expect(await save(stateOf(after))).toStrictEqual([after])
 })

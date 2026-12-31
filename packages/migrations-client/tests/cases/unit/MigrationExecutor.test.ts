@@ -491,8 +491,15 @@ test('only an empty project follows the actions and validation of the migrations
 	])
 	const [batch] = await run({ executed: [init], pending: [old, fill], server: createSchema(Initial), target: stateOf(initial) })
 	expect(batch.state).toStrictEqual(stateOf(createSchema(Initial)))
-	const [replayed] = await run({ executed: [], pending: [init, old, fill], server: emptySchema, target: stateOf(initial) })
+	const createHook = modelMigration('2024-01-01-130000', [{
+		modification: 'createTarget',
+		target: { type: 'webhook', name: 'hook', url: 'http://localhost' },
+	}])
+	const [replayed] = await run({ executed: [], pending: [init, createHook, old, fill], server: emptySchema, target: stateOf(initial) })
 	expect(replayed.state).toMatchObject({ validation: { Article: { title: [required] } }, actions: { triggers: { watch: { name: 'watch' } } } })
+
+	const [withoutHook] = await run({ executed: [], pending: [init, old, fill], server: emptySchema, target: stateOf(initial) })
+	expect(withoutHook.state?.actions).toStrictEqual({ targets: {}, triggers: {} })
 })
 
 test('a run that leaves migrations out ends with the current rights, also after a data migration', async () => {

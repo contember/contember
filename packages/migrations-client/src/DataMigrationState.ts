@@ -53,7 +53,11 @@ export class DataMigrationStateResolver {
 
 	/** What the server has now, restricted to the model that the applied migrations lead to. */
 	public getCurrentState(): SchemaState {
-		return SchemaStateManager.schemaStateFromSchema(restrictSchemaToModel(this.schema))
+		const state = SchemaStateManager.schemaStateFromSchema(restrictSchemaToModel(this.schema))
+		const { triggers, targets } = state.actions
+		// In a history with branches from before schema state mode, a trigger can come after its target was removed.
+		const knownTriggers = Object.fromEntries(Object.entries(triggers).filter(([, it]) => targets[it.target]))
+		return { ...state, actions: { ...state.actions, triggers: knownTriggers } }
 	}
 
 	/** See {@link findLateRights}. Without `finalModel`, when the migrations do not lead to any. */

@@ -120,7 +120,7 @@ If a function needs such a right, or a change of validation that is only in the 
 1. A version of the project with only the migrations before the function, and the `state/` files that `migrations:diff` makes for that version. If a later migration removes a field that the function reads, keep that field in this version, also in the rights.
 2. The function, the migrations after it and their `state/` files.
 
-Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split: there `admin` is unrestricted, and validation follows the migrations. When such a run fails, the next one keeps the validation of that moment; if a later function needs it relaxed, start again with an empty project.
+Each environment that already has data has to get the first part before the second one. If both reach it in one deploy, it is the same as if you did not split them. An empty project needs no split: there `admin` is unrestricted, and validation follows the migrations. When such a run fails, the next one keeps the validation of that moment; if a later function or JSON content migration needs it relaxed, start again with an empty project, or split the deploy when the project already has data.
 
 ##### When a function fails
 

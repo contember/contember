@@ -1,4 +1,4 @@
-import { GraphQlClient } from '@contember/graphql-client'
+import { GraphQlClient, GraphQlClientError } from '@contember/graphql-client'
 import { ExecutedMigration, ExecutedMigrationInfo } from './migrations.js'
 import { SchemaState } from './SchemaStateManager.js'
 import { Schema } from '@contember/schema'
@@ -149,6 +149,18 @@ mutation($version: String!, $modification: MigrationModification!) {
 	public async getSchema(): Promise<Schema> {
 		const { schema } = await this.apiClient.execute<{ schema: unknown }>(`query { schema }`, {})
 		return schemaType(schema)
+	}
+
+	/** Whether the server has a schema state. `false` also from an engine that does not know the field yet. */
+	public async hasSchemaState(): Promise<boolean> {
+		try {
+			return (await this.apiClient.execute<{ hasSchemaState: boolean }>(`query { hasSchemaState }`, {})).hasSchemaState
+		} catch (e) {
+			if (e instanceof GraphQlClientError && e.errors?.some(it => String(it?.message).startsWith('Cannot query field "hasSchemaState"'))) {
+				return false
+			}
+			throw e
+		}
 	}
 
 	public async listExecutedMigrations(): Promise<ExecutedMigrationInfo[]> {

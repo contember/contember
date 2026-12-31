@@ -58,11 +58,13 @@ const buildCommand = ({
 	adminDistDir,
 	facadeConfirmed = false,
 	facadeResult = true,
+	keptServerState = false,
 	apiUrl = 'https://api.example.com',
 }: {
 	adminDistDir?: string
 	facadeConfirmed?: boolean
 	facadeResult?: boolean
+	keptServerState?: boolean
 	apiUrl?: string
 } = {}) => {
 	const remoteProjectProvider = new RemoteProjectProvider()
@@ -85,6 +87,9 @@ const buildCommand = ({
 			facadeCalls.push(args)
 			if (facadeConfirmed) {
 				args.onConfirmed?.()
+			}
+			if (keptServerState) {
+				args.onKeptServerState?.()
 			}
 			return facadeResult
 		},
@@ -219,6 +224,14 @@ describe('DeployCommand', () => {
 		} finally {
 			await rm(workspaceDir, { recursive: true, force: true })
 		}
+	})
+
+	test('says in the JSON payload that the server keeps a schema state', async () => {
+		const { command } = buildCommand({ facadeResult: false, keptServerState: true })
+		const { output, stdout } = createTestOutput()
+
+		expect(await command.run(['--json', '--yes'], output)).toBe(0)
+		expect(JSON.parse(stdout.text)).toMatchObject({ migrationsDeployed: false, keptServerState: true })
 	})
 
 	test('emits the deploy result as data, without the token, in --json mode', async () => {

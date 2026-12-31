@@ -41,8 +41,8 @@ const execute = async (...args: string[]) => {
 		stdout: 'pipe',
 		stderr: 'pipe',
 	})
-	const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited, new Response(proc.stdout).text()])
-	return { stderr, exitCode }
+	const [stderr, exitCode, stdout] = await Promise.all([new Response(proc.stderr).text(), proc.exited, new Response(proc.stdout).text()])
+	return { stderr, exitCode, stdout }
 }
 
 const query = async (path: string, query: string) => {
@@ -446,4 +446,35 @@ test('a rights migration that does not fit the rights on the server is overridde
 
 	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
 	expect(await execute()).toMatchObject({ exitCode: 0 })
+}, 60000)
+
+test('an older version without state/ gets a warning that the server keeps the newer rights', async () => {
+	const warning = 'this version of the project has no state/ directory'
+	const reader = (title: boolean): Options => ({ reader: { predicates: {}, operations: { read: { id: true, title } } } })
+	const older = withRights(V1, reader(false))
+	const newer = withRights(V1, reader(true))
+	await writeFullMigration('2024-01-01-120000-init', emptySchema, older)
+	expect(await execute()).toMatchObject({ exitCode: 0 })
+	expect((await execute()).stderr).not.toContain(warning)
+
+	await writeState(newer)
+	expect(await execute()).toMatchObject({ exitCode: 0 })
+
+	await fs.rm(join(migrationsDir, 'state'), { recursive: true })
+	const nothingPending = await execute()
+	expect(nothingPending).toMatchObject({ exitCode: 0 })
+	expect(nothingPending.stderr).toContain(warning)
+	expect(JSON.parse((await execute('--json')).stdout)).toMatchObject({ status: 'noop', keptServerState: true })
+
+	await writeModelMigration('2024-01-02-120000-add', older, withRights(WithSlugAndNote, reader(false)))
+	expect((await execute()).stderr).toContain(warning)
+	expect((await execute()).stderr).toContain(warning)
+	expect((await storedSchema()).acl).toStrictEqual(newer.acl)
+
+	// What migrations:init-state writes in the older version.
+	await writeState(older)
+	const fixed = await execute()
+	expect(fixed).toMatchObject({ exitCode: 0 })
+	expect(fixed.stderr).not.toContain(warning)
+	expect((await storedSchema()).acl).toStrictEqual(older.acl)
 }, 60000)

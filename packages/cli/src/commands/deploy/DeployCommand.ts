@@ -36,6 +36,8 @@ export interface DeployResult {
 	uncheckedStateChanges?: string[]
 	/** Function migrations that ran before `admin` got some of its rights, in schema state mode. */
 	lateRights?: LateRights[]
+	/** The server keeps ACL, validation, actions and settings from the state/ files of another version; this one has no state/. */
+	keptServerState?: true
 }
 
 export class DeployCommand extends Command<Args, Options> {
@@ -108,6 +110,7 @@ export class DeployCommand extends Command<Args, Options> {
 		let envelopeCoverage: EnvelopeCoverageResult | null = null
 		const uncheckedStateChanges: string[] = []
 		const lateRights: LateRights[] = []
+		let keptServerState = false
 		if (deployMigration) {
 			migrationsDeployed = await this.migrationExecutionFacade.execute({
 				force: false,
@@ -125,6 +128,9 @@ export class DeployCommand extends Command<Args, Options> {
 				},
 				onLateRights: it => {
 					lateRights.push(...it)
+				},
+				onKeptServerState: () => {
+					keptServerState = true
 				},
 			})
 		}
@@ -164,6 +170,7 @@ export class DeployCommand extends Command<Args, Options> {
 			envelopeCoverage,
 			...(uncheckedStateChanges.length > 0 ? { uncheckedStateChanges } : {}),
 			...(lateRights.length > 0 ? { lateRights } : {}),
+			...(keptServerState ? { keptServerState } : {}),
 		}
 		output.data(
 			deployResult,

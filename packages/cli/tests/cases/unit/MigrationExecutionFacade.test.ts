@@ -53,6 +53,7 @@ import type { RemoteWorkloadIdentityTrust } from '../../../src/lib/tenant/worklo
 type Event =
 	| { type: 'create-project'; details: TenantCreateProjectDetails | undefined }
 	| { type: 'list-executed' }
+	| { type: 'has-state' }
 	| { type: 'snapshot-lookup' }
 	| { type: 'snapshot-build' }
 	| { type: 'snapshot-apply'; schemaState: SchemaState | undefined }
@@ -68,12 +69,18 @@ class RecordingSystemClient extends SystemClient {
 		private readonly missingUntilCreated: boolean,
 		private readonly rejection: MigrateError | undefined,
 		private readonly schema: Schema,
+		private readonly schemaState: boolean,
 	) {
 		super(new GraphQlClient({ url: 'http://system.test', apiToken: 'token' }))
 	}
 
 	override async getSchema(): Promise<Schema> {
 		return this.schema
+	}
+
+	override async hasSchemaState(): Promise<boolean> {
+		this.events.push({ type: 'has-state' })
+		return this.schemaState
 	}
 
 	override async migrate(...args: Parameters<SystemClient['migrate']>): Promise<void> {
@@ -215,6 +222,7 @@ const createHarness = async (
 		rejection,
 		executionError,
 		remoteSchema = emptySchema,
+		remoteState = false,
 		loadSchema = async () => emptySchema,
 	}: {
 		state?: boolean
@@ -228,6 +236,7 @@ const createHarness = async (
 		rejection?: MigrateError
 		executionError?: Error
 		remoteSchema?: Schema
+		remoteState?: boolean
 		loadSchema?: () => Promise<Schema>
 	} = {},
 ) => {
@@ -295,6 +304,7 @@ const createHarness = async (
 		remoteMissing,
 		rejection,
 		remoteSchema,
+		remoteState,
 	)
 	const tenantClient = new RecordingTenantProjectClient(events)
 	const tenantProvider = new RecordingTenantClientProvider(tenantClient)
@@ -394,7 +404,7 @@ test('an already-current project with local migrations returns without prompting
 
 	expect(result).toBe(false)
 	expect(confirmations).toBe(0)
-	expect(events).toStrictEqual([{ type: 'list-executed' }])
+	expect(events).toStrictEqual([{ type: 'list-executed' }, { type: 'has-state' }])
 })
 
 test('declining with a usable snapshot neither builds nor applies it', async () => {
@@ -744,4 +754,30 @@ test('reports the coverage check as skipped when the credential may not list wor
 	expect(results).toStrictEqual([{ status: 'skipped', reason: 'the credential may not list workload identities (workloadIdentity:list)' }])
 	expect(io.stderr.text).toContain('envelope coverage check skipped')
 	expect(events.some(event => event.type === 'execute-migrations')).toBe(true)
+})
+
+test('warns when the server has a schema state and the project does not, also with nothing to execute', async () => {
+	for (const pending of [false, true]) {
+		const { facade, io, filesManager } = await createHarness({ migration: true, remoteExecuted: true, remoteState: true })
+		if (pending) {
+			await writeMigration(filesManager, '2024-01-02-120000-later', [{ modification: 'removeTrigger', triggerName: 'old' }])
+		}
+		let kept = 0
+
+		expect(await facade.execute({ requireConfirmation: false, onKeptServerState: () => kept++ })).toBe(pending)
+		expect(kept).toBe(1)
+		expect(io.stderr.text).toContain('this version of the project has no state/ directory')
+		expect(io.stderr.text).toContain('migrations:init-state')
+		await fs.rm(path.join(workDir, 'migrations'), { recursive: true })
+	}
+})
+
+test('asks for no schema state when the project has its own or nothing is executed on the server', async () => {
+	for (const options of [{ state: true, remoteExecuted: true }, { remoteMissing: true }]) {
+		const { facade, io, events } = await createHarness({ migration: true, remoteState: true, ...options })
+		await facade.execute({ requireConfirmation: false })
+		expect(events.map(it => it.type)).not.toContain('has-state')
+		expect(io.stderr.text).not.toContain('no state/ directory')
+		await fs.rm(path.join(workDir, 'migrations'), { recursive: true })
+	}
 })

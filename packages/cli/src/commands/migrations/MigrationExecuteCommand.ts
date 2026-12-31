@@ -44,6 +44,7 @@ export class MigrationExecuteCommand extends Command<Args, Options> {
 		let envelopeCoverage: EnvelopeCoverageResult | null = null
 		const uncheckedStateChanges: string[] = []
 		const lateRights: LateRights[] = []
+		let keptServerState = false
 		const changed = await this.migrationExecutorFacade.execute({
 			force,
 			until,
@@ -58,6 +59,9 @@ export class MigrationExecuteCommand extends Command<Args, Options> {
 			onLateRights: it => {
 				lateRights.push(...it)
 			},
+			onKeptServerState: () => {
+				keptServerState = true
+			},
 		})
 		const result = {
 			status: changed ? 'completed' : 'noop',
@@ -65,6 +69,7 @@ export class MigrationExecuteCommand extends Command<Args, Options> {
 			envelopeCoverage,
 			...(uncheckedStateChanges.length > 0 ? { uncheckedStateChanges } : {}),
 			...(lateRights.length > 0 ? { lateRights } : {}),
+			...(keptServerState ? { keptServerState } : {}),
 		}
 		output.data(result, {
 			human: value => value.status === 'completed' ? 'Migrations executed' : 'No migrations to execute',

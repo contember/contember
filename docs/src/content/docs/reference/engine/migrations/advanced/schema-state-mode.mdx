@@ -70,7 +70,9 @@ Before you switch an existing project, check two things:
 - **Size.** The files hold the full current state, not changes. With many roles and entities, `acl.json` can have several megabytes, and the engine receives it on every `migrations:execute`. The engine's request limit (`CONTEMBER_HTTP_REQUEST_BODY_SIZE`) must allow it.
 
 :::caution
-Do not go back to a commit without the `state/` directory. The CLI then runs in the classic mode, and the server keeps the ACL, validation, actions and settings of the last state it received.
+Do not deploy a commit without the `state/` directory after the switch, for example in a rollback. The CLI then runs in the classic mode, and the server keeps the ACL, validation, actions and settings of the last state it received.
+
+`migrations:execute` and `deploy` warn about it, and their `--json` output has `"keptServerState": true`; both the CLI and the engine must know this check, and the server must have received a state since the engine knows it. To bring back the rights of the older commit, run `migrations:init-state` in it and deploy it with the new `state/` directory.
 :::
 
 #### Opting out for a new project

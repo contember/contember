@@ -7,7 +7,6 @@ export {
 	VERSION_LATEST,
 } from '@contember/schema-migrations'
 export type { Migration, MigrationInfo } from '@contember/schema-migrations'
-export { SplitDeployRequiredError } from './DataMigrationState.js'
 export * from './JsLoader.js'
 export * from './JsonLoader.js'
 export * from './MigrationCreator.js'

@@ -7,8 +7,46 @@ import { ContentMigrationFactoryArgs, isSchemaMigration, ResolvedMigrationConten
 import { emptySchema } from '@contember/schema-utils'
 import { SchemaMigrator } from '@contember/schema-migrations'
 
+/** What `admin`, as which data migration factories work, may not use while one of them runs. */
+export interface LateRights {
+	readonly migration: string
+	/** Entities (`Article`) and fields (`Article.title`). */
+	readonly rights: readonly string[]
+}
+
+/** In schema state mode: a factory threw. Everything before it stays executed, nothing after it has started. */
+export class DataMigrationFactoryError extends Error {
+	constructor(
+		public readonly migration: string,
+		public readonly executed: readonly string[],
+		public readonly pending: readonly string[],
+		public readonly lateRights: readonly string[],
+		cause: unknown,
+	) {
+		super(`Migration ${migration} failed: ${cause instanceof Error ? cause.message : cause}`, { cause })
+	}
+}
+
+interface FactoryPlan {
+	/** To send before the factory, in the same call as the migrations leading to its model. Undefined when the last one still holds. */
+	readonly state: SchemaState | undefined
+	readonly lateRights: readonly string[]
+}
+
 export class MigrationExecutor {
 	constructor(private readonly schemaMigrator: SchemaMigrator) {}
+
+	/** Rights that the factories in `migrations` do not have yet. Changes nothing; for a project with some migrations executed. */
+	async findLateRights({ client, migrations, schemaState }: {
+		client: SystemClient
+		migrations: MigrationToExecuteOkStatus[]
+		schemaState: SchemaState
+	}): Promise<LateRights[]> {
+		const { factories } = await this.plan({ client, migrations, laterMigrations: [], schemaState, isReplay: false })
+		return [...factories]
+			.map(([index, { lateRights }]) => ({ migration: migrations[index].name, rights: lateRights }))
+			.filter(it => it.rights.length > 0)
+	}
 
 	async executeMigrations({
 		client,
@@ -76,8 +114,8 @@ export class MigrationExecutor {
 			batchSchemaState = undefined
 		}
 
-		// Before the first call, so that a refused run changes nothing.
-		const statesBeforeFactories = schemaState && await this.planStates({ client, migrations, laterMigrations, schemaState, isReplay })
+		// Before the first call, so that migrations that do not fit stop the run before it changes anything.
+		const plan = schemaState && await this.plan({ client, migrations, laterMigrations, schemaState, isReplay })
 
 		if (migrations.length > 0) {
 			log('Executing...')
@@ -86,58 +124,59 @@ export class MigrationExecutor {
 		for (const [index, migration] of migrations.entries()) {
 			const migrationContent = await migration.localMigration.getContent()
 			if (migrationContent.type === 'factory') {
-				batchSchemaState = statesBeforeFactories?.get(index)
+				const factoryPlan = plan?.factories.get(index)
+				batchSchemaState = factoryPlan?.state
 				await executeMigrations()
-				const result = await migrationContent.factory({
-					...contentMigrationFactoryArgs,
-					migration: migration.localMigration,
-				})
-				migrationsToRun.push(result)
+				try {
+					migrationsToRun.push(await migrationContent.factory({ ...contentMigrationFactoryArgs, migration: migration.localMigration }))
+				} catch (e) {
+					if (!factoryPlan) {
+						throw e
+					}
+					const names = migrations.map(it => it.name)
+					throw new DataMigrationFactoryError(migration.name, names.slice(0, index), names.slice(index), factoryPlan.lateRights, e)
+				}
 				await executeMigrations()
 			} else {
 				migrationsToRun.push(migrationContent)
 			}
 		}
-		batchSchemaState = laterMigrations.length > 0 ? statesBeforeFactories?.get(migrations.length) : schemaState
+		batchSchemaState = laterMigrations.length > 0 ? plan?.stateAtEnd : schemaState
 		await executeMigrations()
 		if (migrations.length > 0) {
 			log('Migration executed')
 		}
 	}
 
-	/**
-	 * The states to send before the factories, by the index of the factory in `migrations`, and at the end of a run that leaves later
-	 * migrations out. Each goes in the same call as the migrations leading to its model.
-	 */
-	private async planStates({ client, migrations, laterMigrations, schemaState, isReplay }: {
+	/** What to send before the factories, by their index in `migrations`, and at the end of a run that leaves later migrations out. */
+	private async plan({ client, migrations, laterMigrations, schemaState, isReplay }: {
 		client: SystemClient
 		migrations: MigrationToExecuteOkStatus[]
 		laterMigrations: MigrationToExecuteOkStatus[]
 		schemaState: SchemaState
 		isReplay: boolean
-	}): Promise<Map<number, SchemaState>> {
-		const states = new Map<number, SchemaState>()
-		const contents = await Promise.all([...migrations, ...laterMigrations].map(it => it.localMigration.getContent()))
-		const stops = contents.slice(0, migrations.length).flatMap((it, index) => it.type === 'factory' ? [index] : [])
-		if (laterMigrations.length > 0) {
-			stops.push(migrations.length)
-		}
-		if (stops.length === 0) {
-			return states
+	}): Promise<{ factories: Map<number, FactoryPlan>; stateAtEnd: SchemaState | undefined }> {
+		const factories = new Map<number, FactoryPlan>()
+		const contents = await Promise.all(migrations.map(it => it.localMigration.getContent()))
+		const lastFactory = contents.map(it => it.type).lastIndexOf('factory')
+		const leavesLater = laterMigrations.length > 0
+		if (lastFactory < 0 && !leavesLater) {
+			return { factories, stateAtEnd: undefined }
 		}
 		const resolver = new DataMigrationStateResolver(this.schemaMigrator, isReplay ? emptySchema : await client.getSchema(), isReplay)
-		let start = 0
-		for (const stop of stops) {
-			const applied = contents.slice(start, stop).filter(isSchemaMigration)
-			applied.forEach(it => applyMigration(resolver, it))
-			if (stop === migrations.length) {
-				states.set(stop, resolver.getCurrentState())
-			} else if (start === 0 || applied.length > 0) {
-				states.set(stop, resolver.getFactoryState(schemaState, contents.slice(stop).filter(isSchemaMigration)))
+		let isSent = false
+		for (const [index, content] of contents.entries()) {
+			if (isSchemaMigration(content)) {
+				if (index < lastFactory || leavesLater) {
+					applyMigration(resolver, content)
+					isSent = false
+				}
+			} else if (content.type === 'factory') {
+				factories.set(index, { state: isSent ? undefined : resolver.getCurrentState(), lateRights: resolver.getLateRights(schemaState) })
+				isSent = true
 			}
-			start = stop + 1
 		}
-		return states
+		return { factories, stateAtEnd: leavesLater ? resolver.getCurrentState() : undefined }
 	}
 }
 

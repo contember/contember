@@ -1,7 +1,10 @@
 import { MigrationPrinter } from './MigrationPrinter.js'
 import {
+	AnyMigrationStatus,
+	DataMigrationFactoryError,
 	getChangedStateParts,
 	isSchemaMigration,
+	LateRights,
 	MigrateErrorCode,
 	MigrationExecutor,
 	MigrationToExecuteOkStatus,
@@ -9,7 +12,6 @@ import {
 	SchemaStateManager,
 	SchemaVersionBuilder,
 	SnapshotFile,
-	SplitDeployRequiredError,
 } from '@contember/migrations-client'
 import { MigrationsStatusFacade } from './MigrationsStatusFacade.js'
 import { MigrationSnapshotFacade } from './MigrationSnapshotFacade.js'
@@ -20,7 +22,7 @@ import type { SchemaLoader } from '../schema/SchemaLoader.js'
 import { SystemClientProvider } from '../SystemClientProvider.js'
 import { TenantClientProvider } from '../TenantClientProvider.js'
 import { RemoteProjectProvider } from '../project/RemoteProjectProvider.js'
-import { CliError, ExitCode, Output } from '@contember/cli-common'
+import { CliError, ExitCode, Output, toCliError } from '@contember/cli-common'
 import { GraphQlClientError } from '@contember/graphql-client'
 import { promptSelect } from '../prompt/index.js'
 import { UndefinedActionsVariablesChecker } from '../actions/UndefinedActionsVariablesChecker.js'
@@ -58,6 +60,7 @@ export class MigrationExecutionFacade {
 		onConfirmed,
 		onEnvelopeCoverage,
 		onUncheckedStateChanges,
+		onLateRights,
 	}: {
 		requireConfirmation: boolean | ((migrations: MigrationToExecuteOkStatus[]) => boolean)
 		force?: boolean
@@ -69,6 +72,8 @@ export class MigrationExecutionFacade {
 		onEnvelopeCoverage?: (result: EnvelopeCoverageResult) => void
 		/** Receives the migrations whose changes state/ overrides and maybe lacks, when the project schema did not load for the check. */
 		onUncheckedStateChanges?: (migrations: string[]) => void
+		/** Receives the function migrations of schema state mode that run before `admin` gets some of its rights. */
+		onLateRights?: (lateRights: LateRights[]) => void
 	}): Promise<boolean> => {
 		const project = this.projectProvider.get()
 		const stateMode = await this.schemaStateManager.isStateMode()
@@ -88,8 +93,10 @@ export class MigrationExecutionFacade {
 		}
 
 		let migrationsToConfirm: MigrationToExecuteOkStatus[] = []
+		let isEmptyProject = true
 		if (localMigrations.length > 0) {
 			const status = await this.resolvePreflightStatus({ force })
+			isEmptyProject = !hasExecutedMigration(status)
 			migrationsToConfirm = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 				: status.migrationsToExecute
@@ -104,6 +111,9 @@ export class MigrationExecutionFacade {
 		}
 		if (schemaState) {
 			await this.assertNoLostStateChange(migrationsToConfirm, schemaState, onUncheckedStateChanges)
+			if (!isEmptyProject) {
+				await this.warnAboutLateRights(migrationsToConfirm, schemaState, onLateRights)
+			}
 		}
 		if (schemaState && localMigrations.length === 0) {
 			this.output.info('Will update schema state')
@@ -186,7 +196,7 @@ export class MigrationExecutionFacade {
 				migrations,
 				schemaState,
 				laterMigrations: status.migrationsToExecute.slice(migrations.length),
-				isReplay: !status.allMigrations.some(it => 'executedMigration' in it),
+				isReplay: !hasExecutedMigration(status),
 				contentMigrationFactoryArgs: {
 					apiToken,
 					apiBaseUrl: project.endpoint,
@@ -197,8 +207,8 @@ export class MigrationExecutionFacade {
 				force,
 			})
 		} catch (e) {
-			if (e instanceof SplitDeployRequiredError) {
-				throw new CliError(e.message, { code: 'SPLIT_DEPLOY_REQUIRED', exitCode: ExitCode.InputError })
+			if (e instanceof DataMigrationFactoryError) {
+				throw this.describeFactoryError(e)
 			}
 			if (isViewReplaceFailure(e)) {
 				this.output.error(
@@ -249,7 +259,9 @@ export class MigrationExecutionFacade {
 			onUnchecked?.(overridden)
 			return
 		}
-		const [difference] = [...changedParts].flatMap(part => deepCompare(toComparable(projectState[part]), toComparable(schemaState[part]), [part]))
+		const [difference] = [...changedParts].flatMap(part =>
+			deepCompare(toComparable(projectState[part], [part]), toComparable(schemaState[part], [part]), [part])
+		)
 		if (difference) {
 			throw new CliError(
 				'The state/ files do not match the project schema, and they override the changes of ACL, validation, actions or settings'
@@ -258,6 +270,59 @@ export class MigrationExecutionFacade {
 				{ code: 'SCHEMA_STATE_OUTDATED', exitCode: ExitCode.InputError },
 			)
 		}
+	}
+
+	/**
+	 * Which rights a function needs is known only when it runs, so this cannot refuse the run. A function without a right mostly fails,
+	 * but one that only sees fewer rows ends as executed, so the caller has to learn about it also from a run that passes.
+	 */
+	private async warnAboutLateRights(
+		migrations: MigrationToExecuteOkStatus[],
+		schemaState: SchemaState,
+		onLateRights?: (lateRights: LateRights[]) => void,
+	): Promise<void> {
+		const lateRights = await this.migrationExecutor.findLateRights({ client: this.systemClientProvider.get(), migrations, schemaState })
+		if (lateRights.length === 0) {
+			return
+		}
+		onLateRights?.(lateRights)
+		this.output.warn(
+			'Warning: function migrations run with the rights that are on the server now. The state/ files are applied only at the end of the run, so'
+				+ ' the "admin" role does not have all its rights yet to:\n'
+				+ lateRights.map(it => `- in ${it.migration}: ${listFirst(it.rights)}\n`).join('')
+				+ 'If a function needs them, it fails after the migrations before it are applied, or it sees fewer rows.'
+				+ ` In that case do not run this; split the deploy in two. ${splitAdvice}`,
+		)
+	}
+
+	private describeFactoryError(error: DataMigrationFactoryError): CliError {
+		const { migration, executed, pending, lateRights, cause } = error
+		if (cause instanceof Error && cause.stack) {
+			this.output.error(cause.stack)
+		}
+		return new CliError(
+			[
+				error.message,
+				executed.length > 0 ? `Executed before it, and kept: ${executed.join(', ')}.` : 'No migration was executed before it.',
+				`Not executed: ${
+					pending.join(', ')
+				}. The state/ files were not applied: rights, validation and actions are as before, without what names a removed entity or field.`,
+				'What the function already wrote stays. You can run "migrations:execute" again; it starts this function from its beginning.',
+				...lateRights.length > 0
+					? [
+						`If the function failed because the "admin" role lacks a right, running it again fails the same way. It does not have all its rights yet to: ${
+							listFirst(lateRights)
+						}. ${splitAdvice}`,
+					]
+					: [],
+			].join('\n'),
+			{
+				code: 'FUNCTION_MIGRATION_FAILED',
+				exitCode: toCliError(cause).exitCode,
+				details: { migration, executed, pending, lateRights },
+				cause,
+			},
+		)
 	}
 
 	/**
@@ -368,20 +433,35 @@ const isProjectNotEmptyError = (e: unknown): boolean => e instanceof CliError &&
 const isViewReplaceFailure = (e: unknown): boolean =>
 	e instanceof CliError && e.code === MigrateErrorCode.MigrationFailed && e.message.includes('CREATE OR REPLACE VIEW')
 
-/** Everything inside these keeps its order. The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently. */
-const orderedLists = new Set(['orderBy', 'args', 'inherits', 'path', 'value', 'parameters', 'payloadPath', 'body'])
+/** Also the way out after a failed run: its first part holds exactly the migrations that are already executed. */
+const splitAdvice = 'First deploy a version of the project that has only the migrations before the function, with the state/ files of that version;'
+	+ ' then deploy the rest. See "Function migrations" in the documentation of schema state mode.'
+
+const listFirst = (items: readonly string[]): string => items.slice(0, 10).join(', ') + (items.length > 10 ? ` and ${items.length - 10} more` : '')
+
+const hasExecutedMigration = ({ allMigrations }: { allMigrations: AnyMigrationStatus[] }): boolean =>
+	allMigrations.some(it => 'executedMigration' in it)
+
+/**
+ * The order of other lists, such as the watched fields of a trigger, carries no meaning, and CLI versions write it differently.
+ * By the place in the state, because the names in it may be those of fields.
+ */
+const isOrdered = ([part, group, , ...rest]: readonly string[]): boolean =>
+	(part === 'acl' && rest[0] === 'inherits')
+	|| (part === 'validation' && rest.length > 0)
+	|| (part === 'actions' && (group === 'targets' || rest.includes('orderBy')))
 
 /** As the JSON in the files, without the order of keys, and of items where it carries no meaning. */
-const toComparable = (value: unknown, isOrdered = false): unknown => {
+const toComparable = (value: unknown, path: readonly string[]): unknown => {
 	if (Array.isArray(value)) {
-		const items = value.map(it => toComparable(it, isOrdered))
-		return isOrdered ? items : items.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
+		const items = value.map((it, index) => toComparable(it, [...path, String(index)]))
+		return isOrdered(path) ? items : items.sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
 	}
 	if (typeof value === 'object' && value !== null) {
 		return Object.fromEntries(
 			Object.entries(value).filter(([, it]) => it !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map((
 				[key, it],
-			) => [key, toComparable(it, isOrdered || orderedLists.has(key))]),
+			) => [key, toComparable(it, [...path, key])]),
 		)
 	}
 	return value

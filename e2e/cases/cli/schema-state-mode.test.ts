@@ -57,12 +57,15 @@ const query = async (path: string, query: string) => {
 const content = (gql: string) => query(`/content/${project}/live`, gql)
 const storedSchema = async (): Promise<Schema> => (await query(`/system/${project}`, `query { schema }`)).data.schema
 
+const executedMigrations = async (): Promise<string[]> =>
+	(await query(`/system/${project}`, `query { executedMigrations { name } }`)).data.executedMigrations.map((it: { name: string }) => it.name)
+
 type Options = {
 	reader?: Acl.EntityPermissions
 	triggers?: Actions.Schema['triggers']
 }
 
-/** An explicit `admin` role listing every entity of the model, as a project that generates it from its model has. */
+/** An explicit `admin` role with a right to every entity of the model. Without it, `admin` may do everything. */
 const withRights = (model: Record<string, unknown>, { reader, triggers = {} }: Options = {}): Schema => {
 	const schema = createSchema(model)
 	return {
@@ -181,8 +184,10 @@ namespace WithNoteWithoutPublic {
 	}
 }
 
-const deployV1 = async (options: Options = {}) => {
-	const v1 = withRights(V1, options)
+const withoutAdmin = (schema: Schema): Schema => ({ ...schema, acl: { roles: {} } })
+
+const deployV1 = async ({ adminDefined = true, ...options }: Options & { adminDefined?: boolean } = {}) => {
+	const v1 = adminDefined ? withRights(V1, options) : withoutAdmin(withRights(V1, options))
 	await writeModelMigration('2024-01-01-120000-init', emptySchema, v1)
 	await writeState(v1)
 	expect(await execute()).toMatchObject({ exitCode: 0 })
@@ -197,21 +202,8 @@ const copySubtitle = {
 		`data => data.listArticle.flatMap(it => ['mutation { updateArticle(by: { id: "' + it.id + '" }, data: { slug: "' + it.subtitle + '" }) { ok } createNote(data: { text: "' + it.subtitle + '" }) { ok } }'])`,
 }
 
-test('a data migration sees the entity and the field created earlier in the same run', async () => {
-	const v1 = await deployV1()
-	const v2 = withRights(WithSlugAndNote)
-	await writeModelMigration('2024-01-02-120000-add', v1, v2)
-	await writeFactory('2024-01-03-120000-fill', copySubtitle)
-	await writeState(v2)
-
-	expect(await execute()).toMatchObject({ exitCode: 0 })
-	expect((await content(`query { listArticle { slug } listNote { text } }`)).data)
-		.toStrictEqual({ listArticle: [{ slug: 'World' }], listNote: [{ text: 'World' }] })
-	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
-}, 60000)
-
-test('a data migration reads a field that a later migration of the same run removes', async () => {
-	const v1 = await deployV1()
+test('a data migration uses what the same run created and will remove, when the server does not define admin', async () => {
+	const v1 = await deployV1({ adminDefined: false })
 	const v2 = withRights(WithSlugAndNote)
 	const v3 = withRights(WithoutSubtitle)
 	await writeModelMigration('2024-01-02-120000-add', v1, v2)
@@ -219,11 +211,54 @@ test('a data migration reads a field that a later migration of the same run remo
 	await writeModelMigration('2024-01-04-120000-drop', v2, v3)
 	await writeState(v3)
 
-	expect(await execute()).toMatchObject({ exitCode: 0 })
+	const result = await execute()
+	expect(result).toMatchObject({ exitCode: 0 })
+	expect(result.stderr).not.toContain('does not have all its rights')
 	expect((await content(`query { listArticle { slug } listNote { text } }`)).data)
 		.toStrictEqual({ listArticle: [{ slug: 'World' }], listNote: [{ text: 'World' }] })
 	expect((await storedSchema()).acl).toStrictEqual(v3.acl)
 }, 60000)
+
+test('a data migration without its rights fails before anything is lost, and the deploy passes when it is split', async () => {
+	const v1 = await deployV1()
+	const v2 = withRights(WithSlugAndNote)
+	const v3 = withRights(WithoutSubtitle)
+	const [add, fill, drop] = ['2024-01-02-120000-add', '2024-01-03-120000-fill', '2024-01-04-120000-drop']
+	await writeModelMigration(add, v1, v2)
+	await writeFactory(fill, copySubtitle)
+	await writeModelMigration(drop, v2, v3)
+	await writeState(v3)
+
+	for (const attempt of ['first', 'retry']) {
+		const failed = await execute()
+		expect([attempt, failed.exitCode]).not.toStrictEqual([attempt, 0])
+		expect(failed.stderr).toContain('FUNCTION_MIGRATION_FAILED')
+		expect(failed.stderr).toContain('Article.slug')
+		expect(failed.stderr).toContain('First deploy a version')
+		expect(await executedMigrations()).toStrictEqual(['2024-01-01-120000-init', add])
+		expect((await storedSchema()).acl).toStrictEqual(v1.acl)
+		expect((await content(`query { listArticle { subtitle } }`)).data).toStrictEqual({ listArticle: [{ subtitle: 'World' }] })
+	}
+
+	// The version of the project before the data migration.
+	const later = [`${fill}.ts`, `${drop}.json`]
+	for (const file of later) {
+		await fs.rename(join(migrationsDir, file), join(workspace, file))
+	}
+	await writeState(v2)
+	expect(await execute()).toMatchObject({ exitCode: 0 })
+
+	for (const file of later) {
+		await fs.rename(join(workspace, file), join(migrationsDir, file))
+	}
+	await writeState(v3)
+	const second = await execute()
+	expect(second).toMatchObject({ exitCode: 0 })
+	expect(second.stderr).not.toContain('does not have all its rights')
+	expect((await content(`query { listArticle { slug } listNote { text } }`)).data)
+		.toStrictEqual({ listArticle: [{ slug: 'World' }], listNote: [{ text: 'World' }] })
+	expect((await storedSchema()).acl).toStrictEqual(v3.acl)
+}, 90000)
 
 test('the same migrations replay from scratch, also after migrations that carried the rights', async () => {
 	const v1 = withRights(V1)
@@ -249,17 +284,19 @@ const publicReader: Acl.EntityPermissions = {
 }
 const readerWithoutPublic: Acl.EntityPermissions = { predicates: {}, operations: { read: { id: false, title: false } } }
 
-test('while a data migration fills a new field, a role does not get the rule that relies on it', async () => {
+test('no role gets its new rights while a data migration runs, and the deployer is told', async () => {
 	const v1 = await deployV1({ reader: publicReader })
 	const v2 = withRights(WithSlugAndNote, {
 		reader: { predicates: { noSlug: { slug: { isNull: true } } }, operations: { read: { id: 'noSlug', title: 'noSlug' } } },
 	})
 	await writeModelMigration('2024-01-02-120000-add', v1, v2)
-	await writeFactory('2024-01-03-120000-fill', copySubtitle)
+	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
 	await writeState(v2)
 
-	expect(await execute()).toMatchObject({ exitCode: 0 })
-	expect((await schemaDuringFactory()).acl.roles.reader).toStrictEqual(v1.acl.roles.reader)
+	const result = await execute()
+	expect(result).toMatchObject({ exitCode: 0 })
+	expect(result.stderr).toContain('- in 2024-01-03-120000-noop: Article.slug, Article.isApproved, Note')
+	expect((await schemaDuringFactory()).acl).toStrictEqual(v1.acl)
 	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
 }, 60000)
 
@@ -278,31 +315,6 @@ test('removing a field of a predicate denies the rows while a data migration run
 	await writeFactory('2024-01-03-120000-noop', { read: `query { listArticle { id } }`, write: `() => []` })
 	expect(await execute()).toMatchObject({ exitCode: 0 })
 	expect((await schemaDuringFactory()).acl.roles.reader.entities.Article).toStrictEqual(readerWithoutPublic)
-	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
-}, 60000)
-
-test('a run that also adds a role is refused and changes nothing; split in two, it passes', async () => {
-	const v1 = await deployV1()
-	const v2 = withRights(WithSlugAndNote, { reader: publicReader })
-	await writeModelMigration('2024-01-02-120000-add', v1, v2)
-	await writeFactory('2024-01-03-120000-fill', copySubtitle)
-	await writeState(v2)
-	const readServer = async () => (await query(`/system/${project}`, `query { schema executedMigrations { version } }`)).data
-	const before = await readServer()
-
-	const refused = await execute()
-	expect(refused.exitCode).not.toBe(0)
-	expect(refused.stderr).toContain('SPLIT_DEPLOY_REQUIRED')
-	expect(refused.stderr).toContain('roles.reader')
-	expect(before.executedMigrations).toHaveLength(1)
-	expect(await readServer()).toStrictEqual(before)
-
-	const factory = join(migrationsDir, '2024-01-03-120000-fill.ts')
-	await fs.rename(factory, join(workspace, 'fill.ts'))
-	expect(await execute()).toMatchObject({ exitCode: 0 })
-	await fs.rename(join(workspace, 'fill.ts'), factory)
-	expect(await execute()).toMatchObject({ exitCode: 0 })
-	expect((await content(`query { listArticle { slug } }`)).data).toStrictEqual({ listArticle: [{ slug: 'World' }] })
 	expect((await storedSchema()).acl).toStrictEqual(v2.acl)
 }, 60000)
 

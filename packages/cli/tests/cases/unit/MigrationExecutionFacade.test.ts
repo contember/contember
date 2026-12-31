@@ -5,8 +5,10 @@ import * as path from 'node:path'
 import { setColorsEnabled } from '@contember/cli-common'
 import { GraphQlClient, GraphQlClientError } from '@contember/graphql-client'
 import {
+	DataMigrationFactoryError,
 	ExecutedMigrationInfo,
 	isSchemaMigration,
+	JsLoader,
 	JsonLoader,
 	MigrateError,
 	MigrateErrorCode,
@@ -24,7 +26,6 @@ import {
 	SchemaVersionBuilder,
 	SnapshotFile,
 	SnapshotManager,
-	SplitDeployRequiredError,
 	SystemClient,
 	VERSION_LATEST,
 } from '@contember/migrations-client'
@@ -66,8 +67,13 @@ class RecordingSystemClient extends SystemClient {
 		private readonly executedBySnapshot: ExecutedMigrationInfo[],
 		private readonly missingUntilCreated: boolean,
 		private readonly rejection: MigrateError | undefined,
+		private readonly schema: Schema,
 	) {
 		super(new GraphQlClient({ url: 'http://system.test', apiToken: 'token' }))
+	}
+
+	override async getSchema(): Promise<Schema> {
+		return this.schema
 	}
 
 	override async migrate(...args: Parameters<SystemClient['migrate']>): Promise<void> {
@@ -209,6 +215,7 @@ const createHarness = async (
 		targets = {},
 		rejection,
 		executionError,
+		remoteSchema = emptySchema,
 		loadSchema = async () => emptySchema,
 	}: {
 		state?: boolean
@@ -221,12 +228,16 @@ const createHarness = async (
 		targets?: Actions.Schema['targets']
 		rejection?: MigrateError
 		executionError?: Error
+		remoteSchema?: Schema
 		loadSchema?: () => Promise<Schema>
 	} = {},
 ) => {
 	const events: Event[] = []
 	const migrationsDir = path.join(workDir, 'migrations')
-	const filesManager = new MigrationFilesManager(migrationsDir, { json: new JsonLoader(new MigrationParser()) })
+	const filesManager = new MigrationFilesManager(migrationsDir, {
+		json: new JsonLoader(new MigrationParser()),
+		js: new JsLoader(new MigrationParser(), async () => ({ default: () => undefined })),
+	})
 	const modificationFactory = new ModificationHandlerFactory(ModificationHandlerFactory.defaultFactoryMap)
 	const schemaMigrator = new SchemaMigrator(modificationFactory)
 	const schemaDiffer = new SchemaDiffer(schemaMigrator)
@@ -278,7 +289,14 @@ const createHarness = async (
 			executedAt: new Date(0),
 		})
 	}
-	const systemClient = new RecordingSystemClient(events, remoteExecuted ? executedBySnapshot : [], executedBySnapshot, remoteMissing, rejection)
+	const systemClient = new RecordingSystemClient(
+		events,
+		remoteExecuted ? executedBySnapshot : [],
+		executedBySnapshot,
+		remoteMissing,
+		rejection,
+		remoteSchema,
+	)
 	const tenantClient = new RecordingTenantProjectClient(events)
 	const tenantProvider = new RecordingTenantClientProvider(tenantClient)
 	const projectProvider = new RemoteProjectProvider()
@@ -521,6 +539,18 @@ test('a pending rights migration is not refused for another part, nor for anothe
 	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
 })
 
+test('the order of items has no meaning in a field that has the name of an ordered list', async () => {
+	const requiring = (texts: string[]): Schema => ({
+		...emptySchema,
+		validation: { Article: { body: texts.map(text => ({ validator: { operation: 'defined', args: [] }, message: { text } })) } },
+	})
+	const { facade, filesManager, stateManager } = await createHarness({ state: true, loadSchema: async () => requiring(['a', 'b']) })
+	await writeMigration(filesManager, '2024-01-02-120000-validation', [{ modification: 'updateValidationSchema', schema: {} }])
+	await stateManager.extractState(requiring(['b', 'a']))
+
+	expect(await facade.execute({ requireConfirmation: false })).toBe(true)
+})
+
 test('a pending trigger migration is refused for another order of a payload path', async () => {
 	const targeting = (payloadPath: string[]): Schema => ({
 		...emptySchema,
@@ -533,10 +563,43 @@ test('a pending trigger migration is refused for another order of a payload path
 	await expect(facade.execute({ requireConfirmation: false })).rejects.toThrow('state/ files do not match')
 })
 
-test('a run that has to be split ends with a stable error code', async () => {
-	const { facade } = await createHarness({ state: true, migration: true, executionError: new SplitDeployRequiredError(['roles.editor']) })
-	const error = await facade.execute({ requireConfirmation: false }).then(() => null, (reason: unknown) => reason)
-	expect(error instanceof CliError ? [error.code, error.exitCode] : error).toStrictEqual(['SPLIT_DEPLOY_REQUIRED', ExitCode.InputError])
+test('names the rights that a function migration will not have, before anything runs', async () => {
+	const withAdmin: Schema = { ...createSchema(ExecutionModel), acl: { roles: { admin: { entities: {}, variables: {} } } } }
+	const { facade, io, events, filesManager } = await createHarness({
+		state: true,
+		migration: true,
+		remoteExecuted: true,
+		remoteSchema: withAdmin,
+		stdinTty: true,
+		answers: ['3'],
+	})
+	await filesManager.createFile('', '2024-01-02-120000-fill', 'js')
+	const lateRights: unknown[] = []
+
+	await expect(facade.execute({ requireConfirmation: true, onLateRights: it => lateRights.push(...it) })).rejects.toThrow('aborted')
+	expect(lateRights).toStrictEqual([{ migration: '2024-01-02-120000-fill', rights: ['Article', 'Article.id', 'Article.title'] }])
+	expect(io.stderr.text).toContain('- in 2024-01-02-120000-fill: Article, Article.id, Article.title')
+	expect(events.map(it => it.type)).toStrictEqual(['list-executed'])
+})
+
+test('a failed function migration tells what was executed, what was not and how to split the deploy', async () => {
+	const fail = async (lateRights: string[]) => {
+		const executionError = new DataMigrationFactoryError('b', ['a'], ['b', 'c'], lateRights, new Error('not authorized'))
+		const { facade, io } = await createHarness({ state: true, migration: true, executionError })
+		const error = await facade.execute({ requireConfirmation: false }).then(() => null, (reason: unknown) => reason)
+		if (!(error instanceof CliError)) {
+			throw new Error('Expected a CliError')
+		}
+		expect(io.stderr.text).toContain('Error: not authorized')
+		return error
+	}
+	const error = await fail(['Article.slug'])
+	expect(error).toMatchObject({ code: 'FUNCTION_MIGRATION_FAILED', exitCode: ExitCode.InternalError })
+	expect(error.details).toStrictEqual({ migration: 'b', executed: ['a'], pending: ['b', 'c'], lateRights: ['Article.slug'] })
+	expect(error.message).toContain('Migration b failed: not authorized\nExecuted before it, and kept: a.\nNot executed: b, c.')
+	expect(error.message).toContain('Article.slug. First deploy a version')
+
+	expect((await fail([])).message).not.toContain('First deploy')
 })
 
 test('a pending trigger migration is refused for another order that has a meaning', async () => {

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { Acl, Schema } from '@contember/schema'
 import { c, createSchema } from '@contember/schema-definition'
-import { emptySchema, normalizeSchema, SchemaValidator } from '@contember/schema-utils'
+import { AllowAllPermissionFactory, emptySchema, normalizeSchema, SchemaValidator } from '@contember/schema-utils'
 import { Authorizator, PermissionFactory } from '@contember/engine-content-api'
 import { GraphQlClient } from '@contember/graphql-client'
 import {
@@ -26,6 +26,12 @@ const differ = new SchemaDiffer(migrator)
 namespace Before {
 	export class Article {
 		title = c.stringColumn()
+		isPublic = c.boolColumn()
+		comments = c.oneHasMany(Comment, 'article')
+	}
+	export class Comment {
+		text = c.stringColumn()
+		article = c.manyHasOne(Article, 'comments')
 	}
 	export class Site {
 		name = c.stringColumn()
@@ -42,10 +48,21 @@ namespace Before {
 	}
 }
 
-/** `Site` is removed, `Stats` waits for its new definition. */
+/** `Site` and `Article.isPublic` are removed, `Stats` waits for its new definition. `Article.slug` and `Note` are new. */
 namespace Between {
 	export class Article {
 		title = c.stringColumn()
+		slug = c.stringColumn()
+		comments = c.oneHasMany(Comment, 'article')
+		notes = c.oneHasMany(Note, 'article')
+	}
+	export class Comment {
+		text = c.stringColumn()
+		article = c.manyHasOne(Article, 'comments')
+	}
+	export class Note {
+		text = c.stringColumn()
+		article = c.manyHasOne(Article, 'notes')
 	}
 
 	@c.View('SELECT 1 AS id, 0 AS total', { materialized: true })
@@ -57,6 +74,17 @@ namespace Between {
 namespace After {
 	export class Article {
 		title = c.stringColumn()
+		slug = c.stringColumn()
+		comments = c.oneHasMany(Comment, 'article')
+		notes = c.oneHasMany(Note, 'article')
+	}
+	export class Comment {
+		text = c.stringColumn()
+		article = c.manyHasOne(Article, 'comments')
+	}
+	export class Note {
+		text = c.stringColumn()
+		article = c.manyHasOne(Article, 'notes')
 	}
 
 	@c.View('SELECT 1 AS id, 2 AS total', { materialized: true })
@@ -92,8 +120,22 @@ const migrations = [
 	return { state: MigrationState.TO_EXECUTE_OK as const, version, name: version, localMigration }
 })
 
-/** Gives `admin` nothing, so that no right comes early. */
-const target = SchemaStateManager.schemaStateFromSchema({ ...emptySchema, acl: { roles: { admin: { variables: {}, entities: {} } } } })
+/** Gives every role everything, so that any right that comes early is a new one. */
+const everything: Acl.RolePermissions = {
+	variables: {},
+	entities: new AllowAllPermissionFactory().create(after.model, true),
+	content: { export: true, import: true, refreshMaterializedView: true },
+	system: { history: true, export: true, import: true },
+	s3: { '**': { read: true, upload: true } },
+	debug: true,
+}
+const target = SchemaStateManager.schemaStateFromSchema({
+	...emptySchema,
+	acl: {
+		customPrimary: true,
+		roles: Object.fromEntries(['base', 'editor', 'importer', 'admin', 'content_admin', 'added'].map(it => [it, everything])),
+	},
+})
 
 /** The states the server has while the factories run, each with the model of that time. */
 const getSchemasBetweenBatches = async (acl: Acl.Schema): Promise<Schema[]> => {
@@ -127,6 +169,7 @@ const getSchemasBetweenBatches = async (acl: Acl.Schema): Promise<Schema[]> => {
 			),
 		},
 	})
+	expect(states.at(-1)).toStrictEqual(target)
 	const schemas = [between, after].map((it, index): Schema => ({ ...it, ...states[index] }))
 	for (const schema of schemas) {
 		expect(SchemaValidator.validate(schema)).toStrictEqual([])
@@ -134,27 +177,45 @@ const getSchemasBetweenBatches = async (acl: Acl.Schema): Promise<Schema[]> => {
 	return schemas
 }
 
-/** What an identity with all the roles together may do, as the engine evaluates it. */
+const rows = ['a', 'b'].flatMap(title => [true, false].map(isPublic => ({ title, isPublic, text: title, article: { isPublic } })))
+
+/** Only what the predicates here use. */
+const matches = (row: Record<string, any>, where: Record<string, any>): boolean =>
+	Object.entries(where).every(([key, value]) => {
+		if (key === 'or') {
+			return value.some((it: Record<string, any>) => matches(row, it))
+		}
+		return typeof row[key] === 'object' ? matches(row[key], value) : row[key] === value.eq
+	})
+
+/** What an identity with all the roles together may do, as the engine evaluates it; conditional rights by the row. */
 const getRights = (schema: Schema, roles: readonly string[]): Set<string> => {
 	const normalized = normalizeSchema(schema)
 	const factory = new PermissionFactory()
 	const rights = new Set<string>()
 	for (const scope of ['root', 'all'] as const) {
+		const permissions = factory.create(normalized, roles, undefined, scope)
 		const authorizator = new Authorizator(
-			factory.create(normalized, roles, undefined, scope),
+			permissions,
 			normalized.acl.customPrimary ?? false,
 			factory.isRefreshMaterializedViewAllowed(normalized, roles),
 		)
 		for (const entity of Object.values(normalized.model.entities)) {
-			const add = (right: string, result: string) => result === 'yes' && rights.add(`${scope} ${entity.name} ${right}`)
-			for (const field of Object.keys(entity.fields)) {
-				for (const operation of [Acl.Operation.read, Acl.Operation.create, Acl.Operation.update] as const) {
-					add(`${operation} ${field}`, authorizator.getFieldPermissions(operation, entity.name, field))
+			const add = (right: string, predicate: Acl.Predicate | undefined) => {
+				for (const row of rows) {
+					if (predicate === true || (predicate && matches(row, permissions[entity.name].predicates[predicate]))) {
+						rights.add(`${scope} ${entity.name} ${right} ${JSON.stringify(row)}`)
+					}
 				}
 			}
-			add('delete', authorizator.getEntityPermission(Acl.Operation.delete, entity.name))
+			for (const field of Object.keys(entity.fields)) {
+				for (const operation of [Acl.Operation.read, Acl.Operation.create, Acl.Operation.update] as const) {
+					add(`${operation} ${field}`, authorizator.getFieldPredicate(operation, entity.name, field))
+				}
+			}
+			add('delete', permissions[entity.name]?.operations.delete)
 			if (authorizator.isCustomPrimaryAllowed(entity.name)) {
-				add('create with a custom primary key', authorizator.getEntityPermission(Acl.Operation.create, entity.name))
+				add('create with a custom primary key', authorizator.getEntityPermission(Acl.Operation.create, entity.name) !== 'no')
 			}
 			if (entity.view?.materialized && authorizator.isRefreshMaterializedViewAllowed(entity.name)) {
 				rights.add(`refresh ${entity.name}`)
@@ -187,12 +248,32 @@ function* getAcls(): Iterable<Acl.Schema> {
 								yield {
 									customPrimary,
 									roles: {
-										base: { variables: {}, entities: { Article: { predicates: {}, operations: { customPrimary: baseCustomPrimary } } } },
+										base: {
+											variables: {},
+											entities: {
+												Article: {
+													predicates: { b: { title: { eq: 'b' } } },
+													operations: { read: { title: 'b', isPublic: true }, noRoot: ['read'], customPrimary: baseCustomPrimary },
+												},
+											},
+										},
 										editor: {
 											inherits: ['base'],
 											variables,
 											entities: {
-												Article: { predicates: {}, operations: { read: { title: true }, customPrimary: editorCustomPrimary } },
+												Article: {
+													predicates: { public: { title: { eq: 'a' }, isPublic: { eq: true } }, a: { title: { eq: 'a' } } },
+													operations: {
+														read: { title: 'public', comments: 'public' },
+														update: { title: 'a' },
+														delete: 'public',
+														customPrimary: editorCustomPrimary,
+													},
+												},
+												Comment: {
+													predicates: { ofPublic: { text: { eq: 'a' }, article: { isPublic: { eq: true } } } },
+													operations: { through: { read: { text: true, article: true } }, update: { text: 'ofPublic' } },
+												},
 												Stats: { predicates: {}, operations: { read: { total: true }, refreshMaterializedView } },
 												Report: { predicates: {}, operations: { read: { total: true }, refreshMaterializedView } },
 											},

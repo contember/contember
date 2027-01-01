@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { VerifyResult } from '@contember/engine-tenant-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { IncomingMessage } from 'node:http'
-import { Socket } from 'node:net'
+import { connect, Socket } from 'node:net'
 import { PassThrough, Readable } from 'node:stream'
 import { WebSocket } from 'ws'
 import { Application } from '../../../src/application/application.js'
@@ -182,4 +182,50 @@ test('logs an error of a connection rejected during shutdown', async () => {
 	socket.destroy(new Error('connection error'))
 	await new Promise(resolve => socket.once('close', resolve))
 	expect(loggerHandler.messages.map(it => it.message)).toContain('Websocket connection error: connection error')
+})
+
+test('closes after a WebSocket handshake is refused', async () => {
+	const application = createTestApplication()
+	application.addWebsocketRoute('actions', '/actions', unavailable)
+	const running = await application.listen()
+	const address = running.server.address()
+	if (address === null || typeof address === 'string') {
+		await running.close()
+		throw new Error('The test server did not bind to a TCP port')
+	}
+	const client = connect(address.port, '127.0.0.1')
+	let response = ''
+	client.on('data', data => {
+		response += data.toString()
+	})
+	const disconnected = new Promise(resolve => client.once('close', resolve))
+	// the Sec-WebSocket-Key header is missing
+	client.write('GET /actions HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n')
+	await disconnected
+	expect(response).toStartWith('HTTP/1.1 400 ')
+	await running.close()
+})
+
+test('closes after a client disconnects while its WebSocket request is being authenticated', async () => {
+	const client = new Socket()
+	const application = createTestApplication(async ({ request }) => {
+		client.destroy()
+		for (let attempt = 0; attempt < 200 && request.socket.readable; attempt++) {
+			await new Promise(resolve => setTimeout(resolve, 5))
+		}
+		return null
+	})
+	application.addWebsocketRoute('actions', '/actions', unavailable)
+	const running = await application.listen()
+	const address = running.server.address()
+	if (address === null || typeof address === 'string') {
+		await running.close()
+		throw new Error('The test server did not bind to a TCP port')
+	}
+	client.connect(address.port, '127.0.0.1')
+	client.write(
+		'GET /actions HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+	)
+	await new Promise(resolve => client.once('close', resolve))
+	await running.close()
 })

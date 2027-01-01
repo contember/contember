@@ -239,10 +239,14 @@ export class Review {
 - The rule of an `update` has to hold for the row **before and after** the write. The condition therefore decides both which rows the role can change and which values it can write.
 - The rule of a `delete` has to hold for the deleted row, see [What a delete needs](#what-a-delete-needs) for the rows that go with it.
 
+Only the rules of the written fields count. With several rules, the row can match one of them before the write and another one after it.
+
+The check sees the columns of the row and the relations whose key is in the row. Rows that the same mutation writes over other relations come later, so a condition on them does not see them yet.
+
 ```ts
+@c.Allow(editorRole, { read: true })
 @c.Allow(editorRole, {
   when: { state: { in: ['draft', 'review'] } },
-  read: true,
   create: true,
   update: true,
 })
@@ -253,8 +257,8 @@ export class Article {
 ```
 
 - An editor can move an article from `draft` to `review` and back.
-- An editor can not change a `published` article, and can not set the state to `published` either. Both are refused with `NotFoundOrDenied`.
-- A condition can not compare the old value with the new one, so a rule can not say "from `review` to `published`, but not back".
+- An editor cannot change a `published` article, and cannot set the state to `published` either. Both are refused with `NotFoundOrDenied`.
+- A condition cannot compare the old value with the new one, so a rule cannot say "from `review` to `published`, but not back".
 
 #### Comparing with the current time
 
@@ -281,14 +285,17 @@ export class Notice {
 
 #### What a delete needs
 
-A delete can also remove or change rows that refer to the deleted row, according to the [`onDelete` behavior](/reference/engine/schema/relationships#on-delete-behavior) of their relation. The role needs the right for each of these rows:
+A delete can also remove or change rows that refer to the deleted row, according to the [`onDelete` behavior](/reference/engine/schema/relationships#on-delete-behavior) of their relation. Besides the rule of the deleted row, which the role also has to be able to read, it needs the right for each of these rows:
 
 | Relation of the referring row | What happens to that row | What the role needs on its entity |
 | --- | --- | --- |
 | `cascadeOnDelete()` | It is deleted too. | `delete` |
-| `setNullOnDelete()` | The relation is set to null. | `update` of the relation field |
+| `setNullOnDelete()` | The relation is set to null. | `update` of the relation field, checked before the delete |
+| neither (restrict) | It blocks the delete. | No right helps. |
 
-When the right is missing for any of them, nothing is deleted and the mutation returns `ForeignKeyConstraintViolation`. The rows are reached over a relation, so a [`through`](#usage) rule is enough:
+When the right is missing for any of them, or a row blocks the delete, nothing is deleted and the mutation returns `ForeignKeyConstraintViolation`. The rows are reached over a relation, so a [`through`](#usage) rule is enough.
+
+With [`removeOrphan()`](/reference/engine/schema/relationships#orphan-removal) the row the deleted one refers to is deleted too. The role needs `delete` on it, otherwise the mutation returns `NotFoundOrDenied`.
 
 ```ts
 @c.Allow(editorRole, { read: true, create: true, delete: true })
@@ -314,7 +321,7 @@ export class OrderNote {
 ```
 
 - `deleteOrder` deletes the order with its items. Its notes stay, without an order.
-- There is no `deleteOrderItem` mutation: an item can not be deleted on its own at the root. A role that may also update `Order.items` and `OrderItem.order` can still delete one in `updateOrder`.
+- There is no `deleteOrderItem` mutation: an item cannot be deleted on its own at the root. A role that may also update `Order.items` and `OrderItem.order` can still delete one in `updateOrder`.
 
 ### Examples
 

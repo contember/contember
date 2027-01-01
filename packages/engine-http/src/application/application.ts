@@ -172,13 +172,18 @@ export class Application {
 		})
 		const abortController = new AbortController()
 
-		const wsRequests: (Promise<void>)[] = []
+		const wsRequests = new Set<Promise<void>>()
 		server.on('upgrade', (req, socket, head) => {
 			if (closing) {
+				socket.on('error', e => this.logger.info('Websocket connection error', { error: e }))
 				this.sendRawHttpResponse(socket, new HttpErrorResponse(503, 'Server is shutting down'))
 				return
 			}
-			wsRequests.push(this.handleWebsocketRequest(wss, abortController.signal, req, socket, head).finally(() => socket.destroy()))
+			const request = this.handleWebsocketRequest(wss, abortController.signal, req, socket, head).finally(() => {
+				socket.destroy()
+				wsRequests.delete(request)
+			})
+			wsRequests.add(request)
 		})
 		await new Promise<void>(resolve => {
 			server.listen(this.serverConfig.port, () => resolve())
@@ -219,6 +224,9 @@ export class Application {
 	): Promise<void> {
 		let requestLogger = this.logger
 		const { timer, send: sendTimer } = this.createTimer()
+		socket.on('error', e => {
+			requestLogger.info('Websocket connection error', { error: e })
+		})
 		const clientIp = getClientIP(req, this.trustedProxies)
 		try {
 			const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
@@ -257,7 +265,14 @@ export class Application {
 						if (abortSignal.aborted) {
 							throw new HttpErrorResponse(503, 'Server is shutting down')
 						}
-						const ws = await new Promise<WebSocket>(resolve => wss.handleUpgrade(req, socket, head, ws => resolve(ws)))
+						// ws calls back synchronously, or never when it refuses the handshake
+						const ws = await new Promise<WebSocket | null>(resolve => {
+							wss.handleUpgrade(req, socket, head, ws => resolve(ws))
+							resolve(null)
+						})
+						if (ws === null) {
+							return undefined
+						}
 						const establishedAt = performance.now()
 						const closed = new Promise<void>(resolve => ws.once('close', () => resolve()))
 						ws.on('error', e => {

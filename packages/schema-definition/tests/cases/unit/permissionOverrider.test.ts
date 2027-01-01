@@ -178,3 +178,20 @@ test('through omits create/update when neither side declares them', () => {
 	expect(result.Book.operations.through).not.toHaveProperty('create')
 	expect(result.Book.operations.through).not.toHaveProperty('update')
 })
+
+test('updateExceptLink is carried over, unless the update of the field is overridden', () => {
+	const original: Acl.Permissions = {
+		Book: { predicates: {}, operations: { updateExceptLink: { author: true, category: true }, through: { updateExceptLink: { author: true } } } },
+	}
+	const overrides: Acl.Permissions = {
+		Book: {
+			predicates: {},
+			operations: { update: { category: false }, updateExceptLink: { publisher: true }, through: { update: { author: false } } },
+		},
+	}
+
+	const { operations } = overrider.override(original, overrides).Book
+
+	expect(operations.updateExceptLink).toStrictEqual({ author: true, publisher: true })
+	expect(operations.through).toStrictEqual({ update: { author: false }, updateExceptLink: {} })
+})

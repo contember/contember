@@ -11,8 +11,10 @@ const FieldPermission = ({ split, operation, field, value }: {
 	field: string
 	value: string
 }) => {
-	const rootPredicate = split?.root.operations[operation]?.[field]
-	const throughPredicate = split?.through.operations[operation]?.[field]
+	const getPredicate = (operations?: Acl.ThroughOperations) =>
+		operations?.[operation]?.[field] || (operation === Acl.Operation.update ? operations?.updateExceptLink?.[field] : undefined)
+	const rootPredicate = getPredicate(split?.root.operations)
+	const throughPredicate = getPredicate(split?.through.operations)
 	return <SinglePermission value={value} predicate={rootPredicate || throughPredicate} throughOnly={!rootPredicate && !!throughPredicate} />
 }
 

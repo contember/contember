@@ -1,6 +1,6 @@
 import { Acl, Model } from '@contember/schema'
 import { PredicateDefinitionProcessor } from '../acl/index.js'
-import { getEntity } from '../model/index.js'
+import { getEntity, hasJoiningColumn } from '../model/index.js'
 import { ErrorBuilder, ValidationError } from './errors.js'
 import { conditionSchema } from '../type-schema/index.js'
 
@@ -166,6 +166,15 @@ export class AclValidator {
 			const operation = operations[op]
 			if (operation !== undefined) {
 				this.validateFieldPermissions(operation, entity, predicates, errorBuilder.for(op))
+			}
+		}
+		if (operations.updateExceptLink !== undefined) {
+			const linkErrorBuilder = errorBuilder.for('updateExceptLink')
+			this.validateFieldPermissions(operations.updateExceptLink, entity, predicates, linkErrorBuilder)
+			for (const field in operations.updateExceptLink) {
+				if (entity.fields[field] && !hasJoiningColumn(entity.fields[field])) {
+					linkErrorBuilder.for(field).add('ACL_INVALID_LINK', `Field ${field} of entity ${entity.name} is not a relation with a joining column`)
+				}
 			}
 		}
 		if (operations.through !== undefined) {

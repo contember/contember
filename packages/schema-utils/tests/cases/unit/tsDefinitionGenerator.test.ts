@@ -218,3 +218,32 @@ test('definition generator combines a legacy noRoot grant with a declared throug
 	expect(generated).toContain(`@c.Allow(editorRole, {\n\tupdate: ['fileName'],\n})`)
 	expect(generated).toContain(`@c.Allow(editorRole, {\n\tthrough: true,\n\tupdate: ['size'],\n})`)
 })
+
+namespace LinkModel {
+	export const editorRole = c.createRole('editor')
+
+	@c.Allow(editorRole, { when: { title: { eq: 'draft' } }, update: true, link: ['cover'] })
+	@c.Allow(editorRole, { update: ['title', 'cover'], link: [] })
+	@c.Allow(editorRole, { through: true, update: ['category'], link: [] })
+	export class Article {
+		title = c.stringColumn()
+		category = c.manyHasOne(Category)
+		cover = c.manyHasOne(Category)
+	}
+
+	export class Category {
+		name = c.stringColumn()
+	}
+}
+
+test('definition generator keeps relations the role may not exchange', () => {
+	const schema = createSchema(LinkModel)
+	const generated = new DefinitionCodeGenerator().generate(schema)
+	expect(generated).toContain(`{
+	when: { title: { eq: 'draft' } },
+	update: ['cover', 'category'],
+	link: ['cover'],
+}`)
+	expect(generated).toContain(`{\n\tupdate: ['title', 'cover'],\n\tlink: [],\n}`)
+	expect(generated).toContain(`{\n\tthrough: true,\n\tupdate: ['category'],\n\tlink: [],\n}`)
+})

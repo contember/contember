@@ -143,3 +143,34 @@ test('operation flags and legacy noRoot are not mistaken for grants', () => {
 
 	expect(errors).toStrictEqual([])
 })
+
+namespace LinkAclSchema {
+	export const editorRole = c.createRole('editor')
+
+	@c.Allow(editorRole, { when: { title: { eq: 'draft' } }, update: true, link: [] })
+	@c.Allow(editorRole, { through: true, update: true, link: [] })
+	export class Article {
+		title = c.stringColumn()
+		category = c.manyHasOne(Category, 'articles')
+		tags = c.manyHasMany(Category)
+	}
+
+	export class Category {
+		articles = c.oneHasMany(Article, 'category')
+	}
+}
+
+test('updateExceptLink', () => {
+	const schema = createSchema(LinkAclSchema)
+	const validateOperations = (operations: Acl.EntityOperations) => new AclValidator(schema.model).validate(aclWith(operations))
+
+	expect(new AclValidator(schema.model).validate(schema.acl)).toStrictEqual([])
+	expect(validateOperations({ updateExceptLink: { category: 'missing', unknown: true } }).map(it => [it.code, it.path])).toStrictEqual([
+		['ACL_UNDEFINED_PREDICATE', [...operationsPath, 'updateExceptLink', 'category']],
+		['ACL_UNDEFINED_FIELD', [...operationsPath, 'updateExceptLink']],
+	])
+	expect(validateOperations({ through: { updateExceptLink: { title: true, tags: true } } }).map(it => [it.code, it.path])).toStrictEqual([
+		['ACL_INVALID_LINK', [...operationsPath, 'through', 'updateExceptLink', 'title']],
+		['ACL_INVALID_LINK', [...operationsPath, 'through', 'updateExceptLink', 'tags']],
+	])
+})

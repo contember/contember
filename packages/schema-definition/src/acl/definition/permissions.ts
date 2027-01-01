@@ -14,6 +14,8 @@ export interface AllowDefinition<E> {
 	name?: string
 	create?: true | ('id' | keyof E)[]
 	update?: true | ('id' | keyof E)[]
+	/** Relations of `update` whose row may be exchanged for another one. All of them when omitted. */
+	link?: true | ('id' | keyof E)[]
 	read?: true | ('id' | keyof E)[]
 	delete?: true
 }

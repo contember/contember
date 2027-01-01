@@ -1,4 +1,5 @@
 import { PredicateDefinitionProcessor, splitEntityPermissions } from '../acl/index.js'
+import { hasJoiningColumn } from '../model/index.js'
 import { IndentDecider, Literal, printJsValue } from '../utils/printJsValue.js'
 import { Acl, Model, Schema } from '@contember/schema'
 import { DefinitionNamingConventions } from './DefinitionNamingConventions.js'
@@ -131,16 +132,22 @@ export class AclDefinitionCodeGenerator {
 		predicate: Acl.Predicate
 		entity: Model.Entity
 		nonPrimaryFields: string[]
-	}): { read?: string[] | true; create?: string[] | boolean; update?: string[] | boolean; delete?: true } {
+	}): { read?: string[] | true; create?: string[] | boolean; update?: string[] | boolean; link?: string[]; delete?: true } {
 		const result: ReturnType<AclDefinitionCodeGenerator['getMatchingOperations']> = {}
+		const getFields = (permissions: Acl.FieldPermissions = {}) => Object.entries(permissions).filter(([, it]) => it === predicate).map(([it]) => it)
+		const updateFields = getFields(operations.update)
+		const keptRelations = getFields(operations.updateExceptLink).filter(it => !updateFields.includes(it))
 		for (const op of ['read', 'create', 'update'] as const) {
-			const fields = Object.entries(operations[op] ?? {}).filter(([, it]) => it === predicate).map(([it]) => it)
+			const fields = op === 'update' ? [...updateFields, ...keptRelations] : getFields(operations[op])
 			if (fields.length === 0) {
 			} else if (this.coversEveryNonPrimaryField(fields, entity, nonPrimaryFields)) {
 				result[op] = true
 			} else {
 				result[op] = fields
 			}
+		}
+		if (keptRelations.length > 0) {
+			result.link = updateFields.filter(it => hasJoiningColumn(entity.fields[it]))
 		}
 		if (operations.delete === predicate) {
 			result.delete = true

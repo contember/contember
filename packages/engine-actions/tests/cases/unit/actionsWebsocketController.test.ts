@@ -268,3 +268,34 @@ test('reports a manual worker cleanup failure without blocking shutdown', async 
 		}
 	}
 })
+
+test('reports a message type that is not defined', async () => {
+	const { client, messages, opened, running } = await listen(unavailable)
+	try {
+		await opened
+		await waitFor(() => messages.includes('ready'))
+		client.send(JSON.stringify({ type: 'constructor' }))
+		await waitFor(() => messages.some(it => it.startsWith('error:')))
+		client.send('{')
+		await waitFor(() => messages.includes('error:Invalid JSON'))
+	} finally {
+		client.terminate()
+		await running.close()
+	}
+})
+
+test('reports an unexpected error of a message and keeps the connection', async () => {
+	const { client, loggerHandler, messages, opened, running } = await listen(unavailable)
+	try {
+		await opened
+		await waitFor(() => messages.includes('ready'))
+		client.send(JSON.stringify({ type: 'startWorker' }))
+		await waitFor(() => messages.includes('error:Internal error'))
+		expect(loggerHandler.messages.some(it => it.message.startsWith('Websocket message failed'))).toBe(true)
+		client.send('{')
+		await waitFor(() => messages.includes('error:Invalid JSON'))
+	} finally {
+		client.terminate()
+		await running.close()
+	}
+})

@@ -1,6 +1,6 @@
 {
   "name": "@contember/database-migrations",
-  "version": "1.4.12",
+  "version": "1.4.13",
   "scripts": {
     "test": "vitest --dir ./tests/cases"
   },

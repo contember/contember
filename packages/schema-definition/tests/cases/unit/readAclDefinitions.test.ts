@@ -561,6 +561,56 @@ test('invalid column', () => {
 	expect(() => createSchema(InvalidModel)).toThrow('Field "bar" does not exist on entity "Book" in read ACL definition.')
 })
 
+const reader = c.createRole('reader')
+
+const createReferenceSchema = (
+	reference: ReturnType<typeof c.canRead>,
+	...targetRules: Parameters<typeof c.Allow<{ title: unknown; reviews: unknown }, typeof reader>>[1][]
+) => {
+	class Book {
+		title = c.stringColumn()
+		reviews = c.oneHasMany(Review, 'book')
+	}
+	targetRules.forEach(it => c.Allow(reader, it)(Book))
+
+	class Review {
+		book = c.manyHasOne(Book, 'reviews')
+		comments = c.oneHasMany(Comment, 'review')
+	}
+
+	@c.Allow(reader, { when: { or: [{ review: { book: reference } }] }, read: true })
+	class Comment {
+		review = c.manyHasOne(Review, 'comments')
+	}
+	return createSchema({ reader, Book, Review, Comment })
+}
+
+for (const reference of [c.canRead('titel'), c.canUpdate('titel'), c.canCreate('titel')]) {
+	const { operation } = reference
+	for (const targetRules of [[{ [operation]: ['title'] }], [{ [operation]: true }], [{}], []]) {
+		const name = `can${reference.operation[0].toUpperCase()}${reference.operation.slice(1)}("titel")`
+		test(`reference to an unknown field: ${name}, target rules ${JSON.stringify(targetRules)}`, () => {
+			expect(() => createReferenceSchema(reference, ...targetRules)).toThrow(
+				'Field "titel" does not exist on entity "Book". \n'
+					+ `It is referenced by "${name}" on a relation "book" of entity "Review" in an ACL definition of entity "Comment".`,
+			)
+		})
+	}
+}
+
+test('reference to an unknown field in a rule the reference leads to', () => {
+	expect(() => createReferenceSchema(c.canRead('title'), { when: { reviews: c.canRead('txt') }, read: ['title'] })).toThrow(
+		'Field "txt" does not exist on entity "Review". \n'
+			+ 'It is referenced by "canRead("txt")" on a relation "reviews" of entity "Book" in an ACL definition of entity "Book".',
+	)
+})
+
+test('reference to an existing field, the primary key and a whole row', () => {
+	for (const reference of [c.canRead('title'), c.canRead('id'), c.canDelete()]) {
+		expect(() => createReferenceSchema(reference, { read: ['title'] })).not.toThrow()
+	}
+})
+
 namespace ExplicitIdPredicate {
 	export const publicRole = c.createRole('public')
 

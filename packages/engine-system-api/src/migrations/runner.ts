@@ -31,6 +31,7 @@ import _20240628153001schemainit from './2024-06-28-153001-schema-init.js'
 import _20240729150000eventdataindex from './2024-07-29-150000-event-data-index.js'
 import _20250314110000fixmissingindex from './2025-03-14-110000-fix-missing-index.js'
 import _20260601120000eventtruncate from './2026-06-01-120000-event-truncate.js'
+import _20261231120000schemahasstate from './2026-12-31-120000-schema-has-state.js'
 import snapshot from './snapshot.js'
 
 import { Connection, createDatabaseIfNotExists, DatabaseConfig, DatabaseMetadataResolver } from '@contember/database'
@@ -66,6 +67,7 @@ const migrations = {
 	'2024-07-29-150000-event-data-index': _20240729150000eventdataindex,
 	'2025-03-14-110000-fix-missing-index': _20250314110000fixmissingindex,
 	'2026-06-01-120000-event-truncate': _20260601120000eventtruncate,
+	'2026-12-31-120000-schema-has-state': _20261231120000schemahasstate,
 }
 
 export class SystemMigrationsRunner {

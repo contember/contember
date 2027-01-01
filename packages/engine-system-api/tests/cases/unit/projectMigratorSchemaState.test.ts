@@ -164,15 +164,18 @@ const createRun = (stored: Schema | null) => {
 		undefined,
 	)
 	const db = new DatabaseContextFactory('system', { uuid: () => '00000000-0000-0000-0000-000000000001' }).create(connection)
+	const schemaSaves = () => connection.sent.filter(it => /^\s*insert into\s+"system"\."schema"\s/i.test(it.sql))
 	const common = { db, project: { slug: 'test', systemSchema: 'system' }, stages: [{ id: '1', name: 'Live', slug: 'live', schema: 'stage_live' }] }
 	return {
 		migrator,
 		common,
 		contentSchemas,
 		queries: connection.sent,
+		/** `has_state` of each saved schema; `null` where a stored value would stay. */
+		savedHasState: () =>
+			schemaSaves().map(it => /set.*"has_state"/is.test(it.sql) ? it.parameters.find((value): value is boolean => typeof value === 'boolean') : null),
 		savedSchemas: () =>
-			connection.sent
-				.filter(it => /^\s*insert into\s+"system"\."schema"\s/i.test(it.sql))
+			schemaSaves()
 				.map(it => it.parameters.find((value): value is Schema => typeof value === 'object' && value !== null && 'model' in value)),
 	}
 }
@@ -190,9 +193,16 @@ const run = async (stored: Schema, migrationsToExecute: MigrationInput[], schema
 }
 
 test('a model migration that removes a field watched by a stored trigger runs with a state without it', async () => {
-	const { error, savedSchemas } = await run(before, [dropSubtitle], stateOf(after))
+	const { error, savedSchemas, savedHasState } = await run(before, [dropSubtitle], stateOf(after))
 	expect(error).toBeNull()
 	expect(savedSchemas()).toStrictEqual([after])
+	expect(savedHasState()).toStrictEqual([true])
+})
+
+test('a migration without a schema state does not forget the stored one', async () => {
+	const { error, savedHasState } = await run(after, [schemaMigration('2024-01-02-120000', differ.diffSchemas(after, before))])
+	expect(error).toBeNull()
+	expect(savedHasState()).toStrictEqual([null])
 })
 
 test('without a schema state, the same migration is refused as before', async () => {
@@ -242,16 +252,18 @@ test('modifications of overridden parts that do not fit the stored ones are reco
 test('a snapshot older than the state is saved with the part of the state that its model has, and without rights', async () => {
 	const base = createSchema(WithoutSubtitle)
 	const modifications = differ.diffSchemas(emptySchema, base, { skipNonModelDiffers: true })
-	const save = async (schemaState: SchemaStateInput) => {
-		const { migrator, common, savedSchemas } = createRun(null)
+	const save = async (schemaState?: SchemaStateInput) => {
+		const { migrator, common, savedSchemas, savedHasState } = createRun(null)
 		await migrator.migrateFromSnapshot({
 			...common,
 			snapshot: { formatVersion: VERSION_LATEST, modifications },
 			covers: [schemaMigration('2024-01-01-120000', modifications)],
 			schemaState,
 		})
+		expect(savedHasState()).toStrictEqual([schemaState !== undefined])
 		return savedSchemas()
 	}
+	expect(await save()).toStrictEqual([base])
 	expect(Object.keys(before.acl.roles)).not.toHaveLength(0)
 	expect(await save(stateOf(before))).toStrictEqual([{ ...after, acl: emptySchema.acl }])
 	expect(await save(stateOf(after))).toStrictEqual([after])

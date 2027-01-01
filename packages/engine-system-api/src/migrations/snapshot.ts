@@ -123,7 +123,8 @@ CREATE TABLE "schema" (
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "checksum" character(32) NOT NULL,
     "version" character varying(20) NOT NULL,
-    "migration_id" integer NOT NULL
+    "migration_id" integer NOT NULL,
+    "has_state" boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "schema_migration" (
     "id" integer NOT NULL,

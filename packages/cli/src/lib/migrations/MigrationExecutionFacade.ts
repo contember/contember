@@ -60,6 +60,7 @@ export class MigrationExecutionFacade {
 		onEnvelopeCoverage,
 		onUncheckedStateChanges,
 		onLateRights,
+		onKeptServerState,
 	}: {
 		requireConfirmation: boolean | ((migrations: MigrationToExecuteOkStatus[]) => boolean)
 		force?: boolean
@@ -73,6 +74,8 @@ export class MigrationExecutionFacade {
 		onUncheckedStateChanges?: (migrations: string[]) => void
 		/** Receives the function migrations of schema state mode that run before `admin` gets some of its rights. */
 		onLateRights?: (lateRights: LateRights[]) => void
+		/** Called when the server has a schema state that this run does not replace, because the project has no state/. */
+		onKeptServerState?: () => void
 	}): Promise<boolean> => {
 		const project = this.projectProvider.get()
 		const stateMode = await this.schemaStateManager.isStateMode()
@@ -97,6 +100,9 @@ export class MigrationExecutionFacade {
 		if (localMigrations.length > 0) {
 			const status = await this.resolvePreflightStatus({ force })
 			isEmptyProject = !status.allMigrations.some(it => 'executedMigration' in it)
+			if (!stateMode && !isEmptyProject) {
+				await this.warnAboutKeptServerState(onKeptServerState)
+			}
 			migrationsToConfirm = until
 				? status.migrationsToExecute.filter(it => it.version <= MigrationVersionHelper.extractVersion(until))
 				: status.migrationsToExecute
@@ -225,6 +231,29 @@ export class MigrationExecutionFacade {
 			async () => (await this.schemaVersionBuilder.buildSchema(until ? MigrationVersionHelper.extractVersion(until) : undefined)).actions,
 		)
 		return true
+	}
+
+	/** A version from before the switch to schema state mode, for example in a rollback, does not bring back its own rights. */
+	private async warnAboutKeptServerState(onKeptServerState?: () => void): Promise<void> {
+		let hasSchemaState: boolean
+		try {
+			hasSchemaState = await this.systemClientProvider.get().hasSchemaState()
+		} catch (error) {
+			if (!(error instanceof CliError)) {
+				throw error
+			}
+			this.output.warn(`Could not check whether the server has a schema state, which this version of the project does not have (${error.code}).`)
+			return
+		}
+		if (!hasSchemaState) {
+			return
+		}
+		onKeptServerState?.()
+		this.output.warn(
+			'Warning: this version of the project has no state/ directory, but the server has ACL, validation, actions and settings from the state/ files'
+				+ ' of another version. They stay on the server, except for what the migrations of this run change in them.',
+		)
+		this.output.warn('To replace them with those of this version, run "migrations:init-state" in it, and then execute again.')
 	}
 
 	/**

@@ -49,6 +49,7 @@ export class ResolverFactory {
 				executedMigrations: this.executedMigrationsQueryResolver.executedMigrations.bind(this.executedMigrationsQueryResolver),
 				events: this.eventsQueryResolver.events.bind(this.eventsQueryResolver),
 				schema: this.schemaQueryResolver.schema.bind(this.schemaQueryResolver),
+				hasSchemaState: this.schemaQueryResolver.hasSchemaState.bind(this.schemaQueryResolver),
 			},
 			Mutation: {
 				migrate: this.migrateMutationResolver.migrate.bind(this.migrateMutationResolver),

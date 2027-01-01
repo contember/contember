@@ -38,6 +38,11 @@ class FailingSystemClient extends SystemClient {
 		throw this.failure
 	}
 
+	public override async hasSchemaState(...args: Parameters<SystemClient['hasSchemaState']>): Promise<never> {
+		void args
+		throw this.failure
+	}
+
 	public override async getExecutedMigration(...args: Parameters<SystemClient['getExecutedMigration']>): Promise<never> {
 		void args
 		throw this.failure
@@ -85,6 +90,7 @@ const clientOperations: ReadonlyArray<{ name: string; execute: (client: SystemCl
 	{ name: 'migrationDelete', execute: client => client.migrationDelete('2024-01-01-120000') },
 	{ name: 'migrationModify', execute: client => client.migrationModify('2024-01-01-120000', {}) },
 	{ name: 'listExecutedMigrations', execute: client => client.listExecutedMigrations() },
+	{ name: 'hasSchemaState', execute: client => client.hasSchemaState() },
 	{ name: 'getExecutedMigration', execute: client => client.getExecutedMigration('2024-01-01-120000') },
 ]
 

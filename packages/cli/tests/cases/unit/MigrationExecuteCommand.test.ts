@@ -42,6 +42,7 @@ describe('MigrationExecuteCommand', () => {
 				onEnvelopeCoverage: expect.any(Function),
 				onUncheckedStateChanges: expect.any(Function),
 				onLateRights: expect.any(Function),
+				onKeptServerState: expect.any(Function),
 			},
 		])
 	})
@@ -62,6 +63,7 @@ describe('MigrationExecuteCommand', () => {
 				onEnvelopeCoverage: expect.any(Function),
 				onUncheckedStateChanges: expect.any(Function),
 				onLateRights: expect.any(Function),
+				onKeptServerState: expect.any(Function),
 			},
 		])
 	})
@@ -92,6 +94,19 @@ describe('MigrationExecuteCommand', () => {
 
 		expect(await command.run(['--json', '--yes'], output)).toBe(0)
 		expect(JSON.parse(stdout.text)).toMatchObject({ lateRights })
+	})
+
+	test('says in the JSON payload that the server keeps a schema state', async () => {
+		const command = new MigrationExecuteCommand({
+			execute: async options => {
+				options.onKeptServerState?.()
+				return false
+			},
+		})
+		const { output, stdout } = createTestOutput()
+
+		expect(await command.run(['--json', '--yes'], output)).toBe(0)
+		expect(JSON.parse(stdout.text)).toStrictEqual({ status: 'noop', until: null, envelopeCoverage: null, keptServerState: true })
 	})
 
 	test('carries the state changes it could not check in the JSON payload', async () => {

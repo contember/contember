@@ -52,7 +52,7 @@
     "path-to-regexp": "^6.2.2",
     "prom-client": "^12.0.0",
     "uuid": "^10.0.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

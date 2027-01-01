@@ -179,8 +179,8 @@ export class MutationEntryNotFoundError implements MutationResultInterface {
 	hints: MutationResultHint[] = []
 	message: string
 
-	constructor(public readonly paths: Path[], public readonly where: Input.UniqueWhere | Input.OptionalWhere) {
-		this.message = 'for input ' + JSON.stringify(where)
+	constructor(public readonly paths: Path[], public readonly where: Input.UniqueWhere | Input.OptionalWhere, notes: readonly string[] = []) {
+		this.message = ['for input ' + JSON.stringify(where), ...notes].join('; ')
 	}
 }
 

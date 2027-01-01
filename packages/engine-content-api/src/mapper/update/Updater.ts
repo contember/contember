@@ -164,6 +164,16 @@ export class Updater {
 		})
 	}
 
+	/** The refusal of {@link update} for a row that is not there. The same text: the role may read the row only over a relation. */
+	public createNotFoundError(
+		entity: Model.Entity,
+		data: MapperInput.UpdateDataInput,
+		scope: AclScope,
+		input: Input.UniqueWhere,
+	): MutationEntryNotFoundError {
+		return new MutationEntryNotFoundError([], input, [...this.getDeniedLinks(entity, data, scope).values()])
+	}
+
 	/** Relations the role may exchange in no row, with a text about it. It depends on the input and the permissions only, never on the rows. */
 	private getDeniedLinks(entity: Model.Entity, data: MapperInput.UpdateDataInput, scope: AclScope): Map<string, string> {
 		const result = new Map<string, string>()

@@ -271,7 +271,7 @@ The rights on the related row itself apply on top of that, for example its `dele
   @c.Allow(editorRole, { when: { state: { eq: 'draft' } }, update: ['category'] })
   ```
 
-- Where the role can not read the relation, `create`, `connect` and `connectOrCreate` always need `link`: their result would tell where the relation points.
+- Where the role can not read the relation, `create`, `connect` and `connectOrCreate` always need `link`: their result would tell where the relation points. An `update` or `upsert` of the related row does not, but its result can tell whether the relation is empty.
 - A `link` in a rule with `through: true` applies only over a relation, like the rest of the rule.
 - When no rule lets the role exchange the row, `disconnect` is not in the GraphQL input, and the error of a refused update names the operation and the relation. A write from the inverse side of a one-has-one relation names only the relation it came over. `_meta { category { updatable } }` tells whether the role may exchange the row.
 - Upgrade the engine before you apply a schema with `link`. An older engine refuses every write over a relation that is not in `link`, also an edit of the related row.

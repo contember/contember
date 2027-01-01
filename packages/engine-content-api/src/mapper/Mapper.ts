@@ -237,7 +237,7 @@ export class Mapper<ConnectionType extends Connection.ConnectionLike = Connectio
 		await this.setupSystemVariables()
 		return tryMutation(this.schema, this.schemaDatabaseMetadata, this.predicateFactory, async () => {
 			const [primaryValue, err] = await this.getPrimaryValue(entity, by, ROW_LOOKUP_SCOPE)
-			if (err) return [err]
+			if (err) return [this.updater.createNotFoundError(entity, data, scope, getSentWhere(by))]
 
 			return await this.updater.update(this, entity, primaryValue, data, scope, filter, getSentWhere(by))
 		})

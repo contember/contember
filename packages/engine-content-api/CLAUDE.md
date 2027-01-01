@@ -57,7 +57,7 @@ Row-level and field-level security via predicate injection into every SQL operat
 - Ask `PredicateFactory.createUpdateExceptLink` only where the key surely stays, or is emptied by a delete. Everything that writes a joining column asks `update`.
 - `UpdateBuilder.addInputPredicates` postpones the rule of such a relation to `execute`, when it is known whether the write keeps the row. A key goes in through `addRelationValue`, with `isNewRow` for a row created in the same write.
 - A write whose result depends on the current row (`connect`, `create`, `connectOrCreate`) uses it only for a role that may read the relation (`createKeptRelationPredicate`).
-- The text of a refusal is built from the input and the permissions (`Updater.getDeniedLinks`), never from what the write found: a difference would tell where a hidden relation points.
+- What a refusal says about `link` is built from the input and the permissions (`Updater.getDeniedLinks`), never from what the write found, and a row that is not there gets the same text: a difference would tell about a hidden row or relation.
 
 ## GraphQL Schema Building
 

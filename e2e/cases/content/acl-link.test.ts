@@ -480,9 +480,11 @@ describe('a role that may not read the relation', () => {
 namespace HiddenModel {
 	export const blind = acl.createRole('blind')
 	export const mixed = acl.createRole('mixed')
+	export const outside = acl.createRole('outside')
 
 	@acl.allow([blind, mixed], { read: true, create: true })
 	@acl.allow(blind, { update: ['name'] })
+	@acl.allow(outside, { read: true, update: true })
 	@acl.allow(mixed, { when: { name: { eq: 'nobody' } }, update: true })
 	export class Category {
 		name = def.stringColumn().notNull().unique()
@@ -491,6 +493,8 @@ namespace HiddenModel {
 
 	@acl.allow(blind, { read: ['slug'] })
 	@acl.allow(blind, { when: { state: { eq: 'open' } }, update: ['category', 'cover', 'orphan', 'strict'], link: [] })
+	@acl.allow(outside, { through: true, read: true })
+	@acl.allow(outside, { when: { state: { eq: 'open' } }, update: ['category'], link: [] })
 	@acl.allow(mixed, { read: true })
 	@acl.allow(mixed, { when: { state: { eq: 'open' } }, update: ['title', 'note'] })
 	@acl.allow(mixed, { through: true, update: ['title'] })
@@ -532,7 +536,7 @@ describe('relations of a role with other conditions', () => {
 
 	beforeAll(async () => {
 		tester = await createTester(createSchema(HiddenModel))
-		for (const role of ['blind', 'mixed']) {
+		for (const role of ['blind', 'mixed', 'outside']) {
 			const response = await tester(
 				`mutation($project: String!, $role: String!) {
 					createApiKey(projectSlug: $project, memberships: [{ role: $role, variables: [] }], description: "test") { ok result { apiKey { token } } }
@@ -616,6 +620,28 @@ describe('relations of a role with other conditions', () => {
 			}
 			expect(new Set(answers).size, JSON.stringify(answers)).toBe(1)
 			expect(await getRows(id)).toEqual(before)
+		})
+	})
+
+	describe('the answer does not tell that a row exists which the role reads only over a relation', () => {
+		test.each([
+			{
+				name: 'connect',
+				mutation: (id: string, article: string) =>
+					`updateArticle(by: { slug: "${id}-${article}" }, data: { category: { connect: { name: "${id}-free" } } })`,
+			},
+			{
+				name: 'connect from the other side',
+				mutation: (id: string, article: string) =>
+					`updateCategory(by: { name: "${id}-free" }, data: { articles: [{ connect: { slug: "${id}-${article}" } }] })`,
+			},
+		])('$name', async ({ mutation }) => {
+			const id = await createRows('closed')
+			const existing = await run('outside', mutation(id, 'one'))
+			const missing = await run('outside', mutation(id, 'missing'))
+			expect(existing.ok).toBe(false)
+			expect(existing.message).toContain('"connect" can not exchange the row of Article.category')
+			expect({ ...existing, message: existing.message?.replaceAll(`${id}-one`, `${id}-missing`) }).toEqual(missing)
 		})
 	})
 

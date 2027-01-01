@@ -12,7 +12,7 @@ const operationsOfAnyRow = ['update', 'upsert', 'delete']
 
 /**
  * What a row has to satisfy when the input of its relation keeps the related row. Whether a `connect` or `create` does, and
- * so whether it is allowed, tells where the relation points: that is only for a role that may read it.
+ * so whether it is allowed, tells where the relation points: that is only for a role that may read the relation.
  */
 export const createKeptRelationPredicate = (
 	predicateFactory: PredicateFactory,

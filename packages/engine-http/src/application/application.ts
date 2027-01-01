@@ -111,6 +111,9 @@ export class Application {
 		let webSocketContext: WebSocketContext | null = null
 		let requestLogger = this.logger
 		const { timer, send: sendTimer } = this.createTimer()
+		socket.on('error', e => {
+			requestLogger.info('Websocket connection error', { error: e })
+		})
 		try {
 			const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
 			const matchedRequest = this.matchRequest(this.websocketRoutes, url)
@@ -131,10 +134,18 @@ export class Application {
 				user: authResult?.identityId,
 			})
 
+			if (socket.destroyed) {
+				return
+			}
 			const ws = await new Promise<WebSocket>(resolve => wss.handleUpgrade(req, socket, head, (ws, request) => {
 				resolve(ws)
 			}))
 			const wsEstablished = new Date().getTime()
+			ws.on('error', e => {
+				requestLogger.error(e, {
+					websocketOpenMs: new Date().getTime() - wsEstablished,
+				})
+			})
 			webSocketContext = {
 				ws,
 				abortSignal,
@@ -148,11 +159,6 @@ export class Application {
 			}
 			await matchedRequest.controller(webSocketContext)
 			requestLogger.debug('Websocket connection established')
-			ws.on('error', e => {
-				requestLogger.error(e, {
-					websocketOpenMs: new Date().getTime() - wsEstablished,
-				})
-			})
 
 			return new Promise<void>(resolve => {
 				ws.on('close', () => {

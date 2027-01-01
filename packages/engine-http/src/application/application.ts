@@ -146,6 +146,14 @@ export class Application {
 					websocketOpenMs: new Date().getTime() - wsEstablished,
 				})
 			})
+			const closed = new Promise<void>(resolve => {
+				ws.on('close', () => {
+					requestLogger.debug('Websocket connection closed', {
+						websocketOpenMs: new Date().getTime() - wsEstablished,
+					})
+					resolve()
+				})
+			})
 			webSocketContext = {
 				ws,
 				abortSignal,
@@ -160,14 +168,7 @@ export class Application {
 			await matchedRequest.controller(webSocketContext)
 			requestLogger.debug('Websocket connection established')
 
-			return new Promise<void>(resolve => {
-				ws.on('close', () => {
-					requestLogger.debug('Websocket connection closed', {
-						websocketOpenMs: new Date().getTime() - wsEstablished,
-					})
-					resolve()
-				})
-			})
+			return closed
 		} catch (e) {
 			if (e instanceof HttpResponse) {
 				this.sendRawHttpResponse(socket, e)

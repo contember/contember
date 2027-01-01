@@ -98,3 +98,16 @@ test('logs an error of a connection while its WebSocket request is being authent
 	await running.close()
 	expect(loggerHandler.messages.map(it => it.message)).toEqual(['Websocket connection error: connection error'])
 })
+
+test('closes after a client disconnects while its controller is starting', async () => {
+	const { running, url } = await startApplication(application => {
+		application.addWebsocketRoute('actions', '/actions', async ({ ws }) => {
+			await once(ws, 'close')
+		})
+	})
+	const client = new WebSocket(url)
+	await once(client, 'open')
+	client.close()
+	await once(client, 'close')
+	await running.close()
+})

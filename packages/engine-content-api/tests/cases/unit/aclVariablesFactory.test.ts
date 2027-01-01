@@ -32,8 +32,6 @@ describe('create acl variables', () => {
 					entities: {},
 				},
 			},
-		}, [{ role: 'author', variables: [] }])).toStrictEqual({
-			author__authorID: { never: true },
-		})
+		}, [{ role: 'author', variables: [] }])).toStrictEqual({})
 	})
 })

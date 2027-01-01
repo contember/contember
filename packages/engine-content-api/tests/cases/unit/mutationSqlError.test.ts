@@ -2,12 +2,15 @@ import { describe, expect, it } from 'bun:test'
 import { emptyDatabaseMetadata, QueryError } from '@contember/database'
 import { createLogger, TestLoggerHandler, withLogger } from '@contember/logger'
 import { emptySchema } from '@contember/schema-utils'
+import { PredicateFactory, VariableInjector } from '../../../src/acl'
 import { convertError, MutationSqlError } from '../../../src/mapper'
+
+const predicateFactory = new PredicateFactory({}, emptySchema.model, new VariableInjector(emptySchema.model, {}))
 
 const convert = (code: string, message: string) => {
 	const error = new QueryError('select 1', [], Object.assign(new Error(message), { code }))
 	const handler = new TestLoggerHandler()
-	const result = withLogger(createLogger(handler), () => convertError(emptySchema.model, emptyDatabaseMetadata, error))
+	const result = withLogger(createLogger(handler), () => convertError(emptySchema.model, emptyDatabaseMetadata, predicateFactory, error))
 	if (!(result instanceof MutationSqlError)) {
 		throw new Error('expected a MutationSqlError')
 	}

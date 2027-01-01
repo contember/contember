@@ -48,7 +48,7 @@ export class JoinVisitor implements Model.RelationByTypeVisitor<JoinDefinition[]
 	visitManyHasManyOwning({ relation, entity, targetEntity }: Model.ManyHasManyOwningContext): JoinDefinition[] {
 		const sourceAlias = this.path.back().alias
 		const targetAlias = this.path.alias
-		const joiningAlias = this.path.back().for('x_' + this.path.alias).alias
+		const joiningAlias = this.path.back().forTable('x_' + this.path.alias).alias
 		return [
 			{
 				tableName: relation.joiningTable.tableName,
@@ -71,7 +71,7 @@ export class JoinVisitor implements Model.RelationByTypeVisitor<JoinDefinition[]
 	visitManyHasManyInverse({ targetRelation, entity, targetEntity }: Model.ManyHasManyInverseContext): JoinDefinition[] {
 		const sourceAlias = this.path.back().alias
 		const targetAlias = this.path.alias
-		const joiningAlias = this.path.back().for('x_' + this.path.alias).alias
+		const joiningAlias = this.path.back().forTable('x_' + this.path.alias).alias
 		return [
 			{
 				tableName: targetRelation.joiningTable.tableName,

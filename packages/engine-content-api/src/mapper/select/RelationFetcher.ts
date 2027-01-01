@@ -239,6 +239,7 @@ export class RelationFetcher {
 						targetEntity,
 						this.pathFactory.create([]),
 						object.args.orderBy,
+						relationPath,
 					)
 				}
 				return [orderable, qb]
@@ -267,7 +268,12 @@ export class RelationFetcher {
 			.from(joiningTable.tableName, 'junction_')
 			.where(clause => clause.in(['junction_', whereColumn], ids, primaryColumn.columnType))
 
-		const where = this.predicateInjector.inject(targetEntity, objectArgs.filter || {}, relationPath[relationPath.length - 1])
+		const where = this.predicateInjector.inject(
+			targetEntity,
+			objectArgs.filter || {},
+			relationPath[relationPath.length - 1],
+			relationPath,
+		)
 		const hasWhere = where && Object.keys(where).length > 0
 		const hasFieldOrderBy = objectArgs.orderBy?.some(it => !OrderByHelper.isRandomOrder(it)) ?? false
 

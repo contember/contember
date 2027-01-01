@@ -11,6 +11,7 @@ import {
 	JunctionTableManager,
 	MapperFactory,
 	PathFactory,
+	RelatedRowPredicateFactory,
 	SelectBuilder,
 	SelectBuilderFactory,
 	SelectHydrator,
@@ -35,6 +36,9 @@ import {
 	ValidationDataSelector,
 } from './input-validation'
 import { RefreshViewResolver } from './resolvers/RefreshViewResolver'
+
+const usesExistsInHasManyFilter = (schema: Schema): boolean =>
+	(schema.settings.content?.useExistsInHasManyFilter ?? schema.settings.useExistsInHasManyFilter) === true
 
 export interface TriggeredActionEvent {
 	id: string
@@ -135,23 +139,27 @@ export class ExecutionContainerFactory {
 			.addService('variableInjector', ({ schema }) => new VariableInjector(schema.model, identityVariables))
 			.addService(
 				'predicateFactory',
-				({ variableInjector, schema }) => new PredicateFactory(permissions, schema.model, variableInjector, allPermissions),
+				({ variableInjector, schema }) =>
+					new PredicateFactory(permissions, schema.model, variableInjector, allPermissions, usesExistsInHasManyFilter(schema)),
 			)
 			.addService('predicatesInjector', ({ predicateFactory, schema }) => new PredicatesInjector(schema.model, predicateFactory))
 			.addService('joinBuilder', ({ schema }) => new JoinBuilder(schema.model))
 			.addService('conditionBuilder', () => new ConditionBuilder())
 			.addService('pathFactory', () => new PathFactory())
 			.addService('whereOptimized', ({ schema }) => new WhereOptimizer(schema.model, new ConditionOptimizer(), this.whereOptimizerOptions))
-			.addService('whereBuilder', ({ joinBuilder, conditionBuilder, pathFactory, whereOptimized, schema }) =>
+			.addService('whereBuilder', ({ joinBuilder, conditionBuilder, whereOptimized, schema }) =>
 				new WhereBuilder(
 					schema.model,
 					joinBuilder,
 					conditionBuilder,
-					pathFactory,
 					whereOptimized,
-					(schema.settings.content?.useExistsInHasManyFilter ?? schema.settings.useExistsInHasManyFilter) === true,
+					usesExistsInHasManyFilter(schema),
 				))
-			.addService('orderByBuilder', ({ joinBuilder, schema }) => new OrderByBuilder(schema.model, joinBuilder))
+			.addService(
+				'orderByBuilder',
+				({ joinBuilder, schema, predicateFactory, predicatesInjector, whereBuilder, whereOptimized }) =>
+					new OrderByBuilder(schema.model, joinBuilder, predicateFactory, predicatesInjector, whereBuilder, whereOptimized),
+			)
 			.addService(
 				'relationFetcher',
 				({ whereBuilder, orderByBuilder, predicatesInjector, pathFactory }) =>
@@ -166,11 +174,12 @@ export class ExecutionContainerFactory {
 			.addService('uniqueWhereExpander', ({ schema }) => new UniqueWhereExpander(schema.model))
 			.addService(
 				'hasManyToHasOneReducer',
-				({ uniqueWhereExpander, schema }) => new HasManyToHasOneReducerExecutionHandler(schema.model, uniqueWhereExpander),
+				({ uniqueWhereExpander, schema, predicateFactory }) =>
+					new HasManyToHasOneReducerExecutionHandler(schema.model, uniqueWhereExpander, predicateFactory),
 			)
 			.addService(
 				'paginatedHasManyExecutionHandler',
-				({ relationFetcher, schema }) => new PaginatedHasManyExecutionHandler(schema.model, relationFetcher),
+				({ relationFetcher, schema, predicateFactory }) => new PaginatedHasManyExecutionHandler(schema.model, relationFetcher, predicateFactory),
 			)
 			.addService('selectHandlers', ({ hasManyToHasOneReducer, paginatedHasManyExecutionHandler }) => ({
 				[HasManyToHasOneReducer.extensionName]: hasManyToHasOneReducer,
@@ -219,7 +228,8 @@ export class ExecutionContainerFactory {
 			)
 			.addService(
 				'updater',
-				({ predicatesInjector, updateBuilderFactory, schema }) => new Updater(schema.model, updateBuilderFactory, predicatesInjector),
+				({ predicatesInjector, predicateFactory, updateBuilderFactory, schema }) =>
+					new Updater(schema.model, updateBuilderFactory, predicatesInjector, new RelatedRowPredicateFactory(schema.model, predicateFactory)),
 			)
 			.addService(
 				'inserter',
@@ -229,6 +239,7 @@ export class ExecutionContainerFactory {
 			.addService(
 				'mapperFactory',
 				({
+					predicateFactory,
 					predicatesInjector,
 					selectBuilderFactory,
 					uniqueWhereExpander,
@@ -247,6 +258,7 @@ export class ExecutionContainerFactory {
 						identityId,
 						schema.model,
 						schemaDatabaseMetadata,
+						predicateFactory,
 						predicatesInjector,
 						selectBuilderFactory,
 						uniqueWhereExpander,
@@ -274,8 +286,8 @@ export class ExecutionContainerFactory {
 			)
 			.addService(
 				'mutationResolver',
-				({ mapperFactory, inputPreValidator, queryAstFactory, schema, schemaDatabaseMetadata }) =>
-					new MutationResolver(schema.model, mapperFactory, inputPreValidator, queryAstFactory, schemaDatabaseMetadata),
+				({ mapperFactory, inputPreValidator, queryAstFactory, schema, schemaDatabaseMetadata, predicateFactory }) =>
+					new MutationResolver(schema.model, mapperFactory, inputPreValidator, queryAstFactory, schemaDatabaseMetadata, predicateFactory),
 			)
 			.addService('validationResolver', ({ inputPreValidator, mapperFactory }) => new ValidationResolver(mapperFactory, inputPreValidator))
 			.addService('refreshViewResolver', ({ schema, mapperFactory }) => new RefreshViewResolver(schema, mapperFactory))

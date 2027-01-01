@@ -55,7 +55,7 @@ test('read fails when variable is not provided', () => {
 	}])
 
 	expect(result.memberships).toStrictEqual([
-		{ role: 'editor', variables: [{ name: 'localeID', condition: { never: true } }] },
+		{ role: 'editor', variables: [] },
 	])
 })
 
@@ -104,6 +104,31 @@ test('read membership with condition variable', () => {
 	expect(result.memberships).toStrictEqual([
 		{ role: 'editor', variables: [{ name: 'cond', condition: { eq: 'foo' } }] },
 	])
+})
+
+test('matches no row when a condition variable has no values', () => {
+	const acl: Acl.Schema = {
+		roles: {
+			editor: {
+				variables: {
+					cond: { type: Acl.VariableType.condition, fallback: { always: true } },
+				},
+				entities: {},
+			},
+		},
+	}
+	for (const isAssumed of [false, true]) {
+		const result = new MembershipResolver().resolve(
+			acl,
+			[{ role: 'editor', variables: [{ name: 'cond', values: [] }] }],
+			MembershipResolver.UnknownIdentity,
+			isAssumed,
+		)
+		expect(result.errors).toStrictEqual([])
+		expect(result.memberships).toStrictEqual([
+			{ role: 'editor', variables: [{ name: 'cond', condition: { never: true } }] },
+		])
+	}
 })
 
 test('fails when trying to override predefined variable with stored', () => {
@@ -191,7 +216,7 @@ test('fails on invalid condition', () => {
 	}])
 
 	expect(result.memberships).toStrictEqual([
-		{ role: 'editor', variables: [{ name: 'cond', condition: { never: true } }] },
+		{ role: 'editor', variables: [] },
 	])
 })
 

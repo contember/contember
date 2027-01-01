@@ -1,3 +1,4 @@
+export * from './RelatedRowPredicateFactory'
 export * from './SqlUpdateInputProcessor'
 export * from './UpdateBuilder'
 export * from './UpdateBuilderFactory'

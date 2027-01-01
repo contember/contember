@@ -66,7 +66,7 @@ export class SelectBuilder {
 				[path.alias, groupByColumn],
 				(orderable, qb) => {
 					if (orderBy.length > 0) {
-						;[qb, orderable] = this.orderByBuilder.build(qb, orderable, entity, this.pathFactory.create([]), orderBy)
+						;[qb, orderable] = this.orderByBuilder.build(qb, orderable, entity, this.pathFactory.create([]), orderBy, this.relationPath)
 					}
 					return [orderable, qb]
 				},
@@ -75,7 +75,7 @@ export class SelectBuilder {
 			)
 		} else {
 			if (orderBy.length > 0) {
-				;[this.qb] = this.orderByBuilder.build(this.qb, null, entity, path, orderBy)
+				;[this.qb] = this.orderByBuilder.build(this.qb, null, entity, path, orderBy, this.relationPath)
 			}
 			this.qb = this.qb.limit(input.args.limit, input.args.offset)
 		}
@@ -97,7 +97,7 @@ export class SelectBuilder {
 			const rootOnly = options?.rootOnly === true && !isRoot
 			const predicatePath = path.forInternal(rootOnly ? 'predicateRoot' : 'predicate').for(predicate)
 			// Keyed by the column, so two definitions can never be served from one column.
-			const predicateKey = predicatePath.fullAlias
+			const predicateKey = predicatePath.alias
 
 			if (!fetchedPredicates.has(predicateKey)) {
 				const relationContext = this.relationPath[this.relationPath.length - 1]

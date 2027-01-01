@@ -1,4 +1,4 @@
-import { PredicatesInjector } from '../acl'
+import { PredicateFactory, PredicatesInjector } from '../acl'
 import { PathFactory, SelectBuilderFactory, WhereBuilder } from './select'
 import { UniqueWhereExpander } from '../inputProcessing'
 import { JunctionTableManager } from './JunctionTableManager'
@@ -20,6 +20,7 @@ export class MapperFactory {
 		private readonly identityId: string,
 		private readonly schema: Model.Schema,
 		private readonly schemaDatabaseMetadata: DatabaseMetadata,
+		private readonly predicateFactory: PredicateFactory,
 		private readonly predicatesInjector: PredicatesInjector,
 		private readonly selectBuilderFactory: SelectBuilderFactory,
 		private readonly uniqueWhereExpander: UniqueWhereExpander,
@@ -52,6 +53,7 @@ export class MapperFactory {
 			this.providers.uuid(),
 			this.schema,
 			this.schemaDatabaseMetadata,
+			this.predicateFactory,
 			this.predicatesInjector,
 			this.selectBuilderFactory,
 			this.uniqueWhereExpander,

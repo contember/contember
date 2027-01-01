@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { createTester } from '../../src/tester'
 import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@contember/schema-definition'
 
-// The row has to allow the update before any of its relations is written.
+// The row has to allow the update before any of its relations is written. A delete changes only the related row, which decides it.
 
 namespace ManyHasManyUpdateModel {
 	export const editor = acl.createRole('editor')
@@ -50,11 +50,11 @@ const readArticle = async (slug: string): Promise<unknown> => {
 
 const create = (slug: string) => `{ create: { label: "${slug}-new", state: "open" } }`
 
-const updates: { name: string; tags: (slug: string) => string }[] = [
+const updates: { name: string; tags: (slug: string) => string; changesOnlyTag?: boolean }[] = [
 	{ name: 'create', tags: slug => create(slug) },
 	{ name: 'update', tags: slug => `{ update: { by: { label: "${slug}" }, data: { state: "open", label: "${slug}-renamed" } } }` },
 	{ name: 'disconnect', tags: slug => `{ disconnect: { label: "${slug}" } }` },
-	{ name: 'delete', tags: slug => `{ delete: { label: "${slug}" } }` },
+	{ name: 'delete', tags: slug => `{ delete: { label: "${slug}" } }`, changesOnlyTag: true },
 	{
 		name: 'update and create',
 		tags: slug => `{ update: { by: { label: "${slug}" }, data: { state: "open" } } }, ${create(slug)}`,
@@ -62,7 +62,7 @@ const updates: { name: string; tags: (slug: string) => string }[] = [
 	{ name: 'create and delete', tags: slug => `${create(slug)}, { delete: { label: "${slug}" } }` },
 ]
 
-describe.each(updates)('many-has-many $name', ({ tags }) => {
+describe.each(updates)('many-has-many $name', ({ tags, changesOnlyTag = false }) => {
 	const update = async (slug: string) => {
 		const query = `mutation { updateArticle(by: { slug: "${slug}" }, data: { tags: [${tags(slug)}] }) { ok errors { type } } }`
 		const response = await tester(query, { authorizationToken }).expect(200)
@@ -76,10 +76,15 @@ describe.each(updates)('many-has-many $name', ({ tags }) => {
 		expect(await readArticle(slug)).not.toEqual(before)
 	})
 
-	test('is rejected where the role may not update the row', async () => {
+	test(`is ${changesOnlyTag ? 'accepted' : 'rejected'} where the role may not update the row`, async () => {
 		const slug = await createArticle('closed')
 		const before = await readArticle(slug)
-		expect(await update(slug)).toEqual({ ok: false, errors: [{ type: 'NotFoundOrDenied' }] })
-		expect(await readArticle(slug)).toEqual(before)
+		if (changesOnlyTag) {
+			expect(await update(slug)).toEqual({ ok: true, errors: [] })
+			expect(await readArticle(slug)).toEqual({ tags: [] })
+		} else {
+			expect(await update(slug)).toEqual({ ok: false, errors: [{ type: 'NotFoundOrDenied' }] })
+			expect(await readArticle(slug)).toEqual(before)
+		}
 	})
 })

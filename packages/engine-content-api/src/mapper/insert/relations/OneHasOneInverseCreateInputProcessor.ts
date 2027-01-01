@@ -1,6 +1,7 @@
 import { Mapper } from '../../Mapper'
 import { ConstraintType, MutationConstraintViolationError, MutationEntryNotFoundError, MutationResultList } from '../../Result'
 import { CheckedPrimary } from '../../CheckedPrimary'
+import { RelatedRowWhere } from '../../RelatedRowWhere'
 import { Input, Model } from '@contember/schema'
 import { CreateInputProcessor } from '../../../inputProcessing'
 import { SqlCreateInputProcessorResult } from '../SqlCreateInputProcessor'
@@ -56,7 +57,7 @@ export class OneHasOneInverseCreateInputProcessor implements CreateInputProcesso
 		const orphanResult: MutationResultList = []
 		if (currentInverseSideOfOwner) {
 			if (targetRelation.orphanRemoval) {
-				const orphanUnique = { [entity.primary]: currentInverseSideOfOwner }
+				const orphanUnique = new RelatedRowWhere({ [entity.primary]: currentInverseSideOfOwner }, {})
 				const orphanDelete = await this.mapper.delete(entity, orphanUnique)
 				orphanResult.push(...orphanDelete)
 			} else if (!relation.nullable) {

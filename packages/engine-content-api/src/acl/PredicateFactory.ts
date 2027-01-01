@@ -1,8 +1,14 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Acl, Input, Model } from '@contember/schema'
+import { getEntity, isRelation } from '@contember/schema-utils'
 import { VariableInjector } from './VariableInjector'
 import { EvaluatedPredicateReplacer } from './EvaluatedPredicateReplacer'
+import { hasEmptyPart } from '../mapper/select/optimizer/WhereReplacer'
+import { isWhere } from './PredicatesInjector'
 
 const getRowLevelPredicatePseudoField = (entity: Model.Entity) => entity.primary
+
+const isToMany = (relation: Model.AnyRelation) => relation.type === Model.RelationType.OneHasMany || relation.type === Model.RelationType.ManyHasMany
 
 export interface FieldRequiredPredicate {
 	predicate: Acl.Predicate
@@ -15,6 +21,7 @@ export class PredicateFactory {
 		private readonly model: Model.Schema,
 		private readonly variableInjector: VariableInjector,
 		private readonly allPermissions?: Acl.Permissions,
+		private readonly useExistsInHasManyFilter = false,
 	) {}
 
 	/**
@@ -64,6 +71,29 @@ export class PredicateFactory {
 		return permissions?.[fieldName] !== permissions?.[rowLevelField]
 	}
 
+	/** Whether the role has any read rule on the entity, also one that applies only behind relations or never holds. */
+	public hasReadRule(entity: Model.Entity): boolean {
+		return Object.values(this.getPermissionsForContext(false)[entity.name]?.operations.read ?? {}).some(it => it !== false)
+	}
+
+	/** Whether the role may read the field of every row in a query of its own. */
+	public isReadableOnEveryRow(entity: Model.Entity, fieldName: string): boolean {
+		return Object.keys(this.create(entity, Acl.Operation.read, [entity.primary, fieldName], undefined, true)).length === 0
+	}
+
+	/** Whether the role may run the operation in a mutation of its own, not only over a relation. */
+	public isAllowedAtRoot(entity: Model.Entity, operation: Acl.Operation): boolean {
+		return !this.permissions[entity.name]?.operations.noRoot?.includes(operation)
+	}
+
+	/** Whether the fields have the same permission in a mutation of its own as over a relation. */
+	public isSameAtRoot(entity: Model.Entity, operation: Acl.Operation.update | Acl.Operation.create, fields: string[]): boolean {
+		return isDeepStrictEqual(
+			this.create(entity, operation, fields, undefined, true),
+			this.create(entity, operation, fields, undefined, false),
+		)
+	}
+
 	/** Delete predicates are not context-aware — through-permission support is scoped to read operations only. */
 	public createDeletePredicate(entity: Model.Entity) {
 		const neverCondition: Input.Where = { [entity.primary]: { never: true } }
@@ -81,12 +111,14 @@ export class PredicateFactory {
 		return this.buildPredicates(entity, [deletePredicate])
 	}
 
+	/** `isSourceRoot` tells the context of the row the relation leads from, when it differs from the one of its target. */
 	public create(
 		entity: Model.Entity,
 		operation: Acl.Operation.update | Acl.Operation.read | Acl.Operation.create,
 		fieldNames: string[] = [getRowLevelPredicatePseudoField(entity)],
 		relationContext?: Model.AnyRelationContext,
 		isRoot?: boolean,
+		isSourceRoot: boolean | undefined = isRoot,
 	): Input.OptionalWhere {
 		const perms = this.getPermissionsForContext(isRoot)
 		const entityPermissions: Acl.EntityPermissions = perms[entity.name]
@@ -108,7 +140,7 @@ export class PredicateFactory {
 			return neverCondition
 		}
 
-		return this.buildPredicates(entity, operationPredicates, relationContext, isRoot)
+		return this.buildPredicates(entity, operationPredicates, relationContext, isRoot, isSourceRoot)
 	}
 
 	public buildPredicates(
@@ -116,6 +148,7 @@ export class PredicateFactory {
 		predicates: Acl.PredicateReference[],
 		relationContext?: Model.AnyRelationContext,
 		isRoot?: boolean,
+		isSourceRoot: boolean | undefined = isRoot,
 	): Input.OptionalWhere {
 		const perms = this.getPermissionsForContext(isRoot)
 		const entityPermissions: Acl.EntityPermissions = perms[entity.name] ?? {}
@@ -134,7 +167,7 @@ export class PredicateFactory {
 			return {}
 		}
 		const where: Input.Where = predicatesWhere.length === 1 ? predicatesWhere[0] : { and: predicatesWhere }
-		return this.optimizePredicates(where, relationContext, isRoot)
+		return this.optimizePredicates(where, relationContext, isSourceRoot)
 	}
 
 	private getRequiredPredicates(
@@ -157,16 +190,49 @@ export class PredicateFactory {
 		return predicates
 	}
 
-	public optimizePredicates(where: Input.OptionalWhere, relationContext?: Model.AnyRelationContext, isRoot?: boolean) {
+	public optimizePredicates(where: Input.OptionalWhere, relationContext?: Model.AnyRelationContext, isSourceRoot?: boolean) {
 		if (!relationContext || !relationContext.targetRelation) {
 			return where
 		}
-		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, [relationContext.relation.name], undefined, isRoot)
-		if (Object.keys(sourcePredicate).length === 0) {
+		const sourcePredicate = this.create(relationContext.entity, Acl.Operation.read, [relationContext.relation.name], undefined, isSourceRoot)
+		// An empty part compiles to no SQL, so as an operand of an `or` it is left out, not true.
+		if (hasEmptyPart(sourcePredicate)) {
+			return where
+		}
+		// A joined to-many filter tests several nested to-many conditions, or a negated one, on one joined row, so it may
+		// reject what holds for the source row.
+		if (
+			!this.useExistsInHasManyFilter && isToMany(relationContext.targetRelation)
+			&& this.countToManyConditions(relationContext.entity, sourcePredicate) > 1
+		) {
 			return where
 		}
 
-		const replacer = new EvaluatedPredicateReplacer(sourcePredicate, relationContext.entity, relationContext.targetRelation)
+		const replacer = new EvaluatedPredicateReplacer(
+			sourcePredicate,
+			relationContext.entity,
+			relationContext.targetRelation,
+			relationContext.targetEntity,
+		)
 		return replacer.replace(where)
+	}
+
+	/** A negated condition counts twice. */
+	private countToManyConditions(entity: Model.Entity, where: Input.OptionalWhere): number {
+		return Object.entries(where).reduce((count, [key, value]) => {
+			if (Array.isArray(value)) {
+				return value.reduce((sum, it) => sum + this.countToManyConditions(entity, it), count)
+			}
+			if (!isWhere(value)) {
+				return count
+			}
+			if (key === 'not') {
+				return count + 2 * this.countToManyConditions(entity, value)
+			}
+			const field = entity.fields[key]
+			return isRelation(field)
+				? count + (isToMany(field) ? 1 : 0) + this.countToManyConditions(getEntity(this.model, field.target), value)
+				: count
+		}, 0)
 	}
 }

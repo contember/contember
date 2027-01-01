@@ -4,6 +4,7 @@ import { Mapper } from '../../Mapper'
 import { MutationResultType } from '../../Result'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor'
 import { CheckedPrimary } from '../../CheckedPrimary'
+import { RelatedRowWhere } from '../../RelatedRowWhere'
 import { MapperInput } from '../../types'
 
 type Context = Model.OneHasManyContext
@@ -57,7 +58,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			return await this.mapper.update(
 				targetEntity,
-				{ ...where, [targetRelation.name]: { [entity.primary]: primary } },
+				new RelatedRowWhere({ ...where, [targetRelation.name]: { [entity.primary]: primary } }, where),
 				{
 					...data,
 					// [targetRelation.name]: {connect: thisPrimary}
@@ -73,7 +74,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			const result = await this.mapper.update(
 				targetEntity,
-				{ ...where, [targetRelation.name]: { [entity.primary]: primary } },
+				new RelatedRowWhere({ ...where, [targetRelation.name]: { [entity.primary]: primary } }, where),
 				{
 					...update,
 					// [targetRelation.name]: {connect: thisPrimary}
@@ -96,7 +97,7 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
 			return await this.mapper.update(
 				targetEntity,
-				{ ...input, [targetRelation.name]: { [entity.primary]: primary } },
+				new RelatedRowWhere({ ...input, [targetRelation.name]: { [entity.primary]: primary } }, input),
 				{ [targetRelation.name]: { disconnect: true } },
 				false,
 			)
@@ -107,10 +108,10 @@ export class OneHasManyUpdateInputProcessor implements UpdateInputProcessor.HasM
 		{ entity, targetEntity, relation, targetRelation, input }: Context & { input: Input.UniqueWhere },
 	) {
 		return async ({ primary }: { primary: Input.PrimaryValue }) => {
-			return await this.mapper.delete(targetEntity, {
-				...input,
-				[targetRelation.name]: { [entity.primary]: primary },
-			})
+			return await this.mapper.delete(
+				targetEntity,
+				new RelatedRowWhere({ ...input, [targetRelation.name]: { [entity.primary]: primary } }, input),
+			)
 		}
 	}
 }

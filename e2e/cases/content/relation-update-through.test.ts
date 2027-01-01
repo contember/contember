@@ -25,7 +25,8 @@ namespace ThroughUpdateModel {
 		comments = def.oneHasMany(Comment, 'article')
 	}
 
-	@acl.allow(editor, { read: true, create: true, update: true })
+	@acl.allow(editor, { read: true })
+	@acl.allow(editor, { through: true, create: true, update: true })
 	export class Comment {
 		article = def.manyHasOne(Article, 'comments')
 		body = def.stringColumn()

@@ -35,7 +35,6 @@ const createWhere = (schema: Schema, where: Input.OptionalWhere) => {
 		schema.model,
 		joinBuilder,
 		conditionBuilder,
-		pathFactory,
 		whereOptimizer,
 		schema.settings.useExistsInHasManyFilter === true,
 	)

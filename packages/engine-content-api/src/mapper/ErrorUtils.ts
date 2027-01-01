@@ -11,9 +11,10 @@ import {
 import * as Database from '@contember/database'
 import { UniqueWhereError } from '../inputProcessing'
 import { Model } from '@contember/schema'
-import { acceptFieldVisitor, tryGetColumnName } from '@contember/schema-utils'
+import { acceptFieldVisitor, getEntity, isRelation, tryGetColumnName } from '@contember/schema-utils'
 import { logger } from '@contember/logger'
 import { DatabaseMetadata } from '@contember/database'
+import { PredicateFactory } from '../acl'
 
 type UniqueConstraintResult = {
 	entity: Model.Entity
@@ -96,9 +97,55 @@ const findForeignConstraint = (
 	return null
 }
 
+const canReadOnEveryRow = (schema: Model.Schema, predicateFactory: PredicateFactory, entity: Model.Entity, fieldName: string): boolean => {
+	const field = entity.fields[fieldName]
+	if (!predicateFactory.isReadableOnEveryRow(entity, fieldName)) {
+		return false
+	}
+	// the value of a relation is the id of the related row
+	if (!isRelation(field)) {
+		return true
+	}
+	const targetEntity = getEntity(schema, field.target)
+	return predicateFactory.isReadableOnEveryRow(targetEntity, targetEntity.primary)
+}
+
+const unquoteIdentifier = (identifier: string): string => identifier.startsWith('"') ? identifier.slice(1, -1).replaceAll('""', '"') : identifier
+
+/**
+ * A composite key also contains values of the row that the request did not send, so a value is left out unless the role
+ * may read its field on every row.
+ */
+const formatUniqueKeyValue = (
+	schema: Model.Schema,
+	predicateFactory: PredicateFactory,
+	{ entity, fields }: UniqueConstraintResult,
+	violationDetail: string,
+): string => {
+	const unknown = 'Unknown value'
+	const [, columns, value] = violationDetail.match(/^Key \((.+?)\)=\((.+)\) already exists\.$/) ?? []
+	if (!value) {
+		return unknown
+	}
+	const isReadable = (fieldName: string) => canReadOnEveryRow(schema, predicateFactory, entity, fieldName)
+	const isSentByRequest = fields.length === 1 && !isRelation(entity.fields[fields[0]])
+	if (isSentByRequest || fields.every(isReadable)) {
+		return `Value (${value})`
+	}
+	const readableColumns = fields.filter(isReadable).map(it => tryGetColumnName(schema, entity, it))
+	const values = value.split(', ')
+	const columnNames = columns.split(', ').map(unquoteIdentifier)
+	// a value containing the separator makes it impossible to tell the values apart
+	if (readableColumns.length === 0 || values.length !== columnNames.length) {
+		return unknown
+	}
+	return `Value (${values.map((it, index) => readableColumns.includes(columnNames[index]) ? it : '<hidden>').join(', ')})`
+}
+
 export const convertError = (
 	schema: Model.Schema,
 	databaseMetadata: DatabaseMetadata,
+	predicateFactory: PredicateFactory,
 	e: any,
 ): MutationResult => {
 	if (e instanceof Database.NotNullViolationError) {
@@ -110,8 +157,9 @@ export const convertError = (
 		const relationInfo = e.constraint && e.table ? findForeignConstraint(schema, databaseMetadata, e.table, e.constraint) : null
 		const violationDetail: string = 'detail' in e.previous ? e.previous.detail : ''
 		const matchResult = violationDetail.match(/^Key \(.+\)=\((.+)\) is still referenced from table/)
+		const isIdReadable = relationInfo && predicateFactory.isReadableOnEveryRow(relationInfo.targetEntity, relationInfo.targetEntity.primary)
 		const message = relationInfo
-			? `Cannot delete ${matchResult ? `row ${matchResult[1]}` : 'unknown row'}`
+			? `Cannot delete ${matchResult && isIdReadable ? `row ${matchResult[1]}` : 'unknown row'}`
 				+ ` of entity ${relationInfo.targetEntity.name},`
 				+ ` because it is still referenced from ${relationInfo.owningEntity.name}::${relationInfo.owningRelation.name}.`
 				+ ' This is possibly caused by ACL denial or by missing "on delete cascade"'
@@ -121,10 +169,8 @@ export const convertError = (
 	if (e instanceof Database.UniqueViolationError) {
 		const constraint = e.constraint && e.table ? findUniqueConstraint(schema, databaseMetadata, e.table, e.constraint) : null
 		const violationDetail: string = 'detail' in e.previous ? e.previous.detail : ''
-		const matchResult = violationDetail.match(/^Key \(.+\)=\((.+)\) already exists\.$/)
-		const values = matchResult?.[1]
 		const message = constraint
-			? `${values ? `Value (${values})` : 'Unknown value'}`
+			? formatUniqueKeyValue(schema, predicateFactory, constraint, violationDetail)
 				+ ` already exists in unique columns (${constraint.fields.join(', ')}) on entity ${constraint.entity.name}`
 			: e.originalMessage
 		const paths = constraint ? constraint.fields.map(it => [{ field: it }]) : []
@@ -162,11 +208,12 @@ const hasClientFacingMessage = (code: string | undefined): boolean =>
 export const tryMutation = async (
 	schema: Model.Schema,
 	databaseMetadata: DatabaseMetadata,
+	predicateFactory: PredicateFactory,
 	cb: () => Promise<MutationResultList>,
 ): Promise<MutationResultList> => {
 	try {
 		return await cb()
 	} catch (e) {
-		return [convertError(schema, databaseMetadata, e)]
+		return [convertError(schema, databaseMetadata, predicateFactory, e)]
 	}
 }

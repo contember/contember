@@ -11,6 +11,7 @@ import { Input, Model } from '@contember/schema'
 import { Mapper } from '../../Mapper'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor'
 import { CheckedPrimary } from '../../CheckedPrimary'
+import { RelatedRowWhere } from '../../RelatedRowWhere'
 import { MapperInput } from '../../types'
 
 type Context = Model.OneHasOneInverseContext
@@ -54,7 +55,7 @@ export class OneHasOneInverseUpdateInputProcessor
 		return async () => {
 			return await this.mapper.update(
 				targetEntity,
-				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
 				input,
 				false,
 			)
@@ -66,7 +67,7 @@ export class OneHasOneInverseUpdateInputProcessor
 			const { targetEntity, targetRelation, entity, input: { update, create } } = context
 			const result = await this.mapper.update(
 				targetEntity,
-				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
 				update,
 				false,
 			)
@@ -116,7 +117,7 @@ export class OneHasOneInverseUpdateInputProcessor
 				return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 			}
 			// orphan removal is handled in mapper.delete
-			return await this.mapper.delete(targetEntity, { [targetRelation.name]: { [entity.primary]: this.primaryValue } })
+			return await this.mapper.delete(targetEntity, new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}))
 		}
 	}
 
@@ -153,7 +154,7 @@ export class OneHasOneInverseUpdateInputProcessor
 		result.push(...connectToNewOwner)
 
 		if (orphanedInverseSide) {
-			const deleteOrphanedInverseSide = await this.mapper.delete(entity, { [entity.primary]: orphanedInverseSide })
+			const deleteOrphanedInverseSide = await this.mapper.delete(entity, new RelatedRowWhere({ [entity.primary]: orphanedInverseSide }, {}))
 			result.push(...deleteOrphanedInverseSide)
 		}
 		return result

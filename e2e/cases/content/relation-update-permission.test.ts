@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { createTester } from '../../src/tester'
 import { AclDefinition as acl, createSchema, SchemaDefinition as def } from '@contember/schema-definition'
 
-// An update that writes only relations requires the same update permission of the row as an update of a column.
+// An update requires the update permission of the row, also when it writes only relations. A write that changes only a related
+// row is decided by the permissions of that row instead, as if it was sent for it directly.
 
 namespace RelationUpdateModel {
 	export const editor = acl.createRole('editor')
@@ -63,16 +64,20 @@ const readArticle = async (slug: string): Promise<unknown> => {
 	return response.body.data.getArticle
 }
 
-const updates: { name: string; data: (slug: string) => string }[] = [
+const updates: { name: string; data: (slug: string) => string; changesOnlyRelatedRow?: boolean }[] = [
 	{ name: 'a column', data: () => '{ title: "changed" }' },
-	{ name: 'a created one-has-many item', data: slug => `{ comments: [{ create: { body: "${slug}-new" } }] }` },
-	{ name: 'an updated one-has-many item', data: slug => `{ comments: [{ update: { by: { body: "${slug}" }, data: { body: "${slug}-new" } } }] }` },
-	{ name: 'a deleted one-has-many item', data: slug => `{ comments: [{ delete: { body: "${slug}" } }] }` },
-	{ name: 'a created one-has-one', data: () => '{ detail: { create: { text: "new" } } }' },
+	{ name: 'a created one-has-many item', data: slug => `{ comments: [{ create: { body: "${slug}-new" } }] }`, changesOnlyRelatedRow: true },
+	{
+		name: 'an updated one-has-many item',
+		data: slug => `{ comments: [{ update: { by: { body: "${slug}" }, data: { body: "${slug}-new" } } }] }`,
+		changesOnlyRelatedRow: true,
+	},
+	{ name: 'a deleted one-has-many item', data: slug => `{ comments: [{ delete: { body: "${slug}" } }] }`, changesOnlyRelatedRow: true },
+	{ name: 'a created one-has-one', data: () => '{ detail: { create: { text: "new" } } }', changesOnlyRelatedRow: true },
 	{ name: 'a created many-has-many item', data: slug => `{ tags: [{ create: { label: "${slug}" } }] }` },
 ]
 
-describe.each(updates)('update writing $name', ({ data }) => {
+describe.each(updates)('update writing $name', ({ data, changesOnlyRelatedRow = false }) => {
 	test('is accepted where the role may update the row', async () => {
 		const slug = await createArticle('draft')
 		const before = await readArticle(slug)
@@ -84,14 +89,19 @@ describe.each(updates)('update writing $name', ({ data }) => {
 		expect(await readArticle(slug)).not.toEqual(before)
 	})
 
-	test('is rejected where it may not', async () => {
+	test(`is ${changesOnlyRelatedRow ? 'accepted' : 'rejected'} where it may not`, async () => {
 		const slug = await createArticle('published')
 		const before = await readArticle(slug)
 		const response = await tester(`mutation { updateArticle(by: { slug: "${slug}" }, data: ${data(slug)}) { ok errors { type } } }`, {
 			authorizationToken,
 		})
 			.expect(200)
-		expect(response.body.data.updateArticle).toEqual({ ok: false, errors: [{ type: 'NotFoundOrDenied' }] })
-		expect(await readArticle(slug)).toEqual(before)
+		if (changesOnlyRelatedRow) {
+			expect(response.body.data.updateArticle).toEqual({ ok: true, errors: [] })
+			expect(await readArticle(slug)).not.toEqual(before)
+		} else {
+			expect(response.body.data.updateArticle).toEqual({ ok: false, errors: [{ type: 'NotFoundOrDenied' }] })
+			expect(await readArticle(slug)).toEqual(before)
+		}
 	})
 })

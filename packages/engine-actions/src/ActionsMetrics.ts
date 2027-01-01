@@ -82,6 +82,8 @@ export class ActionsMetrics {
 			help:
 				'Unix timestamp of the last dispatch-loop iteration per contember_project_group and contember_project; staleness indicates a stuck or dead worker.',
 			labelNames,
+			// cluster processes each report their own timestamp; the default sum would never look stale
+			aggregator: 'max',
 		})
 		this.workerCrashed = new prom.Counter({
 			registers: [registry],

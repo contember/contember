@@ -83,11 +83,14 @@ and `contember_project`; a slug is unique only within its group:
 - `contember_actions_events_failed_total` — terminal failures (retries exhausted or unknown target)
 - `contember_actions_worker_heartbeat_timestamp_seconds` — gauge set each loop iteration; staleness ⇒ stuck/dead worker
   (series removed by the supervised worker from `ProjectDispatcherFactory.create` when it ends, also mid restart backoff after a crash;
-  only by the worker that wrote it last, so an ending worker keeps its replacement's series)
+  only by the worker that wrote it last, so an ending worker keeps its replacement's series;
+  in cluster mode the newest timestamp of all processes, so a live worker hides a stalled one of the same project)
 - `contember_actions_worker_crashed_total` — dispatch-loop crashes (each auto-restarted by the supervisor)
 
 A project missing from the tenant after a `project_updated` reload loses all its series (`ActionsMetrics.removeProject`);
 a project with the same slug in another group keeps its own.
+This happens only in processes that run the dispatch worker. Processes that only serve HTTP count `enqueued`
+themselves and keep that series, no longer growing, until they restart.
 
 Backlog is *estimated* as a trend: `enqueued − succeeded − failed` (rate comparison; the absolute value
 drifts across restarts and ignores manual retry/stop — query `actions_event` for an exact depth).

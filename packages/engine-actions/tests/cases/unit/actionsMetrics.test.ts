@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { Registry } from '@prometheus-io/client'
+import { ClusterRegistry, Registry } from '@prometheus-io/client'
 import { ActionsMetrics } from '../../../src/ActionsMetrics.js'
 
 // Parse the Prometheus text exposition (the actual /metrics output) rather than getMetricsAsJSON,
@@ -64,6 +64,18 @@ describe('ActionsMetrics', () => {
 		expect(await valueFor(registry, 'contember_actions_worker_heartbeat_timestamp_seconds', 'blog')).toBeUndefined()
 		// ...but the counter is untouched
 		expect(await valueFor(registry, 'contember_actions_events_succeeded_total', 'blog')).toBe(1)
+	})
+
+	test('cluster aggregation reports the newest heartbeat, not the sum', async () => {
+		const otherRegistry = new Registry()
+		const otherMetrics = new ActionsMetrics(otherRegistry)
+		const labels = { contember_project_group: 'acme', contember_project: 'blog' }
+		metrics.workerHeartbeat.set(labels, 1_700_000_000)
+		otherMetrics.workerHeartbeat.set(labels, 1_700_000_030)
+
+		const aggregated = ClusterRegistry.aggregate([await registry.getMetricsAsJSON(), await otherRegistry.getMetricsAsJSON()])
+
+		expect(await valueFor(aggregated, 'contember_actions_worker_heartbeat_timestamp_seconds', 'blog')).toBe(1_700_000_030)
 	})
 
 	test('crash counter increments per crash', async () => {

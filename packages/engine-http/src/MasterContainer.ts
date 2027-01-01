@@ -1,3 +1,4 @@
+import { checkEgressRuntime, createEgressGuard } from '@contember/engine-common'
 import { SystemContainerFactory } from '@contember/engine-system-api'
 import { TenantContainerFactory } from '@contember/engine-tenant-api'
 import { Builder } from '@contember/dic'
@@ -109,8 +110,14 @@ export class MasterContainerFactory {
 				plugins)
 			.addService('providers', () =>
 				createProviders())
-			.addService('tenantContainerFactory', ({ providers }) =>
-				new TenantContainerFactory(providers))
+			.addService('egressGuard', ({ serverConfig }) => {
+				if (serverConfig.egress?.guard) {
+					checkEgressRuntime(process.versions.bun)
+				}
+				return createEgressGuard(serverConfig.egress, logger)
+			})
+			.addService('tenantContainerFactory', ({ providers, egressGuard }) =>
+				new TenantContainerFactory(providers, egressGuard))
 			.addService('modificationHandlerFactory', () =>
 				new ModificationHandlerFactory(ModificationHandlerFactory.defaultFactoryMap))
 			.addService('executionContainerFactory', ({ providers, serverConfig }) =>

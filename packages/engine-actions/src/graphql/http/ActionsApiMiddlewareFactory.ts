@@ -26,6 +26,7 @@ export class ActionsApiMiddlewareFactory {
 				db: systemDatabase,
 				logger,
 				contentSchemaResolver: projectContainer.contentSchemaResolver,
+				project: projectContainer.project,
 				requireAccess: async (action, message) => {
 					if (!(await this.authorizator.isAllowed(identity, new AuthorizationScope.Global(), action))) {
 						throw new ForbiddenError(message || 'Forbidden')

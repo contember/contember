@@ -96,6 +96,11 @@ export const configTemplate: any = {
 			configHeader: '%?env.CONTEMBER_PROJECT_GROUP_CONFIG_HEADER%',
 			configEncryptionKey: '%?env.CONTEMBER_PROJECT_GROUP_CONFIG_ENCRYPTION_KEY%',
 		},
+		egress: {
+			guard: '%?env.CONTEMBER_EGRESS_GUARD::bool%',
+			allowHttp: '%?env.CONTEMBER_EGRESS_ALLOW_HTTP::bool%',
+			allowlist: '%?env.CONTEMBER_EGRESS_ALLOWLIST::string%',
+		},
 		logging: {
 			sentry: {
 				dsn: '%?env.SENTRY_DSN%',

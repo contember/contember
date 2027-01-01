@@ -200,6 +200,13 @@ const sidebars: SidebarsConfig = {
 						'reference/engine/actions/invocation',
 					],
 				},
+				{
+					type: 'category',
+					label: 'Configuration',
+					items: [
+						'reference/engine/configuration/egress',
+					],
+				},
 			],
 		},
 		'reference/cli',

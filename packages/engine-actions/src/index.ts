@@ -20,7 +20,7 @@ import { VariablesQueryResolver } from './graphql/resolvers/query/VariablesQuery
 import { VariablesManager } from './model/VariablesManager'
 import { AccessEvaluator, Authorizator } from '@contember/authorization'
 import { ActionsPermissionsFactory } from './authorization'
-import { WebhookFetcherNative } from './dispatch/WebhookFetcher'
+import { createWebhookFetcher } from './dispatch/WebhookFetcher'
 
 export {
 	TriggerListenersFactory,
@@ -50,9 +50,9 @@ export default class ActionsPlugin implements Plugin {
 				.addService('actions_variableManager', () => {
 					return new VariablesManager()
 				})
-				.addService('actions_eventDispatcher', ({ actions_variableManager }) => {
+				.addService('actions_eventDispatcher', ({ actions_variableManager, egressGuard }) => {
 					const eventsRepository = new EventsRepository()
-					const webhookTargetHandler = new WebhookTargetHandler(new WebhookFetcherNative())
+					const webhookTargetHandler = new WebhookTargetHandler(createWebhookFetcher(egressGuard))
 					const targetHandlerResolver = new TargetHandlerResolver(webhookTargetHandler)
 					return new EventDispatcher(eventsRepository, actions_variableManager, targetHandlerResolver)
 				})

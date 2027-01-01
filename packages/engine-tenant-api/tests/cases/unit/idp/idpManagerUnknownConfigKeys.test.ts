@@ -14,7 +14,7 @@ const OPTIONS = { autoSignUp: false, exclusive: false, initReturnsConfig: false 
 
 const makeManager = () => {
 	const registry = new IDPHandlerRegistry()
-	registry.registerHandler('oidc', new OIDCProvider())
+	registry.registerHandler('oidc', new OIDCProvider(null))
 	return new IDPManager(registry)
 }
 

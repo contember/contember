@@ -1,6 +1,7 @@
 import { AccessEvaluator, Authorizator } from '@contember/authorization'
 import { Connection, DatabaseConfig } from '@contember/database'
 import { Builder } from '@contember/dic'
+import { EgressGuard } from '@contember/engine-common'
 import {
 	AclSchemaAccessNodeFactory,
 	ApiKeyManager,
@@ -118,6 +119,7 @@ export interface TenantContainerArgs {
 export class TenantContainerFactory {
 	constructor(
 		private readonly providers: Omit<Providers, 'encrypt' | 'decrypt'>,
+		private readonly egressGuard: EgressGuard | null,
 	) {}
 
 	create(args: TenantContainerArgs): TenantContainer {
@@ -143,7 +145,7 @@ export class TenantContainerFactory {
 	createBuilder(args: TenantContainerArgs) {
 		return new Builder({})
 			.addService('providers', () => ({ ...this.providers, ...args.cryptoProviders }))
-			.addService('mailer', () => createMailer(args.mailOptions))
+			.addService('mailer', () => createMailer(args.mailOptions, this.egressGuard))
 			.addService('projectSchemaResolver', () => args.projectSchemaResolver)
 			.addService('templateRenderer', () => new TemplateRenderer())
 			.addService('accessEvaluator', ({}) => new AccessEvaluator.PermissionEvaluator(new PermissionsFactory().create()))
@@ -173,7 +175,7 @@ export class TenantContainerFactory {
 			)
 			.addService('idpRegistry', () => {
 				const idpRegistry = new IDPHandlerRegistry()
-				idpRegistry.registerHandler('oidc', new OIDCProvider())
+				idpRegistry.registerHandler('oidc', new OIDCProvider(this.egressGuard))
 				idpRegistry.registerHandler('facebook', new FacebookProvider())
 				idpRegistry.registerHandler('apple', new AppleProvider())
 				return idpRegistry

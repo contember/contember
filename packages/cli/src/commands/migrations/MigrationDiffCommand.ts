@@ -4,6 +4,7 @@ import { MigrationCreator, MigrationsResolver, SchemaStateManager, SchemaVersion
 import { SchemaLoader } from '../../lib/schema/SchemaLoader.js'
 import { MigrationPrinter } from '../../lib/migrations/MigrationPrinter.js'
 import { MigrationExecutionFacade } from '../../lib/migrations/MigrationExecutionFacade.js'
+import { collectSchemaWarnings, printSchemaWarnings } from '../../lib/schema/SchemaWarnings.js'
 import { printValidationErrors } from '../../lib/schema/SchemaValidationPrinter.js'
 import { promptConfirm, promptSelect } from '../../lib/prompt/index.js'
 
@@ -78,6 +79,10 @@ export class MigrationDiffCommand extends Command<Args, Options> {
 				recreateViews,
 			})
 
+			// after prepareMigration, which rejects an invalid schema
+			const warnings = await collectSchemaWarnings(this.schemaLoader, schema)
+			printSchemaWarnings(warnings, output)
+
 			const schemaState = stateMode ? SchemaStateManager.schemaStateFromSchema(schema) : undefined
 			const stateChanged = schemaState ? await this.schemaStateManager.writeState(schemaState, { dryRun: true }) : false
 
@@ -117,7 +122,7 @@ export class MigrationDiffCommand extends Command<Args, Options> {
 					})
 				}
 				output.data(
-					{ migration: null, stateUpdated: stateChanged, executed: stateChanged && shouldExecute === true },
+					{ migration: null, stateUpdated: stateChanged, executed: stateChanged && shouldExecute === true, warnings },
 					{ human: value => value.stateUpdated ? 'Schema state updated' : 'Nothing to do', quiet: value => value.stateUpdated },
 				)
 				return
@@ -171,7 +176,7 @@ export class MigrationDiffCommand extends Command<Args, Options> {
 				})
 			}
 			output.data(
-				{ migration: filename, stateUpdated: stateChanged, executed: shouldExecute === true },
+				{ migration: filename, stateUpdated: stateChanged, executed: shouldExecute === true, warnings },
 				{ human: value => `${value.migration} created`, quiet: value => value.migration },
 			)
 		} catch (e) {

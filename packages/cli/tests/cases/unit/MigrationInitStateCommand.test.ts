@@ -21,7 +21,7 @@ const createCommand = async (enabled = false): Promise<MigrationInitStateCommand
 	if (enabled) {
 		await stateManager.extractState(emptySchema)
 	}
-	const schemaLoader: SchemaLoader = { loadSchema: async () => emptySchema }
+	const schemaLoader: SchemaLoader = { loadSchema: async () => emptySchema, loadIntendedAclRules: async () => [] }
 	return new MigrationInitStateCommand(schemaLoader, stateManager)
 }
 

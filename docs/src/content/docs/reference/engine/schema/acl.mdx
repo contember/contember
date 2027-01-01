@@ -372,6 +372,37 @@ This reference should help you set up ACLs that fit most scenarios. For more spe
 Each variable must be exported from schema definition using `export const ...`
 :::
 
+## Warnings about risky rules
+
+`contember project validate` and `contember migrations diff` print a warning for a rule that is valid but often wider than intended. A warning never changes the exit code and never blocks a migration. With `--json`, `project validate` returns the warnings as an array with `severity: "warning"` and `migrations diff` in the `warnings` field.
+
+| Code | Reported when | What to do |
+| --- | --- | --- |
+| `ACL_UNRESTRICTED_MEMBER_MANAGEMENT` | `tenant.manage` allows any role, a role with full access, the role itself without a variable to match, or any value of a variable. | List only weaker roles and [match each variable](/reference/engine/schema/tenant-acl#understanding-membership-match-rules) to a variable of the managing role. |
+| `ACL_READABLE_SECRET` | A role without full access can read a column whose name contains `secret`, `token`, `password`, `apiKey` or `otpUri`. | Leave the field out of `read`. |
+| `ACL_UNRESTRICTED_FILES` | A role can read (directly or through a relation), update or delete an entity without a condition, but cannot read every row of an entity that references it. Applies to entities named `File`, `Image`, `Attachment`, `Video` or `Media`, or ending with that word, like `ContractFile`. | Add a condition over the referencing entity. |
+
+A role has full access when it can read and update more than 90 % of the entities without a condition. The checks skip such a role.
+
+The checks go by names and by whether a rule has a condition. They do not evaluate the condition itself.
+
+### Marking a rule as intended
+
+Export `intendedAclRules` from `api/index.ts`, next to the default export. The warning prints the exact entries to copy; fill in the reason:
+
+```typescript
+export const intendedAclRules = [
+  {
+    code: 'ACL_READABLE_SECRET',
+    path: 'entities.Integration.operations.read.tokenExpiresAt',
+    roles: ['editor'],
+    reason: 'Only the expiration date, not the token itself.',
+  },
+]
+```
+
+An entry covers only the listed roles and the one path. When another role gets the same access, the warning comes back. The export is read by the CLI only: it is not a part of the schema and does not create a migration.
+
 ## Tenant permissions
 
 See [tenant permissions](/reference/engine/schema/tenant-acl)

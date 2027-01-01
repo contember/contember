@@ -19,6 +19,7 @@ Utilities for schema manipulation, validation, ACL processing, traversal, and co
 - `SchemaValidator` — validates complete schema (delegates to Model/Acl/Validation/ActionsValidator)
 - `ModelValidator` — entity/field/constraint structure validation
 - `AclValidator` — role/variable/predicate validation
+- `AclLinter` — advisory warnings about access rules wider than intended; called by the CLI only, never by `SchemaValidator` or the engine
 
 ## Other Utilities
 

@@ -116,7 +116,7 @@ describe('structured command quiet output', () => {
 
 	test('project documentation prints its output destination', async () => {
 		const services = await createMigrationServices()
-		const schemaLoader: SchemaLoader = { loadSchema: async () => emptySchema }
+		const schemaLoader: SchemaLoader = { loadSchema: async () => emptySchema, loadIntendedAclRules: async () => [] }
 		const command = new ProjectGenerateDocumentationCommand(schemaLoader, services.schemaVersionBuilder, async () => '<html>project</html>')
 		const { output, stdout } = createTestOutput()
 		const destination = path.relative(process.cwd(), path.join(services.migrationsDirectory, 'project.html'))

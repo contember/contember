@@ -1,3 +1,4 @@
+export * from './AclLinter.js'
 export * from './AclValidator.js'
 export * from './ActionsValidator.js'
 export * from './ModelValidator.js'

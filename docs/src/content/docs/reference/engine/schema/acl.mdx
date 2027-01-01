@@ -233,6 +233,96 @@ export class Review {
 - The field has to exist on the related entity. Since 2.2, building the schema fails for a field that does not; the error names the reference and the entity of the rule. Older versions accepted it, and the condition then ignored the rules of the related entity that list fields and used only those that grant all of them.
 - Refer to a regular field, not to the primary key: `c.canRead('id')` does not hold for a rule that lists other fields, although the role can read the `id` of such a row.
 
+#### When a rule is checked
+
+- The rule of a `create` has to hold for the new row.
+- The rule of an `update` has to hold for the row **before and after** the write. The condition therefore decides both which rows the role can change and which values it can write.
+- The rule of a `delete` has to hold for the deleted row, see [What a delete needs](#what-a-delete-needs) for the rows that go with it.
+
+Only the rules of the written fields count. With several rules, the row can match one of them before the write and another one after it.
+
+The check sees the columns of the row and the relations whose key is in the row. Rows that the same mutation writes over other relations come later, so a condition on them does not see them yet.
+
+```ts
+@c.Allow(editorRole, { read: true })
+@c.Allow(editorRole, {
+  when: { state: { in: ['draft', 'review'] } },
+  create: true,
+  update: true,
+})
+export class Article {
+  title = c.stringColumn().notNull()
+  state = c.stringColumn().notNull()
+}
+```
+
+- An editor can move an article from `draft` to `review` and back.
+- An editor cannot change a `published` article, and cannot set the state to `published` either. Both are refused with `NotFoundOrDenied`.
+- A condition cannot compare the old value with the new one, so a rule cannot say "from `review` to `published`, but not back".
+
+#### Comparing with the current time
+
+A condition on a `dateTimeColumn` or a `dateColumn` can use the value `'now'`. It is the time when the query runs, not when the schema was deployed:
+
+```ts
+@c.Allow(publicRole, {
+  when: {
+    publishedAt: { lte: 'now' },
+    validUntil: { gte: 'now' },
+  },
+  read: true,
+})
+export class Notice {
+  title = c.stringColumn().notNull()
+  publishedAt = c.dateTimeColumn()
+  validUntil = c.dateColumn()
+}
+```
+
+- A notice appears and disappears by itself. It needs no view and no scheduled job.
+- For a `dateColumn`, `'now'` is the current date in the time zone of the database. A notice is still visible on the day of its `validUntil`.
+- Arithmetic does not work: every query that uses a condition like `{ gte: 'now - 7 days' }` fails. Store the computed date in a column and compare that one with `'now'`.
+
+#### What a delete needs
+
+A delete can also remove or change rows that refer to the deleted row, according to the [`onDelete` behavior](/reference/engine/schema/relationships#on-delete-behavior) of their relation. Besides the rule of the deleted row, which the role also has to be able to read, it needs the right for each of these rows:
+
+| Relation of the referring row | What happens to that row | What the role needs on its entity |
+| --- | --- | --- |
+| `cascadeOnDelete()` | It is deleted too. | `delete` |
+| `setNullOnDelete()` | The relation is set to null. | `update` of the relation field, checked before the delete |
+| neither (restrict) | It blocks the delete. | No right helps. |
+
+When the right is missing for any of them, or a row blocks the delete, nothing is deleted and the mutation returns `ForeignKeyConstraintViolation`. The rows are reached over a relation, so a [`through`](#usage) rule is enough.
+
+With [`removeOrphan()`](/reference/engine/schema/relationships#orphan-removal) the row the deleted one refers to is deleted too. The role needs `delete` on it, otherwise the mutation returns `NotFoundOrDenied`.
+
+```ts
+@c.Allow(editorRole, { read: true, create: true, delete: true })
+export class Order {
+  number = c.stringColumn().notNull().unique()
+  items = c.oneHasMany(OrderItem, 'order')
+  notes = c.oneHasMany(OrderNote, 'order')
+}
+
+@c.Allow(editorRole, { read: true, create: true })
+@c.Allow(editorRole, { through: true, delete: true })
+export class OrderItem {
+  order = c.manyHasOne(Order, 'items').notNull().cascadeOnDelete()
+  name = c.stringColumn().notNull()
+}
+
+@c.Allow(editorRole, { read: true, create: true })
+@c.Allow(editorRole, { through: true, update: ['order'] })
+export class OrderNote {
+  order = c.manyHasOne(Order, 'notes').setNullOnDelete()
+  text = c.stringColumn().notNull()
+}
+```
+
+- `deleteOrder` deletes the order with its items. Its notes stay, without an order.
+- There is no `deleteOrderItem` mutation: an item cannot be deleted on its own at the root. A role that may also update `Order.items` and `OrderItem.order` can still delete one in `updateOrder`.
+
 ### Examples
 
 #### 1. Simple Read-Only Access

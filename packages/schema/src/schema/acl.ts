@@ -72,6 +72,7 @@ export namespace Acl {
 		readonly read?: FieldPermissions
 		readonly create?: FieldPermissions
 		readonly update?: FieldPermissions
+		readonly updateExceptLink?: FieldPermissions
 		readonly delete?: Predicate
 	}
 
@@ -79,6 +80,11 @@ export namespace Acl {
 		readonly read?: FieldPermissions
 		readonly create?: FieldPermissions
 		readonly update?: FieldPermissions
+		/**
+		 * Relations holding a key that may be updated, but whose row may not be exchanged for another one. Additive to
+		 * `update`, which allows both: an engine that does not know this key allows less, never more.
+		 */
+		readonly updateExceptLink?: FieldPermissions
 		readonly delete?: Predicate
 		readonly through?: ThroughOperations
 		/** @deprecated superseded by `through`; still read for schemas migrated before it existed. */

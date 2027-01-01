@@ -43,7 +43,7 @@ export class OneHasOneOwningUpdateInputProcessor
 			return currentOwnerResult
 		}
 
-		this.updateBuilder.addFieldValue(relation.name, newInverseSide)
+		this.updateBuilder.addRelationValue(relation.name, newInverseSide)
 
 		return async () => {
 			return [
@@ -61,7 +61,7 @@ export class OneHasOneOwningUpdateInputProcessor
 		if (!newInverseSide) {
 			return createResult
 		}
-		this.updateBuilder.addFieldValue(relation.name, newInverseSide)
+		this.updateBuilder.addRelationValue(relation.name, newInverseSide, { isNewRow: true })
 
 		return async () => {
 			return [
@@ -86,7 +86,7 @@ export class OneHasOneOwningUpdateInputProcessor
 			) {
 				return currentOwnerResult
 			}
-			this.updateBuilder.addFieldValue(relation.name, newInverseSide)
+			this.updateBuilder.addRelationValue(relation.name, newInverseSide)
 			return async () => {
 				return [
 					...currentOwnerResult,
@@ -100,7 +100,7 @@ export class OneHasOneOwningUpdateInputProcessor
 		if (!newInverseSideCreate) {
 			return createResult
 		}
-		this.updateBuilder.addFieldValue(relation.name, newInverseSideCreate)
+		this.updateBuilder.addRelationValue(relation.name, newInverseSideCreate, { isNewRow: true })
 		return async () => {
 			return [
 				...createResult,
@@ -140,7 +140,7 @@ export class OneHasOneOwningUpdateInputProcessor
 			if (!insertPrimary) {
 				return insertResult
 			}
-			this.updateBuilder.addFieldValue(relation.name, insertPrimary)
+			this.updateBuilder.addRelationValue(relation.name, insertPrimary, { isNewRow: true })
 			return []
 		}
 
@@ -161,7 +161,7 @@ export class OneHasOneOwningUpdateInputProcessor
 			return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 		}
 		const isHidden = relation.orphanRemoval && await this.mapper.isRelatedRowHidden(entity, this.primaryValue, relation, targetEntity)
-		this.updateBuilder.addFieldValue(relation.name, null)
+		this.updateBuilder.addRelationValue(relation.name, null)
 
 		if (isHidden) {
 			return refuseHiddenRow

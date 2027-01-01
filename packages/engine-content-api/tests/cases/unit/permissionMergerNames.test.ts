@@ -91,3 +91,31 @@ describe('Rules of the same name in merged roles', () => {
 		expect(rulesOf(roles, 'read', ['left', 'right'])).toEqual({ owner: { or: [a, c] }, title: { or: [b, d] } })
 	})
 })
+
+describe('A relation the role may update without exchanging its row', () => {
+	const mine: Acl.PredicateDefinition = { owner: { eq: 'mine' } }
+	const open: Acl.PredicateDefinition = { state: { eq: 'open' } }
+	const editor = role({ rule: mine }, { updateExceptLink: { price: 'rule' } })
+	const create = (roles: Roles, names: string[]) => new PermissionFactory().create({ ...emptySchema, model, acl: { roles } }, names).Document
+	const resolve = ({ operations, predicates }: Acl.EntityPermissions, operation: 'update' | 'updateExceptLink', field: string) => {
+		const rule = operations[operation]?.[field]
+		return typeof rule === 'string' ? predicates[rule] : rule
+	}
+
+	it('gives access to the primary key for an update', () => {
+		const permissions = create({ editor }, ['editor'])
+		expect(resolve(permissions, 'update', 'id')).toEqual(mine)
+		expect(resolve(permissions, 'update', 'price')).toBeUndefined()
+		expect(resolve(permissions, 'updateExceptLink', 'price')).toEqual(mine)
+
+		const planner = role({ rule: open }, { update: { title: 'rule' } })
+		expect(resolve(create({ editor, planner }, ['editor', 'planner']), 'update', 'id')).toEqual({ or: [open, mine] })
+	})
+
+	it.each(['roles', 'inherited roles'])('keeps its rule apart from a full update of other %s', source => {
+		const roles = { editor, planner: role({ rule: open }, { update: { price: 'rule' } }), lead: role({}, {}, ['editor', 'planner']) }
+		const permissions = create(roles, source === 'roles' ? ['editor', 'planner'] : ['lead'])
+		expect(resolve(permissions, 'update', 'price')).toEqual(open)
+		expect(resolve(permissions, 'updateExceptLink', 'price')).toEqual(mine)
+	})
+})

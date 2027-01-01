@@ -253,6 +253,9 @@ const getRelationContext = (schema: Model.Schema, entityObj: Model.Entity, relat
 	throw new Error('Invalid relation type')
 }
 
+/** Whether the row of the entity holds the key of the related row. */
+export const hasJoiningColumn = (field: Model.AnyField): field is Model.ManyHasOneRelation | Model.OneHasOneOwningRelation => 'joiningColumn' in field
+
 export const isRelation = (field: Model.AnyField): field is Model.AnyRelation => {
 	return isIt<Model.Relation>(field, 'target')
 }

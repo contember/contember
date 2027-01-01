@@ -1,5 +1,5 @@
 import { Acl, Model, Writable } from '@contember/schema'
-import { getEntity } from '@contember/schema-utils'
+import { getEntity, hasJoiningColumn } from '@contember/schema-utils'
 
 import { EntityPredicatesResolver } from './EntityPredicateResolver.js'
 import { AllowDefinition } from '../permissions.js'
@@ -93,6 +93,12 @@ export class AclFactory {
 		for (const op of ['create', 'update', 'read', 'delete'] as const) {
 			assign(op)
 		}
+		if (rootOperations.updateExceptLink !== undefined) {
+			operations.updateExceptLink = rootOperations.updateExceptLink
+		}
+		if (throughOperations.updateExceptLink !== undefined) {
+			composedThroughOperations.updateExceptLink = throughOperations.updateExceptLink
+		}
 		if (Object.keys(composedThroughOperations).length > 0) {
 			operations.through = composedThroughOperations
 		}
@@ -119,7 +125,8 @@ export class AclFactory {
 		for (const op of ['create', 'update', 'read'] as const) {
 			const fieldPermissions: Writable<Acl.FieldPermissions> = {}
 			for (const field of Object.keys(entity.fields)) {
-				const predicate = predicatesResolver.createFieldPredicate(op, field, field === entity.primary, definitions)
+				const fieldDefinitions = op === 'update' ? definitions.filter(it => this.canExchange(entity, field, it)) : definitions
+				const predicate = predicatesResolver.createFieldPredicate(op, field, field === entity.primary, fieldDefinitions)
 				if (predicate !== undefined) {
 					fieldPermissions[field] = predicate
 				}
@@ -128,11 +135,40 @@ export class AclFactory {
 				operations[op] = fieldPermissions
 			}
 		}
+		const updateExceptLink = this.createUpdateExceptLink(entity, predicatesResolver, definitions, operations.update)
+		if (Object.keys(updateExceptLink).length > 0) {
+			operations.updateExceptLink = updateExceptLink
+		}
 		const delPredicate = predicatesResolver.createFieldPredicate('delete', '', false, definitions)
 		if (delPredicate !== undefined) {
 			operations.delete = delPredicate
 		}
 		return operations
+	}
+
+	/** The grants left out of `update`, because their `link` does not list the relation. */
+	private createUpdateExceptLink(
+		entity: Model.Entity,
+		predicatesResolver: EntityPredicatesResolver,
+		definitions: AllowDefinition<any>[],
+		update: Acl.FieldPermissions = {},
+	): Acl.FieldPermissions {
+		const fieldPermissions: Writable<Acl.FieldPermissions> = {}
+		for (const field of Object.keys(entity.fields)) {
+			if (update[field] === true) {
+				continue
+			}
+			const keepingDefinitions = definitions.filter(it => !this.canExchange(entity, field, it))
+			const predicate = predicatesResolver.createFieldPredicate('update', field, false, keepingDefinitions)
+			if (predicate !== undefined && predicate !== update[field]) {
+				fieldPermissions[field] = predicate
+			}
+		}
+		return fieldPermissions
+	}
+
+	private canExchange(entity: Model.Entity, fieldName: string, { link }: AllowDefinition<any>): boolean {
+		return link === undefined || link === true || !hasJoiningColumn(entity.fields[fieldName]) || link.includes(fieldName)
 	}
 
 	private createVariables(role: Role, variables: VariableDefinition[]): Acl.Variables {
@@ -173,7 +209,7 @@ export class AclFactory {
 	}
 }
 
-type OperationName = keyof Acl.ThroughOperations
+type OperationName = Exclude<keyof Acl.ThroughOperations, 'updateExceptLink'>
 
 export type EntityPermissions = { definitions: AllowDefinition<any>[] }
 export type PermissionsByEntity = Map<string, EntityPermissions>

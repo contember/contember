@@ -31,7 +31,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 	) {
 		const [value, err] = await this.mapper.getPrimaryValue(targetEntity, input, 'nested')
 		if (err) return [err]
-		this.builder.addFieldValue(relation.name, value)
+		this.builder.addRelationValue(relation.name, value)
 		return []
 	}
 
@@ -43,7 +43,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 		if (!value) {
 			return insertResult
 		}
-		this.builder.addFieldValue(relation.name, value)
+		this.builder.addRelationValue(relation.name, value, { isNewRow: true })
 		return []
 	}
 
@@ -52,7 +52,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 	) {
 		const [value] = await this.mapper.getPrimaryValue(targetEntity, connect, 'nested')
 		if (value) {
-			this.builder.addFieldValue(relation.name, value)
+			this.builder.addRelationValue(relation.name, value)
 		} else {
 			const insertResult = await this.mapper.insert(targetEntity, create, 'nested')
 			const primary = getInsertPrimary(insertResult)
@@ -60,7 +60,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 				return insertResult
 			}
 
-			this.builder.addFieldValue(relation.name, primary)
+			this.builder.addRelationValue(relation.name, primary, { isNewRow: true })
 		}
 		return []
 	}
@@ -96,7 +96,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 			const insertResult = await this.mapper.insert(targetEntity, create, 'nested')
 			const insertPrimary = getInsertPrimary(insertResult)
 			if (insertPrimary) {
-				this.builder.addFieldValue(relation.name, insertPrimary)
+				this.builder.addRelationValue(relation.name, insertPrimary, { isNewRow: true })
 			}
 			return insertResult
 		}
@@ -110,7 +110,7 @@ export class ManyHasOneUpdateInputProcessor implements UpdateInputProcessor.HasO
 		if (!relation.nullable) {
 			return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 		}
-		this.builder.addFieldValue(relation.name, null)
+		this.builder.addRelationValue(relation.name, null)
 		return []
 	}
 

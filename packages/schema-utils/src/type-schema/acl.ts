@@ -103,6 +103,7 @@ const throughOperationsSchema = Typesafe.partial({
 	read: fieldPermissionsSchema,
 	create: fieldPermissionsSchema,
 	update: fieldPermissionsSchema,
+	updateExceptLink: fieldPermissionsSchema,
 	delete: Typesafe.union(Typesafe.string, Typesafe.boolean),
 })
 
@@ -112,6 +113,7 @@ const entityOperationsSchema = Typesafe.partial({
 	read: fieldPermissionsSchema,
 	create: fieldPermissionsSchema,
 	update: fieldPermissionsSchema,
+	updateExceptLink: fieldPermissionsSchema,
 	delete: Typesafe.union(Typesafe.string, Typesafe.boolean),
 	through: throughOperationsSchema,
 	customPrimary: Typesafe.boolean,

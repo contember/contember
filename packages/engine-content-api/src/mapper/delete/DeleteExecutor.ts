@@ -231,7 +231,7 @@ export class DeleteExecutor {
 		relation: Model.ManyHasOneRelation | Model.OneHasOneOwningRelation,
 		values: Input.PrimaryValue[],
 	): Promise<void> {
-		const predicate = this.predicateFactory.create(entity, Acl.Operation.update, 'nested', [relation.name])
+		const predicate = this.predicateFactory.createUpdateExceptLink(entity, 'nested', relation.name)
 
 		const qb = this.createFetchByIdQueryBuilder(entity, relation, values)
 		const qbWithAllowed = this.qbWithAllowed(entity, predicate, qb)

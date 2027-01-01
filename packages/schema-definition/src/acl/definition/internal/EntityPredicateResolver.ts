@@ -45,7 +45,12 @@ export class EntityPredicatesResolver {
 			predicates[predicateName] = resolvedPredicate
 			predicateNamesMap.set(permission.when, predicateName)
 		}
-		for (const op of ['read', 'update', 'create'] as const) {
+		for (const definition of aclDefinitions) {
+			if (definition.link && !definition.update) {
+				throw `An ACL definition of entity "${entity.name}" has "link" without "update". It only narrows the relations listed in "update".`
+			}
+		}
+		for (const op of ['read', 'update', 'create', 'link'] as const) {
 			for (const definition of aclDefinitions) {
 				const fields = definition[op]
 				if (!Array.isArray(fields)) {

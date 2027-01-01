@@ -332,3 +332,33 @@ describe('rename a field referenced by a through grant', () =>
 		sql: SQL``,
 		noDiff: true,
 	}))
+
+describe('rename a relation the role may update without exchanging its row', () => {
+	const schemaWith = (relation: string) => ({
+		model: new SchemaBuilder()
+			.entity('Post', e => e.manyHasOne(relation, r => r.target('Author').joiningColumn('author_id')))
+			.entity('Author', e => e.column('name'))
+			.buildSchema(),
+		acl: {
+			roles: {
+				editor: {
+					variables: {},
+					stages: '*' as const,
+					entities: {
+						Post: {
+							predicates: {},
+							operations: { updateExceptLink: { [relation]: true }, through: { updateExceptLink: { [relation]: true } } },
+						},
+					},
+				},
+			},
+		},
+	})
+	return testMigrations({
+		original: schemaWith('author'),
+		updated: schemaWith('writer'),
+		diff: [{ modification: 'updateFieldName', entityName: 'Post', fieldName: 'author', newFieldName: 'writer' }],
+		sql: SQL``,
+		noDiff: true,
+	})
+})

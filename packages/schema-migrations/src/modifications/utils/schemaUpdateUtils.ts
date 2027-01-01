@@ -106,6 +106,9 @@ export const updateAclFieldPermissions =
 		if (source.update !== undefined) {
 			operations.update = updateFields(source.update, Acl.Operation.update)
 		}
+		if (source.updateExceptLink !== undefined) {
+			operations.updateExceptLink = updateFields(source.updateExceptLink, Acl.Operation.update)
+		}
 		if (source.read !== undefined) {
 			operations.read = updateFields(source.read, Acl.Operation.read)
 		}
@@ -116,6 +119,9 @@ export const updateAclFieldPermissions =
 			}
 			if (source.through.update !== undefined) {
 				through.update = updateFields(source.through.update, Acl.Operation.update)
+			}
+			if (source.through.updateExceptLink !== undefined) {
+				through.updateExceptLink = updateFields(source.through.updateExceptLink, Acl.Operation.update)
 			}
 			if (source.through.read !== undefined) {
 				through.read = updateFields(source.through.read, Acl.Operation.read)

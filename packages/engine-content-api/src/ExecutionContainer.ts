@@ -245,7 +245,13 @@ export class ExecutionContainerFactory {
 			.addService(
 				'updater',
 				({ predicatesInjector, predicateFactory, updateBuilderFactory, schema }) =>
-					new Updater(schema.model, updateBuilderFactory, predicatesInjector, new RelatedRowPredicateFactory(schema.model, predicateFactory)),
+					new Updater(
+						schema.model,
+						updateBuilderFactory,
+						predicatesInjector,
+						new RelatedRowPredicateFactory(schema.model, predicateFactory),
+						predicateFactory,
+					),
 			)
 			.addService(
 				'inserter',

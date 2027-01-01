@@ -23,6 +23,7 @@ export default class PermissionOverrider {
 				create: { ...(original.operations.create || {}), ...(overrides.operations.create || {}) },
 				read: { ...(original.operations.read || {}), ...(overrides.operations.read || {}) },
 				update: { ...(original.operations.update || {}), ...(overrides.operations.update || {}) },
+				...this.overrideUpdateExceptLink(original.operations, overrides.operations),
 				...(original.operations.delete === undefined && overrides.operations.delete === undefined
 					? {}
 					: {
@@ -53,6 +54,18 @@ export default class PermissionOverrider {
 		}
 	}
 
+	/** An overridden `update` of a field replaces the whole right to update it, so the original grant of this kind goes too. */
+	private overrideUpdateExceptLink(
+		original: Acl.ThroughOperations,
+		overrides: Acl.ThroughOperations,
+	): Pick<Acl.ThroughOperations, 'updateExceptLink'> {
+		if (original.updateExceptLink === undefined && overrides.updateExceptLink === undefined) {
+			return {}
+		}
+		const kept = Object.entries(original.updateExceptLink ?? {}).filter(([field]) => overrides.update?.[field] === undefined)
+		return { updateExceptLink: { ...Object.fromEntries(kept), ...overrides.updateExceptLink } }
+	}
+
 	/**
 	 * An operation neither side declares stays absent - an empty map would read as "the through bucket
 	 * already grants this operation" and shadow a legacy `noRoot` grant in `splitEntityPermissions`.
@@ -61,7 +74,7 @@ export default class PermissionOverrider {
 		original: Acl.ThroughOperations,
 		overrides: Acl.ThroughOperations,
 	): Acl.ThroughOperations {
-		const result: Writable<Acl.ThroughOperations> = {}
+		const result: Writable<Acl.ThroughOperations> = { ...this.overrideUpdateExceptLink(original, overrides) }
 		for (const operation of ['create', 'read', 'update'] as const) {
 			if (original[operation] === undefined && overrides[operation] === undefined) {
 				continue

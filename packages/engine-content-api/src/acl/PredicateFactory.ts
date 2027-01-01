@@ -143,7 +143,52 @@ export class PredicateFactory {
 
 	/** Whether the fields have the same permission in a mutation of its own as over a relation. */
 	public isSameInBothScopes(entity: Model.Entity, operation: Acl.Operation.update | Acl.Operation.create, fields: string[]): boolean {
-		return isDeepStrictEqual(this.create(entity, operation, 'root', fields), this.create(entity, operation, 'nested', fields))
+		const isSame = (fields: string[]) =>
+			isDeepStrictEqual(this.create(entity, operation, 'root', fields), this.create(entity, operation, 'nested', fields))
+		// Each on its own: a relation the role may never exchange would make the predicate of all fields the same "never".
+		const restricted = operation === Acl.Operation.update
+			? fields.filter(it => this.isLinkRestricted(entity, it, 'root') || this.isLinkRestricted(entity, it, 'nested'))
+			: []
+		return isSame(fields.filter(it => !restricted.includes(it))) && restricted.every(it =>
+			isSame([it])
+			&& isDeepStrictEqual(this.createUpdateExceptLink(entity, 'root', it), this.createUpdateExceptLink(entity, 'nested', it))
+		)
+	}
+
+	/** Whether the role may update the relation of some row only as long as it keeps its row. */
+	public isLinkRestricted(entity: Model.Entity, relation: string, scope: AclScope): boolean {
+		const operations = this.permissionsFor(scope)[entity.name]?.operations
+		return operations?.update?.[relation] !== true && !!operations?.updateExceptLink?.[relation]
+	}
+
+	/** Whether the role may exchange the related row of no row at all. */
+	public isLinkDenied(entity: Model.Entity, relation: string, scope: AclScope): boolean {
+		return !this.permissionsFor(scope)[entity.name]?.operations?.update?.[relation]
+	}
+
+	/**
+	 * The rule for a write over a relation which keeps its row: the `update` of the relation, or its `updateExceptLink`.
+	 * With `onlyReadable` the latter holds only where the role may read the relation.
+	 */
+	public createUpdateExceptLink(
+		entity: Model.Entity,
+		scope: AclScope,
+		relation: string,
+		{ onlyReadable = false }: { onlyReadable?: boolean } = {},
+	): Input.OptionalWhere {
+		const update = this.create(entity, Acl.Operation.update, scope, [relation])
+		if (!this.isLinkRestricted(entity, relation, scope)) {
+			return update
+		}
+		const grant = this.permissionsFor(scope)[entity.name].operations.updateExceptLink?.[relation]
+		const conditions = [
+			typeof grant === 'string' ? this.buildPredicates(entity, [grant], scope) : {},
+			onlyReadable ? this.create(entity, Acl.Operation.read, scope, [entity.primary, relation]) : {},
+		].filter(it => Object.keys(it).length > 0)
+		if (conditions.length === 0) {
+			return {}
+		}
+		return this.isLinkDenied(entity, relation, scope) ? { and: conditions } : { or: [update, { and: conditions }] }
 	}
 
 	public isDeleteSameInBothScopes(entity: Model.Entity): boolean {

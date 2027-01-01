@@ -48,6 +48,12 @@ export class Authorizator {
 		return this.predicateToResult(fieldPermissions)
 	}
 
+	/** Whether the role may update the relation at least as long as it keeps its row, see `updateExceptLink`. */
+	isRelationUpdatable(entity: string, relation: string): boolean {
+		const operations = this.permissions[entity]?.operations
+		return !!operations?.update?.[relation] || !!operations?.updateExceptLink?.[relation]
+	}
+
 	private predicateToResult(predicate: Acl.Predicate | undefined): AuthorizationResult {
 		if (!predicate) {
 			return 'no'

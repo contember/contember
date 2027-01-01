@@ -2,6 +2,7 @@ import { Acl, Input, Model } from '@contember/schema'
 import { acceptFieldVisitor } from '@contember/schema-utils'
 import { AclScope, PredicateFactory } from '../../acl/index.js'
 import { MapperInput } from '../types.js'
+import { createKeptRelationPredicate } from './createKeptRelationPredicate.js'
 
 type FieldInput = MapperInput.UpdateDataInput[string]
 type RowWrite = { operation: Acl.Operation.create | Acl.Operation.update; fields: string[] } | { operation: Acl.Operation.delete }
@@ -79,6 +80,8 @@ export class RelatedRowPredicateFactory {
 	/** What the updated row has to satisfy when none of its columns changes; undefined when every field needs the update permission. */
 	public create(entity: Model.Entity, data: MapperInput.UpdateDataInput, scope: AclScope): Input.OptionalWhere | undefined {
 		const updatedFields: string[] = []
+		// Nothing of this row changes, so neither does the row any of its relations points to.
+		const createRowPredicate = (field: string) => createKeptRelationPredicate(this.predicateFactory, entity, scope, field, data[field])
 		const conditions: Input.OptionalWhere[] = []
 
 		for (const [field, value] of Object.entries(data)) {
@@ -99,7 +102,7 @@ export class RelatedRowPredicateFactory {
 				continue
 			}
 			// Each relation is allowed on its own, by the permission of the row or by the related row: together they are no more than apart.
-			const rowPredicate = this.predicateFactory.create(entity, Acl.Operation.update, scope, [field])
+			const rowPredicate = createRowPredicate(field)
 			const target = operations.length > 0 ? this.createOwnedTargetPredicate(entity, field) : undefined
 			const relatedPredicate = target === undefined
 				? this.predicateFactory.create(entity, Acl.Operation.read, scope, [entity.primary])
@@ -112,7 +115,11 @@ export class RelatedRowPredicateFactory {
 			return undefined
 		}
 		if (updatedFields.length > 0) {
-			conditions.push(this.predicateFactory.create(entity, Acl.Operation.update, scope, updatedFields))
+			const isRestricted = (field: string) => this.predicateFactory.isLinkRestricted(entity, field, scope)
+			conditions.push(
+				this.predicateFactory.create(entity, Acl.Operation.update, scope, updatedFields.filter(it => !isRestricted(it))),
+				...updatedFields.filter(isRestricted).map(createRowPredicate),
+			)
 		}
 		return { and: conditions.filter(isRestricting) }
 	}

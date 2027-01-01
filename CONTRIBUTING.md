@@ -34,6 +34,6 @@ We're glad you're interested in contributing. Here's a guide to help you get sta
 
 ## Releasing the 1.3 and 1.4 lines
 
-These lines are released as Docker images only. Their npm packages are not maintained, so `publish.yaml` on `v1.3` and `v1.4` has no npm job. Do not add it back: an older line must not move the npm tags `latest` and `bump`, which belong to the newer lines.
+These lines are released as Docker images only. Their npm packages are not maintained, so `publish.yaml` on `v1.3` and `v1.4` has no npm job. Do not add it back: an older line must not move the npm tags `latest`, `bump` and `next`, which belong to the newer lines.
 
-A tag runs the workflow of the commit it points to. Before tagging, check that the tagged commit has `publish-docker` as its only job.
+A tag runs the workflow of the commit it points to. Before tagging, check that `publish-docker` is the only job in `publish.yaml` of the tagged commit.

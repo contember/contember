@@ -199,6 +199,9 @@ export class Application {
 			if (abortSignal.aborted) {
 				throw new HttpErrorResponse(503, 'Server is shutting down')
 			}
+			if (socket.destroyed) {
+				return
+			}
 			// ws calls back synchronously, or never when it refuses the handshake
 			const ws = await new Promise<WebSocket | null>(resolve => {
 				wss.handleUpgrade(req, socket, head, ws => resolve(ws))

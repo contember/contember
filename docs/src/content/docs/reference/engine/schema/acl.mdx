@@ -263,7 +263,7 @@ The rights on the related row itself apply on top of that, for example its `dele
 
 - `link` applies to relations that hold the key: many-has-one and the owning side of one-has-one. Columns and other relations in the list have no effect, and neither have relations that are not in `update`.
 - The same right is asked when the relation is written from the other side: `updateCategory` with `articles: [{ connect: … }]` needs the `link` of `Article.category`.
-- Creating a row is decided by its `create` rule only, `link` does not apply to it.
+- Creating a row is decided by its `create` rule only. When the new row takes a related row from another one, that other row needs the `link`.
 - Rules add up as usual. A relation keeps its row only as long as no rule that holds for the row, of any role of the request, lets it be exchanged. To allow the exchange under a condition, add a rule for it:
 
   ```ts
@@ -273,7 +273,7 @@ The rights on the related row itself apply on top of that, for example its `dele
 
 - Where the role can not read the relation, `create`, `connect` and `connectOrCreate` always need `link`: their result would tell where the relation points.
 - A `link` in a rule with `through: true` applies only over a relation, like the rest of the rule.
-- When no rule lets the role exchange the row, `disconnect` is not in the GraphQL input, and the error of a refused write names the operation and the relation. `_meta { category { updatable } }` tells whether the role may exchange the row.
+- When no rule lets the role exchange the row, `disconnect` is not in the GraphQL input, and the error of a refused update names the operation and the relation. A write from the inverse side of a one-has-one relation names only the relation it came over. `_meta { category { updatable } }` tells whether the role may exchange the row.
 - Upgrade the engine before you apply a schema with `link`. An older engine refuses every write over a relation that is not in `link`, also an edit of the related row.
 
 ### Examples

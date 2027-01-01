@@ -15,15 +15,13 @@ export interface UpdateResult {
 	values: ColumnValue[]
 	executed: boolean
 	affectedRows: number | null
-	/** A relation whose row the write exchanges and the role may exchange in no row. */
-	deniedLink?: string
 }
 
 interface RestrictedRelation {
 	/** What the row has to satisfy when the write keeps the related row. */
 	predicate: Input.OptionalWhere
-	/** The related row before the write, when the write keeps it: null for a new row in an empty relation, undefined when it never does. */
-	expected?: Input.PrimaryValue | null
+	/** Set by a write that may keep the related row. It does when the relation pointed to this row before the write, null is an empty relation. */
+	keptRow?: { primary: Input.PrimaryValue | null }
 }
 
 export class UpdateBuilder {
@@ -62,7 +60,7 @@ export class UpdateBuilder {
 		this.addFieldValue(relation, value)
 		const restricted = this.restrictedRelations.get(relation)
 		if (restricted && (isNewRow || value !== null)) {
-			restricted.expected = isNewRow ? null : value
+			restricted.keptRow = { primary: isNewRow ? null : value }
 		}
 	}
 
@@ -140,36 +138,32 @@ export class UpdateBuilder {
 		return result.length > 0
 	}
 
-	/** Decides whether the written relations keep their row, and adds the predicates for that. Returns a relation the write can not exchange. */
-	private async addRestrictedPredicates(mapper: Mapper): Promise<string | undefined> {
-		for (const [relation, { predicate, expected }] of this.restrictedRelations) {
+	/** Decides whether the written relations keep their row, and adds the predicates for that. */
+	private async addRestrictedPredicates(mapper: Mapper): Promise<void> {
+		for (const [relation, { predicate, keptRow }] of this.restrictedRelations) {
 			const isWritten = this.rowData.has(getColumnName(this.schema, this.entity, relation))
 			if (isWritten) {
-				const keptRow = expected === undefined ? undefined : this.createKeptRowWhere(relation, predicate, expected)
-				if (keptRow === undefined || !(await this.verifyRow(mapper, keptRow))) {
-					if (this.predicateFactory.isLinkDenied(this.entity, relation, this.scope)) {
-						return relation
-					}
+				const keptRowWhere = keptRow && this.createKeptRowWhere(relation, predicate, keptRow.primary)
+				if (!keptRowWhere || !(await this.verifyRow(mapper, keptRowWhere))) {
 					this.addPredicates([relation])
 					continue
 				}
-				this.addOldWhere(keptRow)
+				this.addOldWhere(keptRowWhere)
 			} else {
 				this.addOldWhere(predicate)
 			}
 			this.addNewWhere(predicate)
 		}
-		return undefined
 	}
 
-	private createKeptRowWhere(relation: string, predicate: Input.OptionalWhere, expected: Input.PrimaryValue | null): Input.OptionalWhere {
+	private createKeptRowWhere(relation: string, predicate: Input.OptionalWhere, keptRow: Input.PrimaryValue | null): Input.OptionalWhere {
 		const field = this.entity.fields[relation]
 		if (!hasJoiningColumn(field)) {
 			throw new ImplementationException(`UpdateBuilder: ${this.entity.name}.${relation} has no joining column`)
 		}
 		const { primary } = getEntity(this.schema, field.target)
-		const isExpected = { [relation]: { [primary]: expected === null ? { isNull: true } : { eq: expected } } }
-		return Object.keys(predicate).length === 0 ? isExpected : { and: [predicate, isExpected] }
+		const isKept = { [relation]: { [primary]: keptRow === null ? { isNull: true } : { eq: keptRow } } }
+		return Object.keys(predicate).length === 0 ? isKept : { and: [predicate, isKept] }
 	}
 
 	public async execute(mapper: Mapper): Promise<UpdateResult> {
@@ -177,10 +171,7 @@ export class UpdateBuilder {
 		if (Object.keys(resolvedData).length === 0) {
 			return { values: [], affectedRows: null, executed: false }
 		}
-		const deniedLink = await this.addRestrictedPredicates(mapper)
-		if (deniedLink !== undefined) {
-			return { values: [], affectedRows: 0, executed: true, deniedLink }
-		}
+		await this.addRestrictedPredicates(mapper)
 		const oldColSuffix = '_old__'
 
 		const qb = DbUpdateBuilder.create()

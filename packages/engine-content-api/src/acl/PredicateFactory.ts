@@ -143,9 +143,16 @@ export class PredicateFactory {
 
 	/** Whether the fields have the same permission in a mutation of its own as over a relation. */
 	public isSameInBothScopes(entity: Model.Entity, operation: Acl.Operation.update | Acl.Operation.create, fields: string[]): boolean {
-		return isDeepStrictEqual(this.create(entity, operation, 'root', fields), this.create(entity, operation, 'nested', fields))
-			&& (operation !== Acl.Operation.update
-				|| fields.every(it => isDeepStrictEqual(this.createUpdateExceptLink(entity, 'root', it), this.createUpdateExceptLink(entity, 'nested', it))))
+		const isSame = (fields: string[]) =>
+			isDeepStrictEqual(this.create(entity, operation, 'root', fields), this.create(entity, operation, 'nested', fields))
+		// Each on its own: a relation the role may never exchange would make the predicate of all fields the same "never".
+		const restricted = operation === Acl.Operation.update
+			? fields.filter(it => this.isLinkRestricted(entity, it, 'root') || this.isLinkRestricted(entity, it, 'nested'))
+			: []
+		return isSame(fields.filter(it => !restricted.includes(it))) && restricted.every(it =>
+			isSame([it])
+			&& isDeepStrictEqual(this.createUpdateExceptLink(entity, 'root', it), this.createUpdateExceptLink(entity, 'nested', it))
+		)
 	}
 
 	/** Whether the role may update the relation of some row only as long as it keeps its row. */

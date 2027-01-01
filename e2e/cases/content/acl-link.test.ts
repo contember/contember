@@ -476,3 +476,164 @@ describe('a role that may not read the relation', () => {
 		},
 	])
 })
+
+namespace HiddenModel {
+	export const blind = acl.createRole('blind')
+	export const mixed = acl.createRole('mixed')
+
+	@acl.allow([blind, mixed], { read: true, create: true })
+	@acl.allow(blind, { update: ['name'] })
+	@acl.allow(mixed, { when: { name: { eq: 'nobody' } }, update: true })
+	export class Category {
+		name = def.stringColumn().notNull().unique()
+		articles = def.oneHasMany(Article, 'category')
+	}
+
+	@acl.allow(blind, { read: ['slug'] })
+	@acl.allow(blind, { when: { state: { eq: 'open' } }, update: ['category', 'cover', 'orphan', 'strict'], link: [] })
+	@acl.allow(mixed, { read: true })
+	@acl.allow(mixed, { when: { state: { eq: 'open' } }, update: ['title', 'note'] })
+	@acl.allow(mixed, { through: true, update: ['title'] })
+	@acl.allow(mixed, { update: ['category', 'cover'], link: [] })
+	export class Article {
+		slug = def.stringColumn().notNull().unique()
+		state = def.stringColumn()
+		title = def.stringColumn()
+		note = def.stringColumn()
+		category = def.manyHasOne(Category, 'articles')
+		cover = def.oneHasOne(Cover, 'article')
+		orphan = def.oneHasOne(Orphan, 'article').removeOrphan()
+		strict = def.oneHasOne(Strict, 'article')
+	}
+
+	@acl.allow(blind, { read: ['name'], create: true, update: ['name'], delete: true })
+	@acl.allow(mixed, { read: true, update: true })
+	export class Cover {
+		name = def.stringColumn().notNull().unique()
+		article = def.oneHasOneInverse(Article, 'cover')
+	}
+
+	@acl.allow(blind, { read: ['name'], create: true, update: ['name'], delete: true })
+	export class Orphan {
+		name = def.stringColumn().notNull().unique()
+		article = def.oneHasOneInverse(Article, 'orphan')
+	}
+
+	@acl.allow(blind, { read: ['name'], create: true, update: ['name'] })
+	export class Strict {
+		name = def.stringColumn().notNull().unique()
+		article = def.oneHasOneInverse(Article, 'strict').notNull()
+	}
+}
+
+describe('relations of a role with other conditions', () => {
+	let tester: Awaited<ReturnType<typeof createTester>>
+	const tokens: Record<string, string> = {}
+
+	beforeAll(async () => {
+		tester = await createTester(createSchema(HiddenModel))
+		for (const role of ['blind', 'mixed']) {
+			const response = await tester(
+				`mutation($project: String!, $role: String!) {
+					createApiKey(projectSlug: $project, memberships: [{ role: $role, variables: [] }], description: "test") { ok result { apiKey { token } } }
+				}`,
+				{ path: '/tenant', variables: { project: tester.projectSlug, role } },
+			).expect(200)
+			tokens[role] = response.body.data.createApiKey.result.apiKey.token
+		}
+	})
+
+	const createRows = async (state: string): Promise<string> => {
+		const id = `h${counter++}`
+		const response = await tester(`mutation {
+			createCategory(data: { name: "${id}-free" }) { ok }
+			createCover(data: { name: "${id}-free" }) { ok }
+			createOrphan(data: { name: "${id}-free" }) { ok }
+			empty: createArticle(data: { slug: "${id}-empty", state: "${state}" }) { ok }
+			${
+			['one', 'two'].map(it =>
+				`${it}: createArticle(data: {
+					slug: "${id}-${it}", state: "${state}",
+					${['category', 'cover', 'orphan', 'strict'].map(relation => `${relation}: { create: { name: "${id}-${it}" } }`).join(', ')}
+				}) { ok }`
+			).join('\n')
+		}
+		}`).expect(200)
+		expect(Object.values<{ ok: boolean }>(response.body.data).every(it => it.ok)).toBe(true)
+		return id
+	}
+
+	const getRows = async (id: string): Promise<unknown> => {
+		const names = ['Category', 'Cover', 'Orphan', 'Strict'].map(it =>
+			`list${it}(filter: { name: { startsWith: "${id}-" } }, orderBy: { name: asc }) { name }`
+		)
+		const response = await tester(`query {
+			listArticle(filter: { slug: { startsWith: "${id}-" } }, orderBy: { slug: asc }) {
+				slug title note category { name } cover { name } orphan { name } strict { name }
+			}
+			${names.join('\n')}
+		}`).expect(200)
+		return response.body.data
+	}
+
+	const run = async (role: string, mutation: string): Promise<{ ok: boolean; message: string | null }> => {
+		const response = await tester(`mutation { result: ${mutation} { ok errorMessage } }`, { authorizationToken: tokens[role] }).expect(200)
+		expect(response.body.errors).toBeUndefined()
+		return { ok: response.body.data.result.ok, message: response.body.data.result.errorMessage }
+	}
+
+	describe('the answer does not tell where a hidden relation points', () => {
+		const connects = (relation: string, other = '') =>
+			['one', 'two', 'free', 'missing'].map(name => ({ article: 'one', input: `${relation}: { connect: { name: "$-${name}" }${other} }` }))
+		const onArticles = (input: string) => ['one', 'empty'].map(article => ({ article, input }))
+		const create = 'create: { name: "$-new" }'
+
+		test.each([
+			{ name: 'connect of a many-has-one', writes: connects('category') },
+			{ name: 'connect of a one-has-one', writes: connects('cover') },
+			{ name: 'connect of a relation that removes its orphan', writes: connects('orphan') },
+			{ name: 'connect next to another operation with a null', writes: connects('category', ', update: null') },
+			{ name: 'connect of a one-has-one next to another operation with a null', writes: connects('cover', ', upsert: null, delete: null') },
+			{
+				name: 'connectOrCreate',
+				writes: ['one', 'two', 'free', 'missing'].map(name => ({
+					article: 'one',
+					input: `cover: { connectOrCreate: { connect: { name: "$-${name}" }, ${create} } }`,
+				})),
+			},
+			{ name: 'create', writes: onArticles(`cover: { ${create} }`) },
+			{ name: 'create next to another operation with a null', writes: onArticles(`cover: { ${create}, delete: null }`) },
+			{ name: 'create of a row that requires the relation', writes: onArticles(`strict: { ${create} }`) },
+			{ name: 'upsert of a row the rule does not hold for', state: 'closed', writes: onArticles(`cover: { upsert: { update: {}, ${create} } }`) },
+		])('$name', async ({ writes, state = 'open' }) => {
+			const id = await createRows(state)
+			const before = await getRows(id)
+			const answers: unknown[] = []
+			for (const { article, input } of writes) {
+				const answer = await run('blind', `updateArticle(by: { slug: "${id}-${article}" }, data: { ${input.replaceAll('$', id)} })`)
+				expect(answer.ok).toBe(false)
+				answers.push(answer.message?.replaceAll(`${id}-${article}`, 'slug'))
+			}
+			expect(new Set(answers).size, JSON.stringify(answers)).toBe(1)
+			expect(await getRows(id)).toEqual(before)
+		})
+	})
+
+	describe('a write over a row the role may not update', () => {
+		const overCategory = (id: string, data: string) =>
+			`updateCategory(by: { name: "${id}-one" }, data: { articles: [{ update: { by: { slug: "${id}-one" }, data: { ${data} } } }] })`
+
+		test('columns do not depend on rules with `link`', async () => {
+			const id = await createRows('open')
+			expect(await run('mixed', overCategory(id, 'title: "new", note: "new"'))).toEqual({ ok: true, message: null })
+		})
+
+		test('a relation in the same write does not hide a column allowed only over a relation', async () => {
+			const id = await createRows('closed')
+			const before = await getRows(id)
+			const { ok } = await run('mixed', overCategory(id, `title: "new", cover: { connect: { name: "${id}-one" } }`))
+			expect(ok).toBe(false)
+			expect(await getRows(id)).toEqual(before)
+		})
+	})
+})

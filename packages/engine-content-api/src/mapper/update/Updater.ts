@@ -15,7 +15,8 @@ import {
 import { UpdateBuilder } from './UpdateBuilder.js'
 import { rowDataToFieldValues } from '../ColumnValue.js'
 import { MapperInput } from '../types.js'
-import { AclScope, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../../acl/index.js'
+import { AclScope, PredicateFactory, PredicatesInjector, ROW_LOOKUP_SCOPE } from '../../acl/index.js'
+import { getHasOneOperation } from './createKeptRelationPredicate.js'
 import { RelatedRowPredicateFactory } from './RelatedRowPredicateFactory.js'
 
 const isRequiredInverseHasOne = (entity: Model.Entity, field: string): boolean => {
@@ -23,12 +24,15 @@ const isRequiredInverseHasOne = (entity: Model.Entity, field: string): boolean =
 	return relation.type === Model.RelationType.OneHasOne && 'ownedBy' in relation && !relation.nullable
 }
 
+const exchangingOperations = ['connect', 'create', 'connectOrCreate', 'disconnect']
+
 export class Updater {
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly updateBuilderFactory: UpdateBuilderFactory,
 		private readonly predicatesInjector: PredicatesInjector,
 		private readonly relatedRowPredicateFactory: RelatedRowPredicateFactory,
+		private readonly predicateFactory: PredicateFactory,
 	) {}
 
 	public async update(
@@ -55,13 +59,15 @@ export class Updater {
 			data,
 		)
 		// One message for both cases: a role could tell from the difference whether a related row it may not read exists.
-		const refusal = new MutationNoResultError([], 'for input ' + JSON.stringify(input))
+		const deniedLinks = this.getDeniedLinks(entity, data, scope)
+		const refusal = new MutationNoResultError([], ['for input ' + JSON.stringify(input), ...deniedLinks.values()].join('; '))
 		const resultList: MutationResultList = []
 		const postUpdates: { field: string; run: Exclude<SqlUpdateInputProcessorResult, MutationResultList> }[] = []
 		const allowedByRelatedRowOnly = new Set<string>()
 
 		// Asked before the nested writes: a failed one aborts the transaction.
-		const mayTellErrors = !predicateFields.some(it => this.isErrorAboutLinkedRow(entity, it, data[it])) || await updateBuilder.verifyOldRow(mapper)
+		const mayTellErrors = !predicateFields.some(it => this.isErrorAboutLinkedRow(entity, it, data[it], scope))
+			|| await updateBuilder.verifyOldRow(mapper)
 
 		for (const key of Object.keys(data)) {
 			const resultSet = await acceptFieldVisitor(
@@ -77,7 +83,9 @@ export class Updater {
 					for (const resultItem of await result) {
 						resultList.push(resultItem)
 						if (resultItem.error) {
-							return mayTellErrors ? resultList : [refusal]
+							// A `connect` that is never allowed is refused the same way for a row that is missing or belongs elsewhere.
+							const isDeniedConnect = deniedLinks.has(key) && getHasOneOperation(data[key]) === 'connect'
+							return mayTellErrors && !isDeniedConnect ? resultList : [refusal]
 						}
 					}
 				}
@@ -86,10 +94,6 @@ export class Updater {
 
 		const result = await updateBuilder.execute(mapper)
 
-		if (result.deniedLink !== undefined) {
-			const [operation] = Object.keys(data[result.deniedLink] ?? {})
-			return [new MutationNoResultError([], `"${operation}" can not exchange the row of ${entity.name}.${result.deniedLink}, the role may only edit it`)]
-		}
 		if (!result.executed) {
 			// direct update was not invoked, so its predicates never reached the database
 			if (!(await updateBuilder.verifyPredicates(mapper))) {
@@ -143,8 +147,12 @@ export class Updater {
 	 * Whether a failed write over a relation tells what the relation points to, as an operation that differs by it does.
 	 * A role that may not write the relation is refused the same way whatever is there.
 	 */
-	private isErrorAboutLinkedRow(entity: Model.Entity, field: string, input: MapperInput.UpdateDataInput[string]): boolean {
-		const isUpsert = typeof input === 'object' && input !== null && 'upsert' in input
+	private isErrorAboutLinkedRow(entity: Model.Entity, field: string, input: MapperInput.UpdateDataInput[string], scope: AclScope): boolean {
+		const operation = getHasOneOperation(input)
+		if ((operation === 'connect' || operation === 'connectOrCreate') && this.predicateFactory.isLinkRestricted(entity, field, scope)) {
+			return true
+		}
+		const isUpsert = operation === 'upsert'
 		return acceptFieldVisitor<boolean>(this.schema, entity, field, {
 			visitColumn: () => false,
 			visitManyHasOne: () => isUpsert,
@@ -154,6 +162,22 @@ export class Updater {
 			visitManyHasManyOwning: () => false,
 			visitManyHasManyInverse: () => false,
 		})
+	}
+
+	/** Relations the role may exchange in no row, with a text about it. It depends on the input and the permissions only, never on the rows. */
+	private getDeniedLinks(entity: Model.Entity, data: MapperInput.UpdateDataInput, scope: AclScope): Map<string, string> {
+		const result = new Map<string, string>()
+		for (const [field, input] of Object.entries(data)) {
+			const operation = getHasOneOperation(input)
+			if (
+				operation !== undefined && exchangingOperations.includes(operation)
+				&& this.predicateFactory.isLinkRestricted(entity, field, scope)
+				&& this.predicateFactory.isLinkDenied(entity, field, scope)
+			) {
+				result.set(field, `"${operation}" can not exchange the row of ${entity.name}.${field}, the role may only edit it`)
+			}
+		}
+		return result
 	}
 
 	public async updateCb(

@@ -561,6 +561,46 @@ test('invalid column', () => {
 	expect(() => createSchema(InvalidModel)).toThrow('Field "bar" does not exist on entity "Book" in read ACL definition.')
 })
 
+const createReferenceSchema = (reference: ReturnType<typeof c.canRead>, targetRule: { read?: true | 'title'[] }) => {
+	const reader = c.createRole('reader')
+
+	@c.Allow(reader, targetRule)
+	class Book {
+		title = c.stringColumn()
+		reviews = c.oneHasMany(Review, 'book')
+	}
+
+	class Review {
+		book = c.manyHasOne(Book, 'reviews')
+		comments = c.oneHasMany(Comment, 'review')
+	}
+
+	@c.Allow(reader, { when: { or: [{ review: { book: reference } }] }, read: true })
+	class Comment {
+		review = c.manyHasOne(Review, 'comments')
+	}
+	return createSchema({ reader, Book, Review, Comment })
+}
+
+for (const reference of [c.canRead('titel'), c.canUpdate('titel'), c.canCreate('titel')]) {
+	// with a field list the rule would mean never, with `true` always, without a rule of the target never
+	for (const targetRule of [{ read: ['title' as const] }, { read: true as const }, {}]) {
+		const name = `can${reference.operation[0].toUpperCase()}${reference.operation.slice(1)}("titel")`
+		test(`reference to an unknown field: ${name}, target ${JSON.stringify(targetRule)}`, () => {
+			expect(() => createReferenceSchema(reference, targetRule)).toThrow(
+				'Field "titel" does not exist on entity "Book". \n'
+					+ `It is referenced by "${name}" on a relation "book" of entity "Review" in an ACL definition of entity "Comment".`,
+			)
+		})
+	}
+}
+
+test('reference to an existing field, the primary key and a whole row', () => {
+	for (const reference of [c.canRead('title'), c.canRead('id'), c.canDelete()]) {
+		expect(() => createReferenceSchema(reference, { read: ['title'] })).not.toThrow()
+	}
+})
+
 namespace ExplicitIdPredicate {
 	export const publicRole = c.createRole('public')
 

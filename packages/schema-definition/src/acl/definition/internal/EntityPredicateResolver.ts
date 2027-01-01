@@ -135,6 +135,7 @@ export class EntityPredicatesResolver {
 					return { [ctx.targetEntity.primary]: ctx.value.name }
 				}
 				if (ctx.value instanceof PredicateEvaluationReference) {
+					EntityPredicatesResolver.validateReferencedField(ctx.value, entity, ctx)
 					const targetPermissions = rolePermissionsByEntity.get(ctx.targetEntity.name)
 					if (!targetPermissions) {
 						return { [ctx.targetEntity.primary]: { never: true } }
@@ -158,6 +159,20 @@ export class EntityPredicatesResolver {
 				return ctx.value
 			},
 		})
+	}
+
+	/** A misspelt field would match no field list and every `true`, so the rule would silently mean never or always. */
+	private static validateReferencedField(
+		{ operation, field }: PredicateEvaluationReference,
+		ruleEntity: Model.Entity,
+		{ entity, relation, targetEntity }: { entity: Model.Entity; relation: Model.Relation; targetEntity: Model.Entity },
+	): void {
+		if (field === undefined || field in targetEntity.fields) {
+			return
+		}
+		throw `Field "${field}" does not exist on entity "${targetEntity.name}". \nIt is referenced by "can${upperCaseFirst(operation)}(${
+			JSON.stringify(field)
+		})" on a relation "${relation.name}" of entity "${entity.name}" in an ACL definition of entity "${ruleEntity.name}".`
 	}
 
 	private static getMatchingWhens(

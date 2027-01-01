@@ -135,15 +135,13 @@ export class Application {
 				user: authResult?.identityId,
 			})
 
-			if (socket.destroyed) {
-				return
-			}
-			// ws does not call back when it refuses the handshake, it only closes the connection
+			// ws calls back synchronously, or never when it refuses the handshake
 			const ws = await new Promise<WebSocket | null>(resolve => {
-				socket.once('close', () => resolve(null))
 				wss.handleUpgrade(req, socket, head, ws => resolve(ws))
+				resolve(null)
 			})
 			if (ws === null) {
+				socket.destroy()
 				return
 			}
 			const wsEstablished = new Date().getTime()

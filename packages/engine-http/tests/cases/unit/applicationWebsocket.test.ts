@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { once } from 'node:events'
-import { connect } from 'node:net'
+import { connect, Socket } from 'node:net'
 import { VerifyResult } from '@contember/engine-tenant-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
 import { WebSocket } from 'ws'
@@ -125,5 +125,23 @@ test('closes after a WebSocket handshake is refused', async () => {
 	client.write('GET /actions HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n')
 	await disconnected
 	expect(response.startsWith('HTTP/1.1 400 ')).toBe(true)
+	await running.close()
+})
+
+test('closes after a client disconnects while its WebSocket request is being authenticated', async () => {
+	const client = new Socket()
+	const { running, url } = await startApplication(
+		application => application.addWebsocketRoute('actions', '/actions', unavailable),
+		async ({ request }) => {
+			client.destroy()
+			for (let attempt = 0; attempt < 200 && request.socket.readable; attempt++) {
+				await new Promise(resolve => setTimeout(resolve, 5))
+			}
+			return null
+		},
+	)
+	client.connect(Number(new URL(url).port), '127.0.0.1')
+	client.write('GET /actions HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+	await new Promise(resolve => client.once('close', resolve))
 	await running.close()
 })

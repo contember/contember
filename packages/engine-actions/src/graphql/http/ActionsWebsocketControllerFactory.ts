@@ -109,10 +109,10 @@ export class ActionsWebsocketControllerFactory {
 			}
 			send({ type: 'ready' })
 
-			ws.addEventListener('message', async message => {
+			const handleMessage = async (message: string) => {
 				let json
 				try {
-					json = JSON.parse(message.data.toString())
+					json = JSON.parse(message)
 				} catch {
 					send({ type: 'error', message: 'Invalid JSON' })
 					return
@@ -167,6 +167,14 @@ export class ActionsWebsocketControllerFactory {
 							send({ type: 'error', message: 'Worker cleanup failed' })
 						}
 						break
+				}
+			}
+			ws.addEventListener('message', async message => {
+				try {
+					await handleMessage(message.data.toString())
+				} catch (error) {
+					logger.error(error, { message: 'Websocket message failed' })
+					send({ type: 'error', message: 'Internal error' })
 				}
 			})
 

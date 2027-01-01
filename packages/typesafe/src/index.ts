@@ -283,8 +283,8 @@ export const discriminatedUnion = <F extends string, T extends {[key: string]: J
 		const key = (input as any)[field]
 		if (typeof key !== 'string') throw ParseError.format(key, [...path, field], 'string')
 
+		if (!Object.prototype.hasOwnProperty.call(inner, key)) throw ParseError.format(key, [...path, field], Object.keys(inner).join('|'))
 		const discriminatedType = inner[key]
-		if (discriminatedType === undefined) throw ParseError.format(key, [...path, field], Object.keys(inner).join('|'))
 
 		const { [field]: _, ...inputWithoutDiscr } = input
 

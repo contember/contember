@@ -208,11 +208,16 @@ test('closes after a WebSocket handshake is refused', async () => {
 
 test('closes after a client disconnects while its WebSocket request is being authenticated', async () => {
 	const client = new Socket()
+	let finishAuthentication = () => {}
+	const authenticated = new Promise<void>(resolve => {
+		finishAuthentication = resolve
+	})
 	const application = createTestApplication(async ({ request }) => {
 		client.destroy()
 		for (let attempt = 0; attempt < 200 && request.socket.readable; attempt++) {
 			await new Promise(resolve => setTimeout(resolve, 5))
 		}
+		finishAuthentication()
 		return null
 	})
 	application.addWebsocketRoute('actions', '/actions', unavailable)
@@ -227,5 +232,7 @@ test('closes after a client disconnects while its WebSocket request is being aut
 		'GET /actions HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
 	)
 	await new Promise(resolve => client.once('close', resolve))
+	await authenticated
+	await new Promise<void>(resolve => setImmediate(resolve))
 	await running.close()
 })

@@ -4,35 +4,6 @@ on:
     tags:
       - '**'
 jobs:
-  publish-node:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-
-      - name: Setup node
-        uses: actions/setup-node@v3
-        with:
-          node-version: 20
-          cache: 'yarn'
-
-      - name: "Install yarn deps"
-        run: yarn install
-
-      - name: Extract version
-        id: versions
-        uses: ./.github/actions/extract-version
-        with:
-          version: ${{ github.ref }}
-
-      - name: "Build app"
-        run: yarn run build
-
-      - name: "Publish NPM"
-        run: bash ./scripts/npm/publish.sh
-        env:
-          NPM_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
-          NPM_TAG: ${{ steps.versions.outputs.npmTag }}
-
   publish-docker:
     runs-on: ubuntu-latest
     strategy:

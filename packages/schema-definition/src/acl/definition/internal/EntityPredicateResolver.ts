@@ -161,7 +161,7 @@ export class EntityPredicatesResolver {
 		})
 	}
 
-	/** A misspelt field would match no field list and every `true`, so the rule would silently mean never or always. */
+	/** A misspelt field would silently match no field list, only the rules that grant all fields. */
 	private static validateReferencedField(
 		{ operation, field }: PredicateEvaluationReference,
 		ruleEntity: Model.Entity,

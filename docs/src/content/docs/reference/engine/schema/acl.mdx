@@ -230,7 +230,8 @@ export class Review {
 ```
 
 - A reference can be used only on a relation.
-- The field has to exist on the related entity. Since 2.2, building the schema fails for a field that does not; the error names the reference and the entity of the rule. Older versions accepted it, and the condition then never held, or always held where the rule of the related entity grants all fields.
+- The field has to exist on the related entity. Since 2.2, building the schema fails for a field that does not; the error names the reference and the entity of the rule. Older versions accepted it, and the condition then ignored the rules of the related entity that list fields and used only those that grant all of them.
+- Refer to a regular field, not to the primary key: `c.canRead('id')` does not hold for a rule that lists other fields, although the role can read the `id` of such a row.
 
 ### Examples
 

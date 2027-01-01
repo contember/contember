@@ -1,6 +1,6 @@
 {
   "name": "@contember/create",
-  "version": "1.4.13",
+  "version": "1.4.14",
   "license": "Apache-2.0",
   "bin": "dist/src/run.js",
   "scripts": {

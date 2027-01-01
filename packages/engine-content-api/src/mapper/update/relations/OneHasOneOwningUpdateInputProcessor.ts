@@ -13,8 +13,10 @@ import {
 import { Mapper } from '../../Mapper.js'
 import { UpdateBuilder } from '../../update/UpdateBuilder.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
+import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor.js'
 import { MapperInput } from '../../types.js'
+import { refuseHiddenRow } from './refuseHiddenRow.js'
 
 type Context = Model.OneHasOneOwningContext
 
@@ -108,6 +110,9 @@ export class OneHasOneOwningUpdateInputProcessor
 	}
 
 	public async update({ entity, relation, targetEntity, input }: Model.OneHasOneOwningContext & { input: MapperInput.UpdateDataInput }) {
+		if (await this.mapper.isRelatedRowHidden(entity, this.primaryValue, relation, targetEntity)) {
+			return refuseHiddenRow
+		}
 		return async () => {
 			const inversePrimary = await this.mapper.selectField(
 				entity,
@@ -125,6 +130,9 @@ export class OneHasOneOwningUpdateInputProcessor
 	public async upsert(
 		{ entity, relation, targetEntity, input: { create, update } }: Model.OneHasOneOwningContext & { input: UpdateInputProcessor.UpsertInput },
 	) {
+		if (await this.mapper.isRelatedRowHidden(entity, this.primaryValue, relation, targetEntity)) {
+			return refuseHiddenRow
+		}
 		const primary = await this.mapper.selectField(entity, { [entity.primary]: this.primaryValue }, relation.name, 'nested')
 		if (!primary) {
 			const insertResult = await this.mapper.insert(targetEntity, create, 'nested')
@@ -152,8 +160,12 @@ export class OneHasOneOwningUpdateInputProcessor
 		if (inversePrimary && targetRelation && !targetRelation.nullable && !relation.orphanRemoval) {
 			return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 		}
+		const isHidden = relation.orphanRemoval && await this.mapper.isRelatedRowHidden(entity, this.primaryValue, relation, targetEntity)
 		this.updateBuilder.addFieldValue(relation.name, null)
 
+		if (isHidden) {
+			return refuseHiddenRow
+		}
 		if (relation.orphanRemoval && inversePrimary) {
 			return async () => {
 				return await this.mapper.delete(targetEntity, new CheckedPrimary(inversePrimary), 'nested')
@@ -168,6 +180,9 @@ export class OneHasOneOwningUpdateInputProcessor
 			return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 		}
 
+		if (await this.mapper.isRelatedRowHidden(entity, this.primaryValue, relation, targetEntity)) {
+			return refuseHiddenRow
+		}
 		return async () => {
 			const targetPrimary = await this.mapper.selectField(
 				entity,
@@ -210,7 +225,7 @@ export class OneHasOneOwningUpdateInputProcessor
 		currentInverseSide: Input.PrimaryValue | undefined,
 	) {
 		if (relation.orphanRemoval && currentInverseSide) {
-			return await this.mapper.delete(targetEntity, { [targetEntity.primary]: currentInverseSide }, 'nested')
+			return await this.mapper.delete(targetEntity, new RelatedRowWhere({ [targetEntity.primary]: currentInverseSide }, {}), 'nested')
 		}
 		return []
 	}

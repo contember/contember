@@ -3,7 +3,7 @@ import { ConditionOptimizer } from './ConditionOptimizer.js'
 import { acceptFieldVisitor, getEntity, isColumn, isRelation } from '@contember/schema-utils'
 import { deepEqual } from '@contember/utilities'
 import { optimizeAnd, optimizeNot, optimizeOr } from './helpers.js'
-import { replaceWhere } from './WhereReplacer.js'
+import { hasEmptyPart, isReplaceable, replaceSibling, replaceWhere } from './WhereReplacer.js'
 import {
 	FIELD_GUARD_KEY,
 	isWhere,
@@ -19,6 +19,8 @@ type ExtendedRelationContext = {
 	context: Model.AnyRelationContext
 	canEliminate: boolean
 	isLast: boolean
+	/** The where is a read guard of the row this relation leads to. */
+	isGuard?: boolean
 }
 
 export interface WhereOptimizationHints {
@@ -112,7 +114,10 @@ export class WhereOptimizer {
 			} else if (isWhere(value) && key in entity.fields && isRelation(entity.fields[key])) {
 				const target = getEntity(this.model, entity.fields[key].target)
 				const { fieldGuard, where: hopWhere } = splitFieldGuard(value)
-				const simplifiedHop = this.simplifyFieldGuardsWithHopConditions(hopWhere, target, negated)
+				// A to-many relation is asked with EXISTS, which turns NULL into FALSE, so a `not` inside does not undo the one around it.
+				const simplifiedHop = negated && this.getToOneTarget(entity, key) === undefined
+					? hopWhere
+					: this.simplifyFieldGuardsWithHopConditions(hopWhere, target, negated)
 				const guard = fieldGuard === undefined || negated ? fieldGuard : this.simplifyFieldGuard(fieldGuard, entity, key, hopWhere)
 				if (guard !== fieldGuard || simplifiedHop !== hopWhere) {
 					write(key, guard === undefined ? simplifiedHop : { ...simplifiedHop, [FIELD_GUARD_KEY]: guard })
@@ -225,6 +230,9 @@ export class WhereOptimizer {
 		}
 		for (const key in where) {
 			const value = where[key]
+			if (!isReplaceable(key, value)) {
+				continue
+			}
 			if ((key === 'and' || key === 'or') && Array.isArray(value)) {
 				const operands: readonly Input.OptionalWhere[] = value
 				const replaced = operands.map(it => this.replaceFacts(it, facts, entity))
@@ -257,12 +265,21 @@ export class WhereOptimizer {
 		}
 		// The guard is a where over the same target rows, but it is compiled into the hop's table source
 		// rather than its condition, so it is optimized on its own and kept out of the AND above.
-		const optimizedGuard = this.optimizeWhereOperands(guard, entity, relationPath)
+		const optimizedGuard = this.optimizeGuard(guard, entity, relationPath)
 		if (optimizedGuard === true) {
 			return optimizedRest
 		}
 		const guardWhere = optimizedGuard === false ? { [entity.primary]: { never: true } } : optimizedGuard
 		return { ...optimizedRest, [READ_GUARD_KEY]: guardWhere }
+	}
+
+	/**
+	 * A guard is asked of an existing row only, so a way back to that row is decided. A row whose guard is gone counts as readable
+	 * without a condition, and a missing one then reads as empty. That is so for the first relation only, and not for a rule that
+	 * itself asks whether the row exists.
+	 */
+	private optimizeGuard(guard: Input.OptionalWhere, entity: Model.Entity, relationPath: ExtendedRelationContext[]): Input.OptionalWhere | boolean {
+		return this.optimizeWhereOperands(guard, entity, relationPath.length === 1 ? [{ ...relationPath[0], isGuard: true }] : relationPath)
 	}
 
 	private optimizeWhereOperands(
@@ -436,7 +453,7 @@ export class WhereOptimizer {
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.or)) {
 			return optimized
 		}
-		const result = this.crossOptimize(optimized.or, entity, { never: true }, relationPath)
+		const result = this.crossOptimize(optimized.or, entity, 'or', relationPath)
 		if (result === optimized.or) {
 			return optimized
 		}
@@ -448,34 +465,46 @@ export class WhereOptimizer {
 		entity: Model.Entity,
 		relationPath: ExtendedRelationContext[],
 	): Input.OptionalWhere | boolean {
-		const optimized = optimizeAnd(operands)
+		const optimized = this.keepTrue(optimizeAnd(operands), operands, entity)
 		if (typeof optimized === 'boolean' || !Array.isArray(optimized.and)) {
 			return optimized
 		}
-		const result = this.crossOptimize(optimized.and, entity, { always: true }, relationPath)
+		const result = this.crossOptimize(optimized.and, entity, 'and', relationPath)
 		if (result === optimized.and) {
 			return optimized
 		}
-		return optimizeAnd(result)
+		return this.keepTrue(optimizeAnd(result), result, entity)
+	}
+
+	/** `TRUE and <empty>` is TRUE. With the TRUE left out, no SQL would be left, and a `not` around it would be lost. */
+	private keepTrue(
+		optimized: Input.OptionalWhere | boolean,
+		operands: readonly OptimizedOperand[],
+		entity: Model.Entity,
+	): Input.OptionalWhere | boolean {
+		if (typeof optimized === 'boolean' || !operands.includes(true) || !hasEmptyPart(optimized)) {
+			return optimized
+		}
+		const rest = Array.isArray(optimized.and) ? optimized.and : [optimized]
+		return { and: [{ [entity.primary]: { always: true } }, ...rest] }
 	}
 
 	private crossOptimize(
 		operands: Input.OptionalWhere[],
 		entity: Model.Entity,
-		replacement: Input.Condition,
+		parent: 'and' | 'or',
 		relationPath: ExtendedRelationContext[],
 	): (Input.OptionalWhere | boolean)[] {
 		let result: (Input.OptionalWhere | boolean)[] = operands
 		let copied = false
+		const replacement: Input.OptionalWhere = { [entity.primary]: parent === 'and' ? { always: true } : { never: true } }
 		const count = Math.min(result.length, this.options?.maxCrossOptimizationInput ?? 50)
 		for (let i = 0; i < count; i++) {
 			for (let j = 0; j < count; j++) {
 				const a = result[j]
 				const b = result[i]
 				if (i !== j && typeof a !== 'boolean' && typeof b !== 'boolean') {
-					const elResult = replaceWhere(a, b, { [entity.primary]: replacement }, {
-						replaceSubOperands: true,
-					})
+					const elResult = replaceSibling(a, b, replacement, parent)
 					if (elResult !== a) {
 						if (!copied) {
 							result = [...result]
@@ -507,24 +536,52 @@ export class WhereOptimizer {
 				let where: Input.OptionalWhere = relationWhere
 				const newRelationPath: ExtendedRelationContext[] = [...relationPath]
 				const length = relationPath.length
-				if (length > 0 && relationPath[length - 1].context.targetRelation?.name === context.relation.name) {
+				const isWayBack = length > 0 && relationPath[length - 1].context.targetRelation?.name === context.relation.name
+				const leadsToSameRow = isWayBack && WhereOptimizer.eliminableRelations.has(relationPath[length - 1].context.type)
+				if (isWayBack) {
 					const item = newRelationPath.pop()
-					const type = item!.context.type
-					if (item?.canEliminate && (type === 'oneHasMany' || type === 'oneHasOneOwning' || type === 'oneHasOneInverse')) {
+					if (!leadsToSameRow || (!item?.canEliminate && !item?.isGuard)) {
+						// Another row than the one the path came from, or none: the row turned back from may be missing.
+						// So the rest of the path says nothing about it.
+						newRelationPath.length = 0
+					} else if (item.canEliminate && !context.targetEntity.view) {
 						where = replaceWhere(where, { [context.targetEntity.primary]: { isNull: true } }, { [context.targetEntity.primary]: { never: true } })
 						where = replaceWhere(where, { [context.targetEntity.primary]: { isNull: false } }, { [context.targetEntity.primary]: { always: true } })
 					}
 				} else {
-					// first level relation - we are sure root exists
-					const canEliminate = length === 0 || relationPath[length - 1].isLast
+					// first level relation - we are sure root exists; a to-one target may not, a to-many condition is asked of existing rows only
+					const canEliminate = context.type === 'oneHasMany' && (length === 0 || relationPath[length - 1].isLast)
 					newRelationPath.push({ context, isLast: false, canEliminate })
 				}
-				const optimizedWhere = this.optimizeWhere(where, context.targetEntity, newRelationPath)
+				const optimizedTargetWhere = this.optimizeWhere(where, context.targetEntity, newRelationPath)
+				const isToMany = toManyRelations.has(context.type)
+				const holdsOnEveryRow = isToMany && this.holdsOnEveryRow(optimizedTargetWhere, context.targetEntity)
+				const optimizedWhere = holdsOnEveryRow
+					? this.optimizeRelatedRowExists(where, context.targetEntity, newRelationPath)
+					: optimizedTargetWhere
 
 				if (typeof optimizedWhere === 'boolean') {
 					return optimizedWhere
 				}
 				if (fieldGuard === true || (fieldGuard !== false && Object.keys(fieldGuard).length === 0)) {
+					// The row the path came from is among the related ones, so one exists wherever this row does.
+					const isMet = deepEqual(optimizedWhere, { [context.targetEntity.primary]: { isNull: false } })
+						|| (holdsOnEveryRow && deepEqual(optimizedWhere, { [context.targetEntity.primary]: { always: true } }))
+					if (isWayBack && !toManyRelations.has(relationPath[length - 1].context.type)) {
+						const { isGuard } = relationPath[length - 1]
+						// A row of a view may have no id, so whether it is there does not decide a condition on its id, or the other way round.
+						const isDecided = isGuard || !entity.view
+						const isSameRowDecided = isDecided && leadsToSameRow && !context.targetEntity.view
+						if ((isSameRowDecided || (isDecided && holdsOnEveryRow)) && isMet) {
+							return isGuard ? true : { [entity.primary]: { isNull: false } }
+						}
+						if (isSameRowDecided && deepEqual(optimizedWhere, { [context.targetEntity.primary]: { isNull: true } })) {
+							return isGuard ? false : { [entity.primary]: { isNull: true } }
+						}
+					} else if (isWayBack && holdsOnEveryRow && isMet) {
+						// A list has no missing row to ask about, and `isNull` would add one.
+						return true
+					}
 					return { [key]: optimizedWhere }
 				}
 				const fieldGuardWhere = fieldGuard === false ? { [entity.primary]: { never: true } } : fieldGuard
@@ -532,7 +589,32 @@ export class WhereOptimizer {
 			},
 		})
 	}
+
+	private holdsOnEveryRow(where: Input.OptionalWhere | boolean, entity: Model.Entity): boolean {
+		return where === true || (where !== false && deepEqual(splitReadGuard(where).where, { [entity.primary]: { always: true } }))
+	}
+
+	/** A to-many condition that holds on every related row still needs one, and one the read guard lets through. */
+	private optimizeRelatedRowExists(
+		where: Input.OptionalWhere,
+		targetEntity: Model.Entity,
+		relationPath: ExtendedRelationContext[],
+	): Input.OptionalWhere | boolean {
+		const { guard } = splitReadGuard(where)
+		if (!targetEntity.view) {
+			return this.optimizeWhere({ [targetEntity.primary]: { isNull: false }, [READ_GUARD_KEY]: guard }, targetEntity, relationPath)
+		}
+		// A row of a view may have no id. The condition is a constant, which the optimizer would fold together with the guard.
+		const anyRow: Input.OptionalWhere = { [targetEntity.primary]: { always: true } }
+		const optimizedGuard = Object.keys(guard).length === 0 || this.optimizeGuard(guard, targetEntity, relationPath)
+		if (optimizedGuard === true) {
+			return anyRow
+		}
+		return { ...anyRow, [READ_GUARD_KEY]: optimizedGuard === false ? { [targetEntity.primary]: { never: true } } : optimizedGuard }
+	}
 }
+
+const toManyRelations = new Set<Model.AnyRelationContext['type']>(['oneHasMany', 'manyHasManyOwning', 'manyHasManyInverse'])
 
 const guardKeys = new Set<string>([READ_GUARD_KEY, FIELD_GUARD_KEY, MASKED_CELL_KEY])
 
@@ -546,8 +628,11 @@ const hasGuards = (value: unknown): boolean => {
 	return Object.entries(value).some(([key, item]) => guardKeys.has(key) || hasGuards(item))
 }
 
-/** A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there). */
-const isUsableFact = (fact: Input.OptionalWhere): boolean => Object.keys(fact).length > 0 && !hasGuards(fact)
+/**
+ * A guarded where tells nothing about the plain rows a guard reads (an unreadable row reads as absent there), and an
+ * empty condition, e.g. `{ status: {} }`, compiles to no SQL, so nothing enforces it.
+ */
+const isUsableFact = (fact: Input.OptionalWhere): boolean => !hasEmptyPart(fact) && !hasGuards(fact)
 
 /** The values an `eq` / `in` column condition admits; undefined for any other condition, which may hold on NULL. */
 const admittedValues = (condition: object): readonly unknown[] | undefined => {

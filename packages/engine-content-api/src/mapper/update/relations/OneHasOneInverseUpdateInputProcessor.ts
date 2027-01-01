@@ -1,6 +1,7 @@
 import {
 	ConstraintType,
 	MutationConstraintViolationError,
+	MutationNoResultError,
 	MutationNothingToDo,
 	MutationResultList,
 	MutationResultType,
@@ -9,8 +10,9 @@ import {
 import { UpdateInputProcessor } from '../../../inputProcessing/index.js'
 import { Input, Model } from '@contember/schema'
 import { Mapper } from '../../Mapper.js'
-import { SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor.js'
+import { PostUpdateContext, SqlUpdateInputProcessorResult } from '../SqlUpdateInputProcessor.js'
 import { CheckedPrimary } from '../../CheckedPrimary.js'
+import { RelatedRowWhere } from '../../RelatedRowWhere.js'
 import { MapperInput } from '../../types.js'
 
 type Context = Model.OneHasOneInverseContext
@@ -25,20 +27,20 @@ export class OneHasOneInverseUpdateInputProcessor
 	}
 
 	public async connect({ input, ...ctx }: Model.OneHasOneInverseContext & { input: Input.UniqueWhere | CheckedPrimary }) {
-		return async () => {
+		return async ({ isAllowedByRelatedRowOnly }: PostUpdateContext) => {
 			const [newOwner, err] = await this.mapper.getPrimaryValue(ctx.targetEntity, input, 'nested')
 			if (err) return [err]
-			return await this.connectInternal(ctx, newOwner)
+			return await this.connectInternal(ctx, newOwner, isAllowedByRelatedRowOnly)
 		}
 	}
 
 	public async connectOrCreate(
 		{ input, ...ctx }: Model.OneHasOneInverseContext & { input: MapperInput.ConnectOrCreateInput },
 	) {
-		return async () => {
+		return async ({ isAllowedByRelatedRowOnly }: PostUpdateContext) => {
 			const [newOwner] = await this.mapper.getPrimaryValue(ctx.targetEntity, input.connect, 'nested')
 			if (newOwner) {
-				return await this.connectInternal(ctx, newOwner)
+				return await this.connectInternal(ctx, newOwner, isAllowedByRelatedRowOnly)
 			}
 			return await this.createInternal({ ...ctx, input: input.create })
 		}
@@ -54,7 +56,7 @@ export class OneHasOneInverseUpdateInputProcessor
 		return async () => {
 			return await this.mapper.update(
 				targetEntity,
-				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
 				input,
 				'nested',
 			)
@@ -66,7 +68,7 @@ export class OneHasOneInverseUpdateInputProcessor
 			const { targetEntity, targetRelation, entity, input: { update, create } } = context
 			const result = await this.mapper.update(
 				targetEntity,
-				{ [targetRelation.name]: { [entity.primary]: this.primaryValue } },
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
 				update,
 				'nested',
 			)
@@ -117,13 +119,18 @@ export class OneHasOneInverseUpdateInputProcessor
 				return [new MutationConstraintViolationError([], ConstraintType.notNull)]
 			}
 			// orphan removal is handled in mapper.delete
-			return await this.mapper.delete(targetEntity, { [targetRelation.name]: { [entity.primary]: this.primaryValue } }, 'nested')
+			return await this.mapper.delete(
+				targetEntity,
+				new RelatedRowWhere({ [targetRelation.name]: { [entity.primary]: this.primaryValue } }, {}),
+				'nested',
+			)
 		}
 	}
 
 	private async connectInternal(
 		{ entity, targetEntity, targetRelation }: Model.OneHasOneInverseContext,
 		newOwner: Input.PrimaryValue,
+		isAllowedByRelatedRowOnly = false,
 	) {
 		const [currentOwner] = await this.mapper.getPrimaryValue(targetEntity, {
 			[targetRelation.name]: { [entity.primary]: this.primaryValue },
@@ -131,6 +138,10 @@ export class OneHasOneInverseUpdateInputProcessor
 		if (newOwner === currentOwner) {
 			return [new MutationNothingToDo([], NothingToDoReason.alreadyExists)]
 		}
+		// Read before anything is written: the role may see the row only through the one that is disconnected next.
+		const requiringInverseSide = isAllowedByRelatedRowOnly && !targetRelation.orphanRemoval
+			? await this.mapper.selectField(targetEntity, { [targetEntity.primary]: newOwner }, targetRelation.name, 'nested')
+			: null
 		const result: MutationResultList = []
 		if (currentOwner) {
 			if (!targetRelation.nullable) {
@@ -151,10 +162,15 @@ export class OneHasOneInverseUpdateInputProcessor
 			builder.addPredicates([targetRelation.name])
 			builder.addFieldValue(targetRelation.name, this.primaryValue)
 		}, 'nested')
+		// Sent for the related row, taking it from a row that requires it is refused. Answered like a write the related row denies,
+		// and only after it: a role that may not update the related row must not learn whether it is taken.
+		if (requiringInverseSide && requiringInverseSide !== this.primaryValue && !connectToNewOwner.some(it => it.error)) {
+			return [...result, new MutationNoResultError([])]
+		}
 		result.push(...connectToNewOwner)
 
 		if (orphanedInverseSide) {
-			const deleteOrphanedInverseSide = await this.mapper.delete(entity, { [entity.primary]: orphanedInverseSide }, 'nested')
+			const deleteOrphanedInverseSide = await this.mapper.delete(entity, new RelatedRowWhere({ [entity.primary]: orphanedInverseSide }, {}), 'nested')
 			result.push(...deleteOrphanedInverseSide)
 		}
 		return result

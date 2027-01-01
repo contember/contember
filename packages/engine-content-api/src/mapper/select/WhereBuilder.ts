@@ -1,7 +1,8 @@
 import { isIt } from '../../utils/index.js'
 import { acceptFieldVisitor, isColumn } from '@contember/schema-utils'
 import { Input, Model } from '@contember/schema'
-import { hopPathSegment, Path, PathFactory } from './Path.js'
+import { deepEqual } from '@contember/utilities'
+import { hopPathSegment, Path } from './Path.js'
 import { JoinBuilder } from './JoinBuilder.js'
 import { ConditionBuilder } from './ConditionBuilder.js'
 import {
@@ -19,16 +20,23 @@ import { MASKED_CELL_KEY, MaskedCell, parseMaskedCells, splitReadGuard } from '.
 /**
  * A user-authored relation hop: the remaining condition on the target rows and the target's row-level read
  * guard (see `READ_GUARD_KEY`). The guard is compiled into the hop's table source, never into its condition,
- * so an unreadable target row behaves exactly like an absent one under any boolean shape.
+ * so an unreadable target row behaves exactly like an absent one under any boolean shape. No condition that needs a
+ * value holds on either, so its negation does.
  */
-type RelationHop = { where: Input.OptionalWhere; guard: Input.OptionalWhere; fieldGuard: Input.OptionalWhere; path: Path }
+type RelationHop = {
+	where: Input.OptionalWhere
+	guard: Input.OptionalWhere
+	/** The guard as a restriction of the target rows, empty where it holds on every row there is. */
+	rowGuard: Input.OptionalWhere
+	fieldGuard: Input.OptionalWhere
+	path: Path
+}
 
 export class WhereBuilder {
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly joinBuilder: JoinBuilder,
 		private readonly conditionBuilder: ConditionBuilder,
-		private readonly pathFactory: PathFactory,
 		private readonly whereOptimizer: WhereOptimizer,
 		private readonly useExistsInHasManyFilter: boolean,
 	) {}
@@ -120,25 +128,36 @@ export class WhereBuilder {
 
 	private buildInternal<R extends SelectBuilder.Result>({
 		callback,
+		where,
+		guard = {},
+		allowManyJoin,
+		listRow,
 		...args
 	}: {
 		entity: Model.Entity
 		path: Path
 		where: Input.OptionalWhere
+		/** Read predicate of the queried entity. It is about the row, so it never tests its to-many relations per joined row. */
+		guard?: Input.OptionalWhere
 		callback: (clauseCb: (clause: SqlConditionBuilder) => SqlConditionBuilder) => SelectBuilder<R>
 		allowManyJoin: boolean
+		listRow?: RowIdentifier
 	}): SelectBuilder<R> {
 		const joinList: WhereJoinDefinition[] = []
 
 		// Every (sub)query starts unnegated: an EXISTS yields TRUE or FALSE, so a `not` around it does not reach in.
-		const qbWithWhere = callback(clause =>
-			this.buildRecursive({
-				conditionBuilder: clause,
-				joinList: joinList,
-				...args,
-				negated: false,
-			})
-		)
+		const buildWhere = (clause: SqlConditionBuilder) =>
+			this.buildRecursive({ ...args, conditionBuilder: clause, where, joinList, allowManyJoin, negated: false, listRow })
+		const buildGuard = (clause: SqlConditionBuilder) =>
+			this.buildRecursive({ ...args, conditionBuilder: clause, where: guard, joinList, allowManyJoin: false, negated: false })
+		const isEmpty = (where: Input.OptionalWhere) => Object.keys(where).length === 0
+
+		const qbWithWhere = callback(clause => {
+			if (isEmpty(guard)) {
+				return buildWhere(clause)
+			}
+			return isEmpty(where) ? buildGuard(clause) : clause.and(it => buildGuard(buildWhere(it)))
+		})
 		return joinList.reduce<SelectBuilder<R>>(
 			(qb, { path, entity, relationName, targetSource, joinCondition }) =>
 				this.joinBuilder.join<R>(qb, path, entity, relationName, targetSource, joinCondition),
@@ -154,6 +173,8 @@ export class WhereBuilder {
 		joinList,
 		allowManyJoin,
 		negated,
+		guardedRow,
+		listRow,
 	}: {
 		conditionBuilder: SqlConditionBuilder
 		entity: Model.Entity
@@ -163,6 +184,10 @@ export class WhereBuilder {
 		allowManyJoin: boolean
 		/** Odd number of enclosing `not`s within the current (sub)query. */
 		negated: boolean
+		/** The nearest row on the to-one path that the role may be unable to read. */
+		guardedRow?: RowIdentifier
+		/** The list row the conditions are about, where a LEFT JOIN may null-extend it: the list has no such row then. */
+		listRow?: RowIdentifier
 	}): SqlConditionBuilder {
 		const tableName = path.alias
 
@@ -179,6 +204,8 @@ export class WhereBuilder {
 							joinList,
 							allowManyJoin,
 							negated,
+							guardedRow,
+							listRow,
 						}),
 					clause,
 				)
@@ -200,6 +227,8 @@ export class WhereBuilder {
 									joinList,
 									allowManyJoin,
 									negated,
+									guardedRow,
+									listRow,
 								})
 							),
 					clause,
@@ -217,6 +246,8 @@ export class WhereBuilder {
 					joinList,
 					allowManyJoin,
 					negated: !negated,
+					guardedRow,
+					listRow,
 				})
 			)
 		}
@@ -231,20 +262,27 @@ export class WhereBuilder {
 			}
 			if (fieldName === MASKED_CELL_KEY) {
 				conditionBuilder = parseMaskedCells(fieldWhere).reduce(
-					(builder, cell) => this.buildMaskedCell(builder, entity, path, cell, joinList, allowManyJoin, negated),
+					(builder, cell) => this.buildMaskedCell(builder, entity, path, cell, joinList, allowManyJoin, negated, guardedRow, listRow),
 					conditionBuilder,
 				)
 				continue
 			}
 
 			const targetPath = path.for(fieldName)
-			const hop = (): RelationHop => {
+			const hop = (targetEntity: Model.Entity): RelationHop => {
 				if (!this.isOptionalWhere(fieldWhere)) {
 					throw new Error(`WhereBuilder: ${entity.name}::${fieldName} expects a relation where`)
 				}
 				const { guard, fieldGuard, where: relationWhere } = splitReadGuard(fieldWhere)
-				const guards = { row: Object.keys(guard).length > 0, field: Object.keys(fieldGuard).length > 0 }
-				return { guard, fieldGuard, where: relationWhere, path: guards.row || guards.field ? path.for(hopPathSegment(fieldName, guards)) : targetPath }
+				const rowGuard = holdsOnEveryRow(guard, targetEntity) ? {} : guard
+				const guards = { row: Object.keys(rowGuard).length > 0, field: Object.keys(fieldGuard).length > 0 }
+				return {
+					guard,
+					rowGuard,
+					fieldGuard,
+					where: relationWhere,
+					path: guards.row || guards.field ? path.for(hopPathSegment(fieldName, guards)) : targetPath,
+				}
 			}
 			// A masked relation field reads empty: the hop sees no related row where its field guard does not hold.
 			const fieldGuardCondition = (fieldGuard: Input.OptionalWhere): Literal | undefined => {
@@ -252,7 +290,7 @@ export class WhereBuilder {
 					return undefined
 				}
 				const condition = SqlConditionBuilder.process(clause =>
-					this.buildRecursive({ conditionBuilder: clause, entity, path, where: fieldGuard, joinList, allowManyJoin, negated: false })
+					this.buildRecursive({ conditionBuilder: clause, entity, path, where: fieldGuard, joinList, allowManyJoin: false, negated: false })
 				).getSql()
 				return condition === null ? undefined : new Literal(`coalesce(${condition.sql}, false)`, condition.parameters)
 			}
@@ -261,22 +299,40 @@ export class WhereBuilder {
 				return readable === undefined ? conditionBuilder.exists(subquery) : conditionBuilder.and(clause => clause.with(readable).exists(subquery))
 			}
 
+			// Outside a negation NULL drops the row like FALSE.
+			const holdsOnReadable = (build: (clause: SqlConditionBuilder) => SqlConditionBuilder): SqlConditionBuilder => {
+				if (!negated || guardedRow === undefined) {
+					return build(conditionBuilder)
+				}
+				const condition = SqlConditionBuilder.process(build).getSql()
+				return condition === null ? conditionBuilder : conditionBuilder.with(
+					new Literal(`coalesce(${condition.sql}, ${falseWhen([`${formatRow(guardedRow)} is null`, ...isListRow(listRow)])})`, condition.parameters),
+				)
+			}
+
 			const joinedWhere = (context: Model.AnyRelationContext): SqlConditionBuilder => {
 				const { targetEntity, relation, entity } = context
-				const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+				const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(targetEntity)
 				if (Object.keys(relationWhere).length === 0) {
 					return conditionBuilder
 				}
-				// The FK shortcut skips the join, so it is only valid while every target row is readable.
-				if (isIt<Model.JoiningColumnRelation>(relation, 'joiningColumn') && Object.keys(guard).length === 0 && Object.keys(fieldGuard).length === 0) {
+				// The FK shortcut skips the join, so it is only valid while every target row is readable. It makes one test of the
+				// whole condition, so a `not` in it has to stay outside where the source row may be unreadable.
+				const isOneTest = guardedRow === undefined || !hasNegation(relationWhere)
+				if (
+					isOneTest && isIt<Model.JoiningColumnRelation>(relation, 'joiningColumn') && Object.keys(guard).length === 0
+					&& Object.keys(fieldGuard).length === 0
+				) {
 					const primaryCondition = this.transformWhereToPrimaryCondition(relationWhere, targetEntity.primary)
 					if (primaryCondition !== null) {
-						return this.conditionBuilder.build(
-							conditionBuilder,
-							tableName,
-							relation.joiningColumn.columnName,
-							targetEntity.fields[targetEntity.primary] as Model.AnyColumn,
-							primaryCondition,
+						return holdsOnReadable(clause =>
+							this.conditionBuilder.build(
+								clause,
+								tableName,
+								relation.joiningColumn.columnName,
+								targetEntity.fields[targetEntity.primary] as Model.AnyColumn,
+								primaryCondition,
+							)
 						)
 					}
 				}
@@ -285,40 +341,43 @@ export class WhereBuilder {
 					path: targetPath,
 					entity,
 					relationName: relation.name,
-					targetSource: this.createGuardedSource(targetEntity, targetPath, guard),
+					targetSource: this.createGuardedSource(targetEntity, targetPath, rowGuard),
 					joinCondition: fieldGuardCondition(fieldGuard),
 				})
 
-				return this.buildRecursive({
-					conditionBuilder,
-					entity: targetEntity,
-					path: targetPath,
-					where: relationWhere,
-					joinList,
-					allowManyJoin,
-					negated,
-				})
+				const targetRow: RowIdentifier = [targetPath.alias, joinedColumn(context)]
+				const hopArgs = { entity: targetEntity, path: targetPath, where: relationWhere, joinList, allowManyJoin, negated }
+				if (context.type === 'oneHasMany' || context.type === 'manyHasManyOwning' || context.type === 'manyHasManyInverse') {
+					return holdsOnReadable(clause => this.buildRecursive({ ...hopArgs, conditionBuilder: clause, listRow: targetRow }))
+				}
+				const isGuarded = Object.keys(guard).length > 0 || Object.keys(fieldGuard).length > 0
+				return this.buildRecursive({ ...hopArgs, conditionBuilder, guardedRow: isGuarded ? targetRow : guardedRow, listRow })
 			}
+
+			const joinsList = (targetEntity: Model.Entity): boolean =>
+				allowManyJoin && !this.useExistsInHasManyFilter && !asksForAnyRow(hop(targetEntity).where, targetEntity)
 
 			conditionBuilder = acceptFieldVisitor<SqlConditionBuilder>(this.schema, entity, fieldName, {
 				visitColumn: ({ entity, column }) => {
-					return this.conditionBuilder.build(conditionBuilder, tableName, column.columnName, column, fieldWhere as Input.Condition<Input.ColumnValue>)
+					return holdsOnReadable(clause =>
+						this.conditionBuilder.build(clause, tableName, column.columnName, column, fieldWhere as Input.Condition<Input.ColumnValue>)
+					)
 				},
 				visitOneHasOneInverse: joinedWhere,
 				visitOneHasOneOwning: joinedWhere,
 				visitManyHasOne: joinedWhere,
 				visitManyHasManyInverse: context => {
-					if (allowManyJoin && !this.useExistsInHasManyFilter) {
+					if (joinsList(context.targetEntity)) {
 						return joinedWhere(context)
 					}
-					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
 					return existsIfReadable(
 						fieldGuard,
 						this.createManyHasManySubquery(
 							[tableName, entity.primaryColumn],
 							relationWhere,
-							guard,
+							rowGuard,
 							context.targetEntity,
 							context.targetRelation.joiningTable,
 							'inverse',
@@ -327,17 +386,17 @@ export class WhereBuilder {
 					)
 				},
 				visitManyHasManyOwning: context => {
-					if (allowManyJoin && !this.useExistsInHasManyFilter) {
+					if (joinsList(context.targetEntity)) {
 						return joinedWhere(context)
 					}
-					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+					const { rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
 					return existsIfReadable(
 						fieldGuard,
 						this.createManyHasManySubquery(
 							[tableName, entity.primaryColumn],
 							relationWhere,
-							guard,
+							rowGuard,
 							context.targetEntity,
 							context.relation.joiningTable,
 							'owning',
@@ -346,10 +405,10 @@ export class WhereBuilder {
 					)
 				},
 				visitOneHasMany: context => {
-					if (allowManyJoin && !this.useExistsInHasManyFilter) {
+					if (joinsList(context.targetEntity)) {
 						return joinedWhere(context)
 					}
-					const { guard, fieldGuard, where: relationWhere, path: targetPath } = hop()
+					const { guard, rowGuard, fieldGuard, where: relationWhere, path: targetPath } = hop(context.targetEntity)
 
 					if (this.hasRootIsNull(relationWhere, context.targetEntity)) {
 						// The null-extended row of the LEFT JOIN makes a parent without (readable) children match a
@@ -357,13 +416,16 @@ export class WhereBuilder {
 						const subquery = (joinsChildren: boolean) => {
 							const qb = SelectBuilder.create()
 								.select(it => it.raw('1'))
-								.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.for('tmp_').alias)
+								.from(new Literal(`(select ${wrapIdentifier(tableName)}.${wrapIdentifier(entity.primaryColumn)})`), targetPath.forTable('tmp_').alias)
 								.leftJoin(
 									this.createGuardedSource(context.targetEntity, targetPath, guard) ?? context.targetEntity.tableName,
 									targetPath.alias,
 									it =>
 										joinsChildren
-											? it.columnsEq([targetPath.for('tmp_').alias, entity.primaryColumn], [targetPath.alias, context.targetRelation.joiningColumn.columnName])
+											? it.columnsEq([targetPath.forTable('tmp_').alias, entity.primaryColumn], [
+												targetPath.alias,
+												context.targetRelation.joiningColumn.columnName,
+											])
 											: it.raw('false'),
 								)
 							return this.buildInternal({
@@ -372,6 +434,7 @@ export class WhereBuilder {
 								where: relationWhere,
 								callback: cb => qb.where(clause => cb(clause)),
 								allowManyJoin: true,
+								listRow: [targetPath.alias, joinedColumn(context)],
 							})
 						}
 						const readable = fieldGuardCondition(fieldGuard)
@@ -399,7 +462,8 @@ export class WhereBuilder {
 						this.buildInternal({
 							entity: context.targetEntity,
 							path: targetPath,
-							where: this.combineWhereAnd([relationWhere, guard]),
+							where: relationWhere,
+							guard: rowGuard,
 							callback: cb => qb.where(clause => cb(clause)),
 							allowManyJoin: true,
 						}),
@@ -411,9 +475,8 @@ export class WhereBuilder {
 	}
 
 	/**
-	 * A condition over a cell-level column holds on a masked cell iff it holds on NULL. Outside a negation FALSE and
-	 * NULL drop the row alike, so only a condition that is TRUE on NULL needs more than `cond AND guard`; under a
-	 * negation the masked cell must also keep NULL as NULL.
+	 * A condition over a cell-level column holds on a masked cell iff it holds on NULL, so its negation holds on one iff the
+	 * condition does not. Outside a negation FALSE and NULL drop the row alike, so the guard may stay plain there.
 	 */
 	private buildMaskedCell(
 		conditionBuilder: SqlConditionBuilder,
@@ -423,32 +486,35 @@ export class WhereBuilder {
 		joinList: WhereJoinDefinition[],
 		allowManyJoin: boolean,
 		negated: boolean,
+		guardedRow: RowIdentifier | undefined,
+		listRow: RowIdentifier | undefined,
 	): SqlConditionBuilder {
-		const compile = (where: Input.OptionalWhere) =>
+		const compile = (where: Input.OptionalWhere, allowManyJoin: boolean) =>
 			SqlConditionBuilder.process(clause => this.buildRecursive({ conditionBuilder: clause, entity, path, where, joinList, allowManyJoin, negated }))
 				.getSql()
-		const condition = compile(where)
+		const condition = compile(where, allowManyJoin)
 		if (condition === null) {
 			return conditionBuilder
 		}
-		const guardCondition = compile(guard)
+		const guardCondition = compile(guard, false)
 		if (guardCondition === null) {
 			return conditionBuilder.with(condition)
 		}
 		const onNull = this.evaluateWhereOnNull(where, entity)
-		const crispGuard = `coalesce(${guardCondition.sql}, false)`
-		if (onNull === 'true') {
+		const holdsOnRow = `coalesce(${guardCondition.sql}, false)`
+		// A rule can be FALSE on the null-extended row of an empty list, and a `not` would hold on that.
+		const crispGuard = negated && listRow !== undefined ? `case when ${formatRow(listRow)} is not null then ${holdsOnRow} end` : holdsOnRow
+		if (this.evaluateWhereOnNull(where, entity) === 'true') {
 			return conditionBuilder.with(new Literal(`(${condition.sql} or not ${crispGuard})`, [...condition.parameters, ...guardCondition.parameters]))
 		}
 		if (!negated) {
 			return conditionBuilder.with(condition).with(guardCondition)
 		}
-		if (onNull === 'false') {
-			return conditionBuilder.with(new Literal(`${condition.sql} and ${crispGuard}`, [...condition.parameters, ...guardCondition.parameters]))
-		}
-		return conditionBuilder.with(
-			new Literal(`case when ${crispGuard} then ${condition.sql} end`, [...guardCondition.parameters, ...condition.parameters]),
-		)
+		// the guard may hold on the null-extended row of an unreadable related row, where the condition is NULL
+		const crispCondition = guardedRow === undefined
+			? condition.sql
+			: `coalesce(${condition.sql}, ${falseWhen([`${formatRow(guardedRow)} is null`, ...isListRow(listRow)])})`
+		return conditionBuilder.with(new Literal(`${crispCondition} and ${crispGuard}`, [...condition.parameters, ...guardCondition.parameters]))
 	}
 
 	/** The three-valued result of a column where on a NULL cell, mirroring how `ConditionBuilder` compiles it. */
@@ -515,7 +581,7 @@ export class WhereBuilder {
 	) {
 		const fromColumn = fromSide === 'owning' ? joiningTable.joiningColumn.columnName : joiningTable.inverseJoiningColumn.columnName
 		const toColumn = fromSide === 'owning' ? joiningTable.inverseJoiningColumn.columnName : joiningTable.joiningColumn.columnName
-		const junctionPath = path.for('junction_')
+		const junctionPath = path.forTable('junction_')
 		const qb = SelectBuilder.create<SelectBuilder.Result>()
 			.from(joiningTable.tableName, junctionPath.alias)
 			.select(it => it.raw('1'))
@@ -536,19 +602,12 @@ export class WhereBuilder {
 		)
 		return this.buildInternal({
 			entity: targetEntity,
-			path: this.pathFactory.create([], path.fullAlias),
-			where: this.combineWhereAnd([relationWhere, guard]),
+			path,
+			where: relationWhere,
+			guard,
 			callback: cb => qbJoined.where(clause => cb(clause)),
 			allowManyJoin: true,
 		})
-	}
-
-	private combineWhereAnd(wheres: readonly Input.OptionalWhere[]): Input.OptionalWhere {
-		const nonEmpty = wheres.filter(it => Object.keys(it).length > 0)
-		if (nonEmpty.length === 0) {
-			return {}
-		}
-		return nonEmpty.length === 1 ? nonEmpty[0] : { and: nonEmpty }
 	}
 
 	private isInputCondition(value: unknown): value is Input.Condition {
@@ -614,7 +673,7 @@ export class WhereBuilder {
 					return true
 				}
 			} else if (key === MASKED_CELL_KEY) {
-				if (parseMaskedCells(where[key]).some(cell => this.hasRootIsNull(cell.where, entity) || this.hasRootIsNull(cell.guard, entity))) {
+				if (parseMaskedCells(where[key]).some(cell => this.hasRootIsNull(cell.where, entity))) {
 					return true
 				}
 			} else if (isColumn(entity.fields[key])) {
@@ -649,5 +708,36 @@ const combineNullCellValues = (operands: readonly NullCellValue[], operator: 'an
 	}
 	return present.includes('unknown') ? 'unknown' : operator === 'and' ? 'true' : 'false'
 }
+
+/** The primary column of a joined row. */
+type RowIdentifier = readonly [alias: string, column: string]
+
+/** The column of the related row that is never null where a row was joined. A row of a view may have no id. */
+const joinedColumn = (context: Model.AnyRelationContext): string =>
+	context.targetEntity.view && (context.type === 'oneHasMany' || context.type === 'oneHasOneInverse')
+		? context.targetRelation.joiningColumn.columnName
+		: context.targetEntity.primaryColumn
+
+const formatRow = (row: RowIdentifier): string => row.map(wrapIdentifier).join('.')
+
+const isListRow = (listRow: RowIdentifier | undefined): string[] => listRow === undefined ? [] : [`${formatRow(listRow)} is not null`]
+
+const falseWhen = (conditions: string[]): string => conditions.length === 0 ? 'false' : `case when ${conditions.join(' and ')} then false end`
+
+/** Whether a `not` stands next to the fields of the where, not inside the condition of one column. */
+const hasNegation = (where: Input.OptionalWhere): boolean =>
+	!!where.not || [...where.and ?? [], ...where.or ?? []].some(it => !!it && hasNegation(it))
+
+/**
+ * Whether a rule holds on every row there is: it does where it only needs one, or offers that as an alternative. A row of
+ * a view may have no id.
+ */
+const holdsOnEveryRow = (rule: Input.OptionalWhere, entity: Model.Entity): boolean =>
+	!entity.view
+	&& (deepEqual(rule, { [entity.primary]: { isNull: false } })
+		|| (rule.or ?? []).some(it => !!it && Object.keys(rule).length === 1 && holdsOnEveryRow(it, entity)))
+
+/** A condition that always holds is met by any row of a list, but on a joined row it would hold for an empty list too. */
+const asksForAnyRow = (where: Input.OptionalWhere, entity: Model.Entity): boolean => deepEqual(where, { [entity.primary]: { always: true } })
 
 export type WhereJoinDefinition = { path: Path; entity: Model.Entity; relationName: string; targetSource?: Literal; joinCondition?: Literal }

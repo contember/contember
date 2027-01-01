@@ -17,6 +17,7 @@ import {
 } from '../Result.js'
 import { Mapper } from '../Mapper.js'
 import { CheckedPrimary } from '../CheckedPrimary.js'
+import { RelatedRowWhere } from '../RelatedRowWhere.js'
 import { DeleteState } from './DeleteState.js'
 import {
 	EntityReferenceRow,
@@ -51,7 +52,7 @@ export class DeleteExecutor {
 	public async execute(
 		mapper: Mapper,
 		entity: Model.Entity,
-		by: Input.UniqueWhere | CheckedPrimary,
+		by: Input.UniqueWhere | CheckedPrimary | RelatedRowWhere,
 		scope: AclScope,
 		filter?: Input.OptionalWhere,
 	): Promise<MutationResultList> {
@@ -160,7 +161,12 @@ export class DeleteExecutor {
 
 		const disallowed: Input.PrimaryValue[] = result.filter(it => !it.allowed).map(it => it.id)
 		if (disallowed.length) {
-			state.pushFailResult(new MutationEntryNotFoundError([], { [entity.primary]: { in: disallowed } }))
+			const readable = await this.filterReadable(mapper, entity, disallowed)
+			state.pushFailResult(
+				readable.length > 0
+					? new MutationEntryNotFoundError([], { [entity.primary]: { in: readable } })
+					: new MutationNoResultError([]),
+			)
 			return []
 		}
 
@@ -208,7 +214,7 @@ export class DeleteExecutor {
 		const disallowed = result.filter(it => !it.allowed)
 
 		if (disallowed.length > 0) {
-			const message = formatConstraintViolationMessage(disallowed, entity, relation)
+			const message = await this.createViolationMessage(mapper, entity, relation, disallowed)
 				+ ' OnDelete behaviour of this relation is set to "cascade". This is possibly caused by ACL denial.'
 
 			state.pushFailResult(new MutationConstraintViolationError([], ConstraintType.foreignKey, message))
@@ -242,7 +248,7 @@ export class DeleteExecutor {
 			return
 		}
 
-		const message = formatConstraintViolationMessage(disallowed, entity, relation)
+		const message = await this.createViolationMessage(mapper, entity, relation, disallowed)
 			+ ' OnDelete behaviour of this relation is set to "set null". This is possibly caused by ACL denial.'
 		state.pushFailResult(new MutationConstraintViolationError([], ConstraintType.foreignKey, message))
 	}
@@ -264,10 +270,52 @@ export class DeleteExecutor {
 			return
 		}
 
-		const message = formatConstraintViolationMessage(result, entity, relation)
+		const message = await this.createViolationMessage(mapper, entity, relation, result)
 			+ ' OnDelete behaviour of this relation is set to "restrict". You might consider changing it to "setNull" or "cascade".'
 
 		state.pushFailResult(new MutationConstraintViolationError([], ConstraintType.foreignKey, message))
+	}
+
+	private async createViolationMessage(
+		mapper: Mapper,
+		entity: Model.Entity,
+		relation: Model.ManyHasOneRelation | Model.OneHasOneOwningRelation,
+		rows: EntityReferenceRow[],
+	): Promise<string> {
+		const getReferencedIds = (rows: EntityReferenceRow[]) => [...new Set(rows.map(it => it.ref))]
+
+		const readableIds = await this.fetchReadableIds(mapper, entity, relation.name, relation.joiningColumn.columnName, getReferencedIds(rows))
+		const readableRows = readableIds ? rows.filter(it => readableIds.has(it.id)) : rows
+
+		const referencedIds = getReferencedIds(readableRows.length > 0 ? readableRows : rows)
+		const readableReferencedIds = await this.filterReadable(mapper, getEntity(this.schema, relation.target), referencedIds)
+
+		return formatConstraintViolationMessage(readableReferencedIds, readableRows.map(it => it.id), entity, relation)
+	}
+
+	private async filterReadable(mapper: Mapper, entity: Model.Entity, ids: Input.PrimaryValue[]): Promise<Input.PrimaryValue[]> {
+		const readableIds = await this.fetchReadableIds(mapper, entity, entity.primary, entity.primaryColumn, ids)
+		return readableIds ? ids.filter(it => readableIds.has(it)) : ids
+	}
+
+	/** Ids of the rows whose column has one of the values and whose field the role may read; undefined when it may read every row. */
+	private async fetchReadableIds(
+		mapper: Mapper,
+		entity: Model.Entity,
+		fieldName: string,
+		columnName: string,
+		values: Input.PrimaryValue[],
+	): Promise<Set<Input.PrimaryValue> | undefined> {
+		if (this.predicateFactory.isReadableOnEveryRow(entity, fieldName)) {
+			return undefined
+		}
+		const predicate = this.predicateFactory.create(entity, Acl.Operation.read, 'root', [entity.primary, fieldName])
+		const qb = SelectBuilder.create<{ id: Input.PrimaryValue }>()
+			.from(entity.tableName, 'root_')
+			.select(['root_', entity.primaryColumn], 'id')
+			.where(expr => expr.in(['root_', columnName], values))
+		const rows = await this.whereBuilder.build(qb, entity, this.pathFactory.create([]), predicate).getResult(mapper.db)
+		return new Set(rows.map(it => it.id))
 	}
 
 	private async collectOrphanRemovals(state: DeleteState, mapper: Mapper, deleteQueue: DeleteQueue) {

@@ -46,22 +46,21 @@ export const findOwningRelations = (schema: Model.Schema, entity: Model.Entity):
 
 export type EntityReferenceRow = { id: Input.PrimaryValue; ref: Input.PrimaryValue }
 
+const formatIds = (ids: Input.PrimaryValue[]): string => {
+	const sample = ids.slice(0, 10)
+	const remaining = ids.length - sample.length
+	return sample.join(', ') + (remaining > 0 ? ` and ${remaining} more` : '')
+}
+
+/** Takes only ids the role may read. When it may read none, the message does not say how many rows there are. */
 export const formatConstraintViolationMessage = (
-	rows: Pick<EntityReferenceRow, 'id' | 'ref'>[],
+	referencedIds: Input.PrimaryValue[],
+	referencingIds: Input.PrimaryValue[],
 	entity: Model.Entity,
 	relation: Model.ManyHasOneRelation | Model.OneHasOneOwningRelation,
 ) => {
-	const referencedRows = [...new Set(rows.map(it => it.ref))]
-	const referencedRowsSample = referencedRows.slice(0, 10)
-	const referencedRowsRemaining = referencedRows.length - referencedRowsSample.length
-
-	const referencingRowsSample = rows.slice(0, 10).map(it => it.id)
-	const referencingRowsRemaining = rows.length - referencingRowsSample.length
-
-	return 'Cannot delete ' + referencedRowsSample.join(', ')
-		+ (referencedRowsRemaining > 0 ? ` and ${referencedRowsRemaining} more` : '')
+	return `Cannot delete ${referencedIds.length > 0 ? formatIds(referencedIds) : 'other'}`
 		+ ` row(s) of entity ${relation.target}, `
-		+ `because it is still referenced from ` + referencingRowsSample.join(', ')
-		+ (referencingRowsRemaining > 0 ? ` and ${referencingRowsRemaining} more` : '')
+		+ `because it is still referenced from ${referencingIds.length > 0 ? formatIds(referencingIds) : 'other'}`
 		+ ` row(s) of entity ${entity.name} in relation ${relation.name}.`
 }

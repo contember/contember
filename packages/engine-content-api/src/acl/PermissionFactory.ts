@@ -1,3 +1,4 @@
+import { deepEqual } from '@contember/utilities'
 import { Acl, Model, Schema, Writable } from '@contember/schema'
 import { getEntity, PredicateDefinitionProcessor, splitEntityPermissions } from '@contember/schema-utils'
 import { mapObject } from '../utils/index.js'
@@ -126,17 +127,11 @@ export class PermissionFactory {
 				let idPermissions: Acl.Predicate = fieldPermissions[entity.primary] || false
 
 				for (let predicateReference of predicateReferences) {
-					const { predicateDefinition, predicate } = this.mergePredicates(
-						entityPredicates,
-						idPermissions,
-						entityPredicates,
-						predicateReference,
-					)
-					if (typeof predicate !== 'string' || predicateDefinition === undefined) {
+					const predicate = this.mergePredicates(entityPredicates, entityPredicates, idPermissions, entityPredicates, predicateReference)
+					if (typeof predicate !== 'string') {
 						throw new Error('should not happen')
 					}
 					idPermissions = predicate
-					entityPredicates[predicate] = predicateDefinition
 				}
 				fieldPermissions[entity.primary] = idPermissions
 				entityPredicates[idPermissions as Acl.PredicateReference] = entityPredicates[idPermissions as Acl.PredicateReference]
@@ -165,7 +160,7 @@ export class PermissionFactory {
 	 * legacy `noRoot` never reach here.
 	 */
 	private mergeEntityPermissions(left: Acl.EntityPermissions, right: Acl.EntityPermissions): Acl.EntityPermissions {
-		let predicates: Writable<Acl.PredicateMap> = {}
+		const predicates: Writable<Acl.PredicateMap> = {}
 		const operations: Writable<Acl.EntityOperations> = {}
 		// Three-state: unstated stays unstated so the role-level default still applies, an explicit `false` survives, and `true` wins across roles.
 		if (left.operations.customPrimary !== undefined || right.operations.customPrimary !== undefined) {
@@ -182,29 +177,26 @@ export class PermissionFactory {
 				'update',
 			] as const
 		) {
-			const { predicates: opPredicates, permissions: fieldPermissions } = this.mergeFieldPermissions(
+			const fieldPermissions = this.mergeFieldPermissions(
+				predicates,
 				left.predicates,
 				left.operations[operation],
 				right.predicates,
 				right.operations[operation],
 			)
-
-			predicates = { ...predicates, ...opPredicates }
 			if (Object.keys(fieldPermissions).length > 0) {
 				operations[operation] = fieldPermissions
 			}
 		}
 
-		const { predicateDefinition, predicate } = this.mergePredicates(
+		const predicate = this.mergePredicates(
+			predicates,
 			left.predicates,
 			left.operations.delete,
 			right.predicates,
 			right.operations.delete,
 		)
-		if (predicate === true) {
-			operations.delete = true
-		} else if (predicateDefinition !== undefined && typeof predicate === 'string') {
-			predicates[predicate] = predicateDefinition
+		if (predicate !== false) {
 			operations.delete = predicate
 		}
 
@@ -215,89 +207,75 @@ export class PermissionFactory {
 	}
 
 	private mergeFieldPermissions(
+		predicates: Writable<Acl.PredicateMap>,
 		leftPredicates: Acl.PredicateMap,
 		leftFieldPermissions: Acl.FieldPermissions | undefined = {},
 		rightPredicates: Acl.PredicateMap,
 		rightFieldPermissions: Acl.FieldPermissions | undefined = {},
-	): { predicates: Acl.PredicateMap; permissions: Acl.FieldPermissions } {
+	): Acl.FieldPermissions {
 		const permissions: Writable<Acl.FieldPermissions> = {}
-		const predicates: Writable<Acl.PredicateMap> = {}
 
 		for (let field in { ...leftFieldPermissions, ...rightFieldPermissions }) {
-			const { predicateDefinition, predicate } = this.mergePredicates(
+			const predicate = this.mergePredicates(
+				predicates,
 				leftPredicates,
 				leftFieldPermissions[field] || false,
 				rightPredicates,
 				rightFieldPermissions[field] || false,
 			)
-			if (predicate === true) {
-				permissions[field] = true
-			} else if (predicateDefinition !== undefined && typeof predicate === 'string') {
+			if (predicate !== false) {
 				permissions[field] = predicate
-				predicates[predicate] = predicateDefinition
 			}
 		}
 
-		return { predicates, permissions }
+		return permissions
 	}
 
+	/** Adds the union of both rules to `predicates` and returns its name there. */
 	private mergePredicates(
+		predicates: Writable<Acl.PredicateMap>,
 		leftPredicates: Acl.PredicateMap,
 		leftReference: Acl.Predicate | undefined = false,
 		rightPredicates: Acl.PredicateMap,
 		rightReference: Acl.Predicate | undefined = false,
-	): {
-		predicate: Acl.PredicateReference | boolean
-		predicateDefinition: Acl.PredicateDefinition | undefined
-	} {
+	): Acl.Predicate {
 		if (leftReference === true || rightReference === true) {
-			return {
-				predicate: true,
-				predicateDefinition: undefined,
-			}
+			return true
+		}
+		if (rightReference === false) {
+			return leftReference === false ? false : this.addPredicate(predicates, {}, leftReference, leftPredicates[leftReference])
+		}
+		if (leftReference === false) {
+			const reserved = leftPredicates === rightPredicates ? {} : leftPredicates
+			return this.addPredicate(predicates, reserved, rightReference, rightPredicates[rightReference])
 		}
 
-		if (leftReference !== false && rightReference !== false) {
-			const leftPredicate: Acl.PredicateDefinition = leftPredicates[leftReference]
-			const rightPredicate: Acl.PredicateDefinition = rightPredicates[rightReference]
-			if (leftPredicate === rightPredicate) {
-				return {
-					predicate: leftReference,
-					predicateDefinition: leftPredicate,
-				}
-			}
-
-			let predicateName = '__merge__' + leftReference + '__' + rightReference
-			while (leftPredicates[predicateName]) {
-				predicateName += '_'
-			}
-			return {
-				predicate: predicateName,
-				predicateDefinition: {
-					or: [leftPredicate, rightPredicate],
-				} as Acl.PredicateDefinition,
-			}
-		} else if (leftReference !== false) {
-			return {
-				predicate: leftReference,
-				predicateDefinition: leftPredicates[leftReference],
-			}
-		} else if (rightReference !== false) {
-			let predicateName = rightReference
-			if (rightPredicates !== leftPredicates) {
-				while (leftPredicates[predicateName]) {
-					predicateName += '_'
-				}
-			}
-			return {
-				predicate: predicateName,
-				predicateDefinition: rightPredicates[rightReference],
-			}
-		} else {
-			return {
-				predicate: false,
-				predicateDefinition: undefined,
-			}
+		const leftPredicate = leftPredicates[leftReference]
+		const rightPredicate = rightPredicates[rightReference]
+		if (leftPredicate === rightPredicate) {
+			return this.addPredicate(predicates, {}, leftReference, leftPredicate)
 		}
+		return this.addPredicate(predicates, leftPredicates, `__merge__${leftReference}__${rightReference}`, { or: [leftPredicate, rightPredicate] })
+	}
+
+	/**
+	 * Names of rules repeat across roles, and the generated ones are cut, so a name says nothing about the rule.
+	 * A name in `reserved`, or one that another rule already has, gets a suffix.
+	 */
+	private addPredicate(
+		predicates: Writable<Acl.PredicateMap>,
+		reserved: Acl.PredicateMap,
+		name: Acl.PredicateReference,
+		definition: Acl.PredicateDefinition | undefined,
+	): Acl.PredicateReference | false {
+		if (definition === undefined) {
+			return false
+		}
+		let freeName = name
+		while (reserved[freeName] || (predicates[freeName] && !deepEqual(predicates[freeName], definition))) {
+			freeName += '_'
+		}
+		predicates[freeName] = definition
+		return freeName
 	}
 }

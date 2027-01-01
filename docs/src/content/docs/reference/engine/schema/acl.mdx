@@ -243,6 +243,8 @@ Only the rules of the written fields count. With several rules, the row can matc
 
 The check sees the columns of the row and the relations whose key is in the row. Rows that the same mutation writes over other relations come later, so a condition on them does not see them yet.
 
+An `update` that changes only related rows is an exception: when the role could send the same write for them directly, the `update` rule of the row it goes through does not have to hold. The role only has to be able to read that row, see [Writing over a relation](#writing-over-a-relation).
+
 ```ts
 @c.Allow(editorRole, { read: true })
 @c.Allow(editorRole, {
@@ -285,7 +287,7 @@ export class Notice {
 
 #### What a delete needs
 
-A delete can also remove or change rows that refer to the deleted row, according to the [`onDelete` behavior](/reference/engine/schema/relationships#on-delete-behavior) of their relation. Besides the rule of the deleted row, which the role also has to be able to read, it needs the right for each of these rows:
+A delete can also remove or change rows that refer to the deleted row, according to the [`onDelete` behavior](/reference/engine/schema/relationships#on-delete-behavior) of their relation. Besides the rule of the deleted row, which the role also has to be able to read (see [Writing over a relation](#writing-over-a-relation) for the one exception), it needs the right for each of these rows:
 
 | Relation of the referring row | What happens to that row | What the role needs on its entity |
 | --- | --- | --- |
@@ -322,6 +324,16 @@ export class OrderNote {
 
 - `deleteOrder` deletes the order with its items. Its notes stay, without an order.
 - There is no `deleteOrderItem` mutation: an item cannot be deleted on its own at the root. A role that may also update `Order.items` and `OrderItem.order` can still delete one in `updateOrder`.
+
+#### Writing over a relation
+
+A nested `update`, `upsert` or `delete` changes a related row. Besides the rule of that operation, the row has to be one the role can read:
+
+- When the role has a `read` rule on the related entity and the rule does not hold for the row, the write is refused. An `upsert` is refused too, it does not create another row.
+- When the role has no `read` rule on the related entity at all, the `update` rule alone decides about a nested `update` or `upsert` over a many-has-one relation or the owning side of a one-has-one relation. Such a role can write to a row it is led to, and still can not read it. The same holds for a nested `delete` over the owning side of a one-has-one relation. In all other cases the role can not find the row, so the write is refused.
+- A `through` rule counts as a `read` rule here. So does a rule that never holds, for example one with a variable that has an empty list.
+- The rules of all roles of the request count together.
+- Only the row counts, not the relation: the write is allowed also when the role can not read the relation field that leads to the row.
 
 ### Examples
 

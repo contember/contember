@@ -75,7 +75,6 @@ export class MembershipResolver {
 						})
 						break
 					default:
-						parsedVariables.push({ name, condition: { never: true } })
 						errors.push(new MembershipValidationError(membership.role, MembershipValidationErrorType.VARIABLE_INVALID, name))
 						break
 				}
@@ -87,7 +86,6 @@ export class MembershipResolver {
 					parsedVariables.push({ name, condition: variable.fallback })
 				} else {
 					errors.push(new MembershipValidationError(membership.role, MembershipValidationErrorType.VARIABLE_EMPTY, name))
-					parsedVariables.push({ name, condition: { never: true } })
 				}
 				continue
 			}
@@ -99,11 +97,11 @@ export class MembershipResolver {
 					const conditions = inputVariable.values.map(it => conditionSchema()(JSON.parse(it)))
 					parsedVariables.push({
 						name,
-						condition: conditions.length === 1 ? conditions[0] : { or: conditions },
+						// an empty `or` matches every row
+						condition: conditions.length === 0 ? { never: true } : conditions.length === 1 ? conditions[0] : { or: conditions },
 					})
 				} catch {
 					errors.push(new MembershipValidationError(membership.role, MembershipValidationErrorType.VARIABLE_INVALID, name))
-					parsedVariables.push({ name, condition: { never: true } })
 				}
 			} else {
 				assertNever(variable)

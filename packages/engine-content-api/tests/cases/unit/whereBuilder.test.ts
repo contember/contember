@@ -1,4 +1,4 @@
-import { describe, it } from 'bun:test'
+import { describe, expect, it } from 'bun:test'
 import { ConditionOptimizer } from '../../../src/mapper/select/optimizer/ConditionOptimizer.js'
 import { createSchema, SchemaDefinition as def } from '@contember/schema-definition'
 import { WhereOptimizer } from '../../../src/mapper/select/optimizer/WhereOptimizer.js'
@@ -6,6 +6,7 @@ import { ConditionBuilder, JoinBuilder, PathFactory, WhereBuilder } from '../../
 import { Compiler, SelectBuilder } from '@contember/database'
 import { Input, Schema } from '@contember/schema'
 import { assert } from '../../src/assert.js'
+import { READ_GUARD_KEY } from '../../../src/acl/PredicatesInjector.js'
 
 namespace WhereBuilderModel {
 	export class Author {
@@ -26,7 +27,15 @@ namespace WhereBuilderModel {
 	}
 }
 
-const createWhere = (schema: Schema, where: Input.OptionalWhere) => {
+namespace WhereBuilderTreeModel {
+	export class Node {
+		state = def.stringColumn()
+		parent = def.manyHasOne(Node, 'children')
+		children = def.oneHasMany(Node, 'parent')
+	}
+}
+
+const createWhere = (schema: Schema, where: Input.OptionalWhere, entity = 'Author') => {
 	const pathFactory = new PathFactory()
 	const joinBuilder = new JoinBuilder(schema.model)
 	const conditionBuilder = new ConditionBuilder()
@@ -35,7 +44,6 @@ const createWhere = (schema: Schema, where: Input.OptionalWhere) => {
 		schema.model,
 		joinBuilder,
 		conditionBuilder,
-		pathFactory,
 		whereOptimizer,
 		schema.settings.useExistsInHasManyFilter === true,
 	)
@@ -43,7 +51,7 @@ const createWhere = (schema: Schema, where: Input.OptionalWhere) => {
 	const qb = SelectBuilder.create()
 		.from('author', 'root_')
 
-	return whereBuilder.build(qb, schema.model.entities.Author, pathFactory.create([]), where).options.where.compile().sql
+	return whereBuilder.build(qb, schema.model.entities[entity], pathFactory.create([]), where).options.where.compile().sql
 }
 
 describe('where builder', () => {
@@ -158,6 +166,25 @@ describe('where builder', () => {
 			`where exists (select 1 from "__SCHEMA__"."article" as "root_articles" where "root_"."id" = "root_articles"."author_id")`,
 		)
 	})
+
+	describe.each([{ useExistsInHasManyFilter: true }, { useExistsInHasManyFilter: false }])(
+		'lists with a read rule inside one another, useExistsInHasManyFilter: $useExistsInHasManyFilter',
+		({ useExistsInHasManyFilter }) => {
+			const schema: Schema = { ...createSchema(WhereBuilderTreeModel), settings: { useExistsInHasManyFilter } }
+			const guard = { state: { eq: 'ok' } }
+			const list = (where: Input.OptionalWhere): Input.OptionalWhere => ({ children: { ...where, [READ_GUARD_KEY]: guard } })
+			const nested = (depth: number, wrap: (where: Input.OptionalWhere) => Input.OptionalWhere): Input.OptionalWhere =>
+				depth === 0 ? { state: { eq: 'a' } } : wrap(nested(depth - 1, wrap))
+
+			it.each<[string, (depth: number) => Input.OptionalWhere]>([
+				['one not above all lists', depth => list({ not: nested(depth, list) })],
+				['a not in every list', depth => nested(depth, it => list({ not: it }))],
+			])('the SQL grows evenly: %s', (_, where) => {
+				const size = (depth: number) => createWhere(schema, where(depth), 'Node').length
+				expect(size(9)).toBeLessThan(4 * size(4))
+			})
+		},
+	)
 })
 
 const compareWhere = (actual: string, expected: string) => {

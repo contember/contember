@@ -123,6 +123,7 @@ export class Application {
 		const wsRequests: (Promise<void>)[] = []
 		server.on('upgrade', (req, socket, head) => {
 			if (closing) {
+				socket.on('error', e => this.logger.info('Websocket connection error', { error: e }))
 				this.sendRawHttpResponse(socket, new HttpErrorResponse(503, 'Server is shutting down'))
 				return
 			}
@@ -168,6 +169,9 @@ export class Application {
 		let webSocketContext: WebSocketContext | null = null
 		let requestLogger = this.logger
 		const { timer, send: sendTimer } = this.createTimer()
+		socket.on('error', e => {
+			requestLogger.info('Websocket connection error', { error: e })
+		})
 		try {
 			const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
 			const matchedRequest = this.matchRequest(this.websocketRoutes, url)
@@ -190,6 +194,9 @@ export class Application {
 
 			if (abortSignal.aborted) {
 				throw new HttpErrorResponse(503, 'Server is shutting down')
+			}
+			if (socket.destroyed) {
+				return
 			}
 			const ws = await new Promise<WebSocket>(resolve => wss.handleUpgrade(req, socket, head, (ws, request) => {
 				resolve(ws)

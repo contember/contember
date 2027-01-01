@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import { VerifyResult } from '@contember/engine-tenant-api'
 import { createLogger, TestLoggerHandler } from '@contember/logger'
-import { Readable } from 'node:stream'
+import { IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
+import { PassThrough, Readable } from 'node:stream'
 import { WebSocket } from 'ws'
 import { Application } from '../../../src/application/application'
 import { Authenticator } from '../../../src/common/Authorizator'
@@ -16,8 +18,9 @@ const unavailable = (): never => {
 
 const createTestApplication = (
 	authenticate: Authenticator['authenticate'] = async () => new VerifyResult('identity', 'api-key', ['member'], null),
+	loggerHandler = new TestLoggerHandler(),
 ) => {
-	const logger = createLogger(new TestLoggerHandler())
+	const logger = createLogger(loggerHandler)
 	const authenticator = createMock<Authenticator>({ authenticate })
 	const projectGroup: ProjectGroupContainer = {
 		slug: undefined,
@@ -147,4 +150,37 @@ test('rejects a WebSocket upgrade whose authentication finishes during shutdown'
 	await shutdown
 	await clientClosed
 	expect(controllerCalled).toBe(false)
+})
+
+test('logs an error of a connection and closes after it while its WebSocket request is being authenticated', async () => {
+	const loggerHandler = new TestLoggerHandler()
+	const socket = new PassThrough()
+	const application = createTestApplication(async () => {
+		socket.destroy(new Error('connection error'))
+		await new Promise(resolve => socket.once('close', resolve))
+		return null
+	}, loggerHandler)
+	application.addWebsocketRoute('actions', '/actions', unavailable)
+	const running = await application.listen()
+	const request = new IncomingMessage(new Socket())
+	request.url = '/actions'
+	request.headers = { host: 'localhost' }
+	const closed = new Promise(resolve => socket.once('close', resolve))
+	running.server.emit('upgrade', request, socket, Buffer.alloc(0))
+	await closed
+	await new Promise<void>(resolve => setImmediate(resolve))
+	await running.close()
+	expect(loggerHandler.messages.map(it => it.message)).toContain('Websocket connection error: connection error')
+})
+
+test('logs an error of a connection rejected during shutdown', async () => {
+	const loggerHandler = new TestLoggerHandler()
+	const application = createTestApplication(undefined, loggerHandler)
+	const running = await application.listen()
+	await running.close()
+	const socket = new PassThrough()
+	running.server.emit('upgrade', new IncomingMessage(new Socket()), socket, Buffer.alloc(0))
+	socket.destroy(new Error('connection error'))
+	await new Promise(resolve => socket.once('close', resolve))
+	expect(loggerHandler.messages.map(it => it.message)).toContain('Websocket connection error: connection error')
 })

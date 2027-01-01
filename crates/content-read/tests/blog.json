@@ -1,0 +1,72 @@
+{
+	"model": {
+		"entities": {
+			"Article": {
+				"primary": "id",
+				"tableName": "article",
+				"fields": {
+					"id": { "type": "Uuid", "columnName": "id", "columnType": "uuid" },
+					"slug": { "type": "String", "columnName": "slug", "columnType": "text" },
+					"tags": { "type": "String", "columnName": "tags", "columnType": "text", "list": true },
+					"extra": { "type": "Json", "columnName": "extra", "columnType": "jsonb" },
+					"publishedAt": { "type": "DateTime", "columnName": "published_at", "columnType": "timestamptz" },
+					"title": { "type": "String", "columnName": "title", "columnType": "text" },
+					"draftNote": { "type": "String", "columnName": "draft_note", "columnType": "text" },
+					"isPublished": { "type": "Bool", "columnName": "is_published", "columnType": "boolean" },
+					"author": { "type": "ManyHasOne", "target": "Author", "joiningColumn": { "columnName": "author_id" } },
+					"comments": { "type": "OneHasMany", "target": "Comment", "ownedBy": "article", "orderBy": [{ "path": ["text"], "direction": "descNullsLast" }] }
+				},
+				"unique": [{ "fields": ["slug"] }],
+				"orderBy": [{ "path": ["author", "name"], "direction": "asc" }]
+			},
+			"Author": {
+				"primary": "id",
+				"tableName": "author",
+				"fields": {
+					"id": { "type": "Uuid", "columnName": "id", "columnType": "uuid" },
+					"name": { "type": "String", "columnName": "name", "columnType": "text" },
+					"email": { "type": "String", "columnName": "email", "columnType": "text" }
+				}
+			},
+			"Comment": {
+				"primary": "id",
+				"tableName": "comment",
+				"fields": {
+					"id": { "type": "Uuid", "columnName": "id", "columnType": "uuid" },
+					"text": { "type": "String", "columnName": "text", "columnType": "text" },
+					"article": { "type": "ManyHasOne", "target": "Article", "joiningColumn": { "columnName": "article_id" } }
+				},
+				"unique": [{ "fields": ["article", "text"] }]
+			},
+			"ArticleStats": {
+				"primary": "id",
+				"tableName": "article_stats",
+				"view": { "sql": "", "idSource": ["article", "day"] },
+				"fields": {
+					"id": { "type": "Uuid", "columnName": "id", "columnType": "uuid" },
+					"day": { "type": "Date", "columnName": "day", "columnType": "date" },
+					"article": { "type": "ManyHasOne", "target": "Article", "joiningColumn": { "columnName": "article_id" } }
+				}
+			}
+		}
+	},
+	"acl": {
+		"roles": {
+			"reader": {
+				"variables": { "me": { "type": "entity", "entityName": "Author" } },
+				"entities": {
+					"Article": {
+						"predicates": { "published": { "isPublished": { "eq": true } }, "own": { "author": { "id": "me" } } },
+						"operations": {
+							"read": { "id": "published", "slug": "published", "tags": "published", "extra": "published", "publishedAt": "published", "title": "published", "isPublished": "published", "author": "published", "comments": "published", "draftNote": "own" },
+							"update": { "title": "own" }
+						}
+					},
+					"Author": { "predicates": {}, "operations": { "read": { "id": true, "name": true } } },
+					"Comment": { "predicates": {}, "operations": { "read": { "id": true, "text": true, "article": true }, "noRoot": ["read"] } },
+					"ArticleStats": { "predicates": {}, "operations": { "read": { "id": true } } }
+				}
+			}
+		}
+	}
+}

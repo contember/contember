@@ -1,0 +1,25 @@
+[package]
+name = "contember-content-read-node"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The translator as a Node-API module, for Node and Bun."
+
+[lib]
+crate-type = ["cdylib"]
+
+# the macros of napi write `unsafe`, so the workspace lints cannot hold here
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+contember-content-read = { path = "../content-read" }
+# Node-API without handwritten `unsafe`
+napi = { version = "3", default-features = false, features = ["napi6"] }
+napi-derive = "3"
+serde_json = "1"
+
+[build-dependencies]
+napi-build = "2"

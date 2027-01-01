@@ -986,7 +986,7 @@ __metadata:
     lru-cache: ^7.10.1
     path-to-regexp: ^6.2.0
     uuid: ^8.3.1
-    ws: ^8.10.0
+    ws: ^8.23.4
   peerDependencies:
     graphql: ^14.6.0
     pg: ^8.9.0
@@ -10066,9 +10066,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ws@npm:^8.10.0, ws@npm:^8.3.0":
-  version: 8.12.0
-  resolution: "ws@npm:8.12.0"
+"ws@npm:^8.23.4, ws@npm:^8.3.0":
+  version: 8.23.4
+  resolution: "ws@npm:8.23.4"
   peerDependencies:
     bufferutil: ^4.0.1
     utf-8-validate: ">=5.0.2"
@@ -10077,7 +10077,7 @@ __metadata:
       optional: true
     utf-8-validate:
       optional: true
-  checksum: 818ff3f8749c172a95a114cceb8b89cedd27e43a82d65c7ad0f7882b1e96a2ee6709e3746a903c3fa88beec0c8bae9a9fcd75f20858b32a166dfb7519316a5d7
+  checksum: fc456ecec26b637610eea10e41be946d0f87e756430c41b311064a07f8410f4311f178a0a897b192925235c199bc04a0d9702ed733015b00fdaa9bd7d4cd1ba9
   languageName: node
   linkType: hard
 

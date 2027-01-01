@@ -83,9 +83,10 @@ export class Application {
 		const server = http.createServer(koa.callback())
 		const abortController = new AbortController()
 
-		const wsRequests: (Promise<void>)[] = []
+		const wsRequests = new Set<Promise<void>>()
 		server.on('upgrade', (req, socket, head) => {
-			 wsRequests.push(this.handleWebsocketRequest(wss, abortController.signal, req, socket, head))
+			const request = this.handleWebsocketRequest(wss, abortController.signal, req, socket, head).finally(() => wsRequests.delete(request))
+			wsRequests.add(request)
 		})
 		await new Promise<void>(resolve => {
 			server.listen(this.serverConfig.port, () => resolve())
@@ -137,9 +138,14 @@ export class Application {
 			if (socket.destroyed) {
 				return
 			}
-			const ws = await new Promise<WebSocket>(resolve => wss.handleUpgrade(req, socket, head, (ws, request) => {
-				resolve(ws)
-			}))
+			// ws does not call back when it refuses the handshake, it only closes the connection
+			const ws = await new Promise<WebSocket | null>(resolve => {
+				socket.once('close', () => resolve(null))
+				wss.handleUpgrade(req, socket, head, ws => resolve(ws))
+			})
+			if (ws === null) {
+				return
+			}
 			const wsEstablished = new Date().getTime()
 			ws.on('error', e => {
 				requestLogger.error(e, {

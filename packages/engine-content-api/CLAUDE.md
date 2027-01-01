@@ -50,6 +50,14 @@ Row-level and field-level security via predicate injection into every SQL operat
 - Projection cell-masking happens during JS hydration (`SelectBuilder` maps `row => predicateGetter(row) ? row[alias] : null`), not in SQL. The predicate boolean column is also consumed by relation fetching (`getColumnValues`) and by the hydrator, so moving the mask into the SQL expression is not a local change.
 - **`WhereOptimizer`'s `isLast` handling is deliberately conservative.** The obvious one-line "fix" (`Number(i) === relationPath.length` → `- 1`) drops the has-many `EXISTS` requirement, collapsing `{ articles: { author: { id: { isNull: false } } } }` to `{ id: { always: true } }` — an over-match. Verified empirically; it needs a real optimizer change, not a tweak.
 
+### Relations whose row may not be exchanged
+
+`updateExceptLink` in the stored ACL holds the grants of `@c.Allow` whose `link` leaves a relation out. It is additive to `update`, which stays the right to do everything, so code that asks only for `update` is strict:
+
+- Ask `PredicateFactory.createUpdateExceptLink` only where the key surely stays, or is emptied by a delete. Everything that writes a joining column asks `update`.
+- `UpdateBuilder.addInputPredicates` postpones the rule of such a relation to `execute`, when it is known whether the write keeps the row. A key goes in through `addRelationValue`, with `isNewRow` for a row created in the same write.
+- A write whose result depends on the current row (`connect`, `create`, `connectOrCreate`) uses it only for a role that may read the relation (`createKeptRelationPredicate`).
+
 ## GraphQL Schema Building
 
 Two builders produce the same schema; `engine-http` picks one per project (`contentApi.graphqlEngine`, `graphqlJsonProjects`):

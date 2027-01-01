@@ -1,0 +1,455 @@
+type Query {
+  getArticle(by: ArticleUniqueWhere!, filter: ArticleWhere): Article
+  listArticle(filter: ArticleWhere, orderBy: [ArticleOrderBy!], offset: Int, limit: Int): [Article!]!
+  paginateArticle(filter: ArticleWhere, orderBy: [ArticleOrderBy!], skip: Int, first: Int): ArticleConnection!
+  validateCreateArticle(data: ArticleCreateInput!): _ValidationResult!
+  validateUpdateArticle(by: ArticleUniqueWhere!, data: ArticleUpdateInput!): _ValidationResult!
+  getAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere): Author
+  listAuthor(filter: AuthorWhere, orderBy: [AuthorOrderBy!], offset: Int, limit: Int): [Author!]!
+  paginateAuthor(filter: AuthorWhere, orderBy: [AuthorOrderBy!], skip: Int, first: Int): AuthorConnection!
+  validateCreateAuthor(data: AuthorCreateInput!): _ValidationResult!
+  validateUpdateAuthor(by: AuthorUniqueWhere!, data: AuthorUpdateInput!): _ValidationResult!
+  transaction: QueryTransaction
+  _info: Info
+}
+
+type Article {
+  _meta: ArticleMeta
+  id: UUID!
+  author(filter: AuthorWhere): Author
+  editor(filter: AuthorWhere): Author
+}
+
+type ArticleMeta {
+  id: FieldMeta
+  author: FieldMeta
+  editor: FieldMeta
+}
+
+type FieldMeta {
+  readable: Boolean
+  updatable: Boolean
+}
+
+scalar UUID
+
+type Author {
+  _meta: AuthorMeta
+  id: UUID!
+  name: String
+  articles(filter: ArticleWhere, orderBy: [ArticleOrderBy!], offset: Int, limit: Int): [Article!]!
+  articlesBy(by: ArticlesOfAuthorByUniqueWhere!, filter: ArticleWhere): Article
+  paginateArticles(filter: ArticleWhere, orderBy: [ArticleOrderBy!], skip: Int, first: Int): ArticleConnection!
+}
+
+type AuthorMeta {
+  id: FieldMeta
+  name: FieldMeta
+  articles: FieldMeta
+}
+
+input ArticleWhere {
+  id: UUIDCondition
+  author: AuthorWhere
+  editor: AuthorWhere
+  and: [ArticleWhere]
+  or: [ArticleWhere]
+  not: ArticleWhere
+}
+
+input UUIDCondition {
+  and: [UUIDCondition!]
+  or: [UUIDCondition!]
+  not: UUIDCondition
+  null: Boolean
+  isNull: Boolean
+  eq: UUID
+  notEq: UUID
+  in: [UUID!]
+  notIn: [UUID!]
+  lt: UUID
+  lte: UUID
+  gt: UUID
+  gte: UUID
+}
+
+input AuthorWhere {
+  id: UUIDCondition
+  name: StringCondition
+  articles: ArticleWhere
+  and: [AuthorWhere]
+  or: [AuthorWhere]
+  not: AuthorWhere
+}
+
+input StringCondition {
+  and: [StringCondition!]
+  or: [StringCondition!]
+  not: StringCondition
+  null: Boolean
+  isNull: Boolean
+  eq: String
+  notEq: String
+  in: [String!]
+  notIn: [String!]
+  lt: String
+  lte: String
+  gt: String
+  gte: String
+  contains: String
+  startsWith: String
+  endsWith: String
+  containsCI: String
+  startsWithCI: String
+  endsWithCI: String
+  similar: String
+  wordSimilar: String
+}
+
+input ArticleOrderBy {
+  _random: Boolean
+  _randomSeeded: Int
+  id: OrderDirection
+  author: AuthorOrderBy
+  editor: AuthorOrderBy
+}
+
+enum OrderDirection {
+  asc
+  desc
+  ascNullsFirst
+  descNullsLast
+}
+
+input AuthorOrderBy {
+  _random: Boolean
+  _randomSeeded: Int
+  id: OrderDirection
+  name: OrderDirection
+}
+
+input ArticlesOfAuthorByUniqueWhere {
+  id: UUID
+}
+
+type ArticleConnection {
+  pageInfo: PageInfo!
+  edges: [ArticleEdge!]!
+}
+
+type PageInfo {
+  totalCount: Int!
+}
+
+type ArticleEdge {
+  node: Article!
+}
+
+input ArticleUniqueWhere {
+  id: UUID
+}
+
+type _ValidationResult {
+  valid: Boolean!
+  errors: [_ValidationError!]!
+}
+
+type _ValidationError {
+  path: [_PathFragment!]!
+  message: _ValidationMessage!
+}
+
+union _PathFragment = _FieldPathFragment | _IndexPathFragment
+
+type _FieldPathFragment {
+  field: String!
+}
+
+type _IndexPathFragment {
+  index: Int!
+  alias: String
+}
+
+type _ValidationMessage {
+  text: String!
+}
+
+input ArticleCreateInput {
+  author: ArticleCreateAuthorEntityRelationInput
+  editor: ArticleCreateEditorEntityRelationInput
+  _dummy_field_: Boolean
+}
+
+input ArticleCreateAuthorEntityRelationInput {
+  connect: AuthorUniqueWhere
+  create: AuthorWithoutArticlesCreateInput
+  connectOrCreate: ArticleConnectOrCreateAuthorRelationInput
+}
+
+input AuthorUniqueWhere {
+  id: UUID
+  articles: ArticleUniqueWhere
+}
+
+input AuthorWithoutArticlesCreateInput {
+  name: String
+  _dummy_field_: Boolean
+}
+
+input ArticleConnectOrCreateAuthorRelationInput {
+  connect: AuthorUniqueWhere!
+  create: AuthorWithoutArticlesCreateInput!
+}
+
+input ArticleCreateEditorEntityRelationInput {
+  connect: AuthorUniqueWhere
+  create: AuthorCreateInput
+  connectOrCreate: ArticleConnectOrCreateEditorRelationInput
+}
+
+input AuthorCreateInput {
+  name: String
+  articles: [AuthorCreateArticlesEntityRelationInput!]
+  _dummy_field_: Boolean
+}
+
+input AuthorCreateArticlesEntityRelationInput {
+  connect: ArticleUniqueWhere
+  create: ArticleWithoutAuthorCreateInput
+  connectOrCreate: AuthorConnectOrCreateArticlesRelationInput
+  alias: String
+}
+
+input ArticleWithoutAuthorCreateInput {
+  editor: ArticleCreateEditorEntityRelationInput
+  _dummy_field_: Boolean
+}
+
+input AuthorConnectOrCreateArticlesRelationInput {
+  connect: ArticleUniqueWhere!
+  create: ArticleWithoutAuthorCreateInput!
+}
+
+input ArticleConnectOrCreateEditorRelationInput {
+  connect: AuthorUniqueWhere!
+  create: AuthorCreateInput!
+}
+
+input ArticleUpdateInput {
+  author: ArticleUpdateAuthorEntityRelationInput
+  editor: ArticleUpdateEditorEntityRelationInput
+  _dummy_field_: Boolean
+}
+
+input ArticleUpdateAuthorEntityRelationInput {
+  connect: AuthorUniqueWhere
+  create: AuthorWithoutArticlesCreateInput
+  connectOrCreate: ArticleConnectOrCreateAuthorRelationInput
+  update: AuthorWithoutArticlesUpdateInput
+  upsert: ArticleUpsertAuthorRelationInput
+  delete: Boolean
+}
+
+input AuthorWithoutArticlesUpdateInput {
+  name: String
+  _dummy_field_: Boolean
+}
+
+input ArticleUpsertAuthorRelationInput {
+  update: AuthorWithoutArticlesUpdateInput!
+  create: AuthorWithoutArticlesCreateInput!
+}
+
+input ArticleUpdateEditorEntityRelationInput {
+  connect: AuthorUniqueWhere
+  create: AuthorCreateInput
+  connectOrCreate: ArticleConnectOrCreateEditorRelationInput
+  update: AuthorUpdateInput
+  upsert: ArticleUpsertEditorRelationInput
+  disconnect: Boolean
+  delete: Boolean
+}
+
+input AuthorUpdateInput {
+  name: String
+  articles: [AuthorUpdateArticlesEntityRelationInput!]
+  _dummy_field_: Boolean
+}
+
+input AuthorUpdateArticlesEntityRelationInput {
+  create: ArticleWithoutAuthorCreateInput
+  update: AuthorUpdateArticlesRelationInput
+  upsert: AuthorUpsertArticlesRelationInput
+  connect: ArticleUniqueWhere
+  connectOrCreate: AuthorConnectOrCreateArticlesRelationInput
+  set: [AuthorSetArticlesItemRelationInput!]
+  alias: String
+}
+
+input AuthorUpdateArticlesRelationInput {
+  by: ArticleUniqueWhere!
+  data: ArticleWithoutAuthorUpdateInput!
+}
+
+input ArticleWithoutAuthorUpdateInput {
+  editor: ArticleUpdateEditorEntityRelationInput
+  _dummy_field_: Boolean
+}
+
+input AuthorUpsertArticlesRelationInput {
+  by: ArticleUniqueWhere!
+  update: ArticleWithoutAuthorUpdateInput!
+  create: ArticleWithoutAuthorCreateInput!
+}
+
+input AuthorSetArticlesItemRelationInput {
+  create: ArticleWithoutAuthorCreateInput
+  connect: ArticleUniqueWhere
+  connectOrCreate: AuthorConnectOrCreateArticlesRelationInput
+  update: AuthorUpdateArticlesRelationInput
+  upsert: AuthorUpsertArticlesRelationInput
+  alias: String
+}
+
+input ArticleUpsertEditorRelationInput {
+  update: AuthorUpdateInput!
+  create: AuthorCreateInput!
+}
+
+type AuthorConnection {
+  pageInfo: PageInfo!
+  edges: [AuthorEdge!]!
+}
+
+type AuthorEdge {
+  node: Author!
+}
+
+type QueryTransaction {
+  getArticle(by: ArticleUniqueWhere!, filter: ArticleWhere): Article
+  listArticle(filter: ArticleWhere, orderBy: [ArticleOrderBy!], offset: Int, limit: Int): [Article!]!
+  paginateArticle(filter: ArticleWhere, orderBy: [ArticleOrderBy!], skip: Int, first: Int): ArticleConnection!
+  validateCreateArticle(data: ArticleCreateInput!): _ValidationResult!
+  validateUpdateArticle(by: ArticleUniqueWhere!, data: ArticleUpdateInput!): _ValidationResult!
+  getAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere): Author
+  listAuthor(filter: AuthorWhere, orderBy: [AuthorOrderBy!], offset: Int, limit: Int): [Author!]!
+  paginateAuthor(filter: AuthorWhere, orderBy: [AuthorOrderBy!], skip: Int, first: Int): AuthorConnection!
+  validateCreateAuthor(data: AuthorCreateInput!): _ValidationResult!
+  validateUpdateAuthor(by: AuthorUniqueWhere!, data: AuthorUpdateInput!): _ValidationResult!
+}
+
+type Info {
+  description: String
+}
+
+type Mutation {
+  createArticle(data: ArticleCreateInput!): ArticleCreateResult!
+  updateArticle(by: ArticleUniqueWhere!, filter: ArticleWhere, data: ArticleUpdateInput!): ArticleUpdateResult!
+  upsertArticle(by: ArticleUniqueWhere!, filter: ArticleWhere, update: ArticleUpdateInput!, create: ArticleCreateInput!): ArticleUpsertResult!
+  createAuthor(data: AuthorCreateInput!): AuthorCreateResult!
+  deleteAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere): AuthorDeleteResult!
+  updateAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere, data: AuthorUpdateInput!): AuthorUpdateResult!
+  upsertAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere, update: AuthorUpdateInput!, create: AuthorCreateInput!): AuthorUpsertResult!
+  transaction(options: MutationTransactionOptions): MutationTransaction!
+  query: Query!
+}
+
+type ArticleCreateResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Article
+  validation: _ValidationResult!
+}
+
+interface MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+}
+
+type _MutationError {
+  path: [_PathFragment!]! @deprecated(reason: "Use `paths`.")
+  paths: [[_PathFragment!]!]!
+  type: _MutationErrorType!
+  message: String
+}
+
+enum _MutationErrorType {
+  NotNullConstraintViolation
+  UniqueConstraintViolation
+  ForeignKeyConstraintViolation
+  CheckConstraintViolation
+  NotFoundOrDenied
+  NonUniqueWhereInput
+  InvalidDataInput
+  SqlError
+  ResourceExhausted
+}
+
+type ArticleUpdateResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Article
+  validation: _ValidationResult!
+}
+
+type ArticleUpsertResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Article
+  validation: _ValidationResult!
+}
+
+type AuthorCreateResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Author
+  validation: _ValidationResult!
+}
+
+type AuthorDeleteResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Author
+}
+
+type AuthorUpdateResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Author
+  validation: _ValidationResult!
+}
+
+type AuthorUpsertResult implements MutationResult {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  node: Author
+  validation: _ValidationResult!
+}
+
+type MutationTransaction {
+  ok: Boolean!
+  errorMessage: String
+  errors: [_MutationError!]!
+  validation: _ValidationResult!
+  createArticle(data: ArticleCreateInput!): ArticleCreateResult!
+  updateArticle(by: ArticleUniqueWhere!, filter: ArticleWhere, data: ArticleUpdateInput!): ArticleUpdateResult!
+  upsertArticle(by: ArticleUniqueWhere!, filter: ArticleWhere, update: ArticleUpdateInput!, create: ArticleCreateInput!): ArticleUpsertResult!
+  createAuthor(data: AuthorCreateInput!): AuthorCreateResult!
+  deleteAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere): AuthorDeleteResult!
+  updateAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere, data: AuthorUpdateInput!): AuthorUpdateResult!
+  upsertAuthor(by: AuthorUniqueWhere!, filter: AuthorWhere, update: AuthorUpdateInput!, create: AuthorCreateInput!): AuthorUpsertResult!
+  query: Query
+}
+
+input MutationTransactionOptions {
+  deferForeignKeyConstraints: Boolean
+  deferUniqueConstraints: Boolean
+}

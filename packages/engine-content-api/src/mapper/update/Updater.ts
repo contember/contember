@@ -44,7 +44,7 @@ export class Updater {
 		const updateBuilder = this.updateBuilderFactory.create(entity, primaryValue, scope)
 
 		const predicateFields = Object.keys(data)
-		updateBuilder.addPredicates(predicateFields)
+		updateBuilder.addInputPredicates(data)
 		if (filter && Object.keys(filter).length > 0) {
 			updateBuilder.addOldWhere(this.predicatesInjector.inject(entity, filter, ROW_LOOKUP_SCOPE))
 		}
@@ -86,6 +86,10 @@ export class Updater {
 
 		const result = await updateBuilder.execute(mapper)
 
+		if (result.deniedLink !== undefined) {
+			const [operation] = Object.keys(data[result.deniedLink] ?? {})
+			return [new MutationNoResultError([], `"${operation}" can not exchange the row of ${entity.name}.${result.deniedLink}, the role may only edit it`)]
+		}
 		if (!result.executed) {
 			// direct update was not invoked, so its predicates never reached the database
 			if (!(await updateBuilder.verifyPredicates(mapper))) {

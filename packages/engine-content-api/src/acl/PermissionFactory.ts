@@ -106,19 +106,21 @@ export class PermissionFactory {
 
 			const operationNames = ['read', 'create', 'update'] as const
 			for (let operation of operationNames) {
-				if (!entityOperations[operation]) {
+				const updateExceptLink = operation === 'update' ? entityOperations.updateExceptLink : undefined
+				if (!entityOperations[operation] && !updateExceptLink) {
 					continue
 				}
 				const fieldPermissions: Writable<Acl.FieldPermissions> = { ...entityOperations[operation] }
 				entityOperations[operation] = fieldPermissions
 
-				if (Object.values(fieldPermissions).some(it => it === true)) {
+				const grants = [...Object.entries(fieldPermissions), ...Object.entries(updateExceptLink ?? {})]
+				if (grants.some(([, it]) => it === true)) {
 					fieldPermissions[entity.primary] = true
 				}
 				if (fieldPermissions[entity.primary] === true) {
 					continue
 				}
-				const predicateReferences: string[] = Object.entries(fieldPermissions)
+				const predicateReferences: string[] = grants
 					.filter(([key]) => key !== entity.primary)
 					.map(([key, value]) => value)
 					.filter(value => value !== false)
@@ -175,6 +177,7 @@ export class PermissionFactory {
 				'create',
 				'read',
 				'update',
+				'updateExceptLink',
 			] as const
 		) {
 			const fieldPermissions = this.mergeFieldPermissions(

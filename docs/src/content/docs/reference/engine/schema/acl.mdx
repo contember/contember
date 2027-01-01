@@ -185,6 +185,7 @@ Most of the time, you will declare ACL rules directly in your schema using the `
     when?: Filter,       // Condition for this rule
     read?: boolean | string[], 
     update?: boolean | string[],
+    link?: true | string[], // Relations of `update` whose row may be exchanged
     create?: boolean | string[],
     delete?: boolean,
     through?: boolean,   // Disallow direct (root-level) operation if set to true
@@ -199,6 +200,7 @@ Most of the time, you will declare ACL rules directly in your schema using the `
   - `true` means “all fields.”
   - A string[] means “these specific fields.”
   - If omitted or `false`, the operation is disallowed by this rule (but can still be granted by another rule).
+- **`link`** (optional): Which relations of `update` may be connected to another row. Without it all of them, see [Editing a related row without exchanging it](#editing-a-related-row-without-exchanging-it).
 - **`delete`**: A boolean. If `true`, allows deleting the entire row under the given `when` condition; if omitted or `false`, it does not allow deletion.
 - **`through`**:
   - If `true`, this rule grants the operation **only when the entity is reached over a relation** — never at the root. It does not open a direct query (`listBook`) or a direct mutation (`updateBook`).
@@ -224,6 +226,55 @@ A nested `update`, `upsert` or `delete` changes a related row. Besides the rule 
 - A `through` rule counts as a `read` rule here. So does a rule that never holds, for example one with a variable that has an empty list.
 - The rules of all roles of the request count together.
 - Only the row counts, not the relation: the write is allowed also when the role can not read the relation field that leads to the row.
+
+#### Editing a related row without exchanging it
+
+:::note[Available since 2.2]
+:::
+
+`update` of a relation gives two rights at once: to edit the row behind the relation, and to point the relation at another row. `link` splits them. It lists the relations of the same rule's `update` whose row may be exchanged; the others keep the row they have:
+
+```ts
+@c.Allow(editorRole, {
+  read: true,
+  update: ['title', 'category', 'cover'],
+  link: ['category'],
+})
+export class Article {
+  title = c.stringColumn()
+  category = c.manyHasOne(Category)
+  cover = c.oneHasOne(Cover)
+}
+```
+
+An editor can move an article to another category and edit its cover, but can not give it the cover of another article. Use `link: []` to keep the row of every relation.
+
+What a role needs on a relation that is in `update`:
+
+| Write | Right |
+|---|---|
+| `connect` another row, `disconnect`, `create` instead of an existing row | `link` |
+| `update` or `upsert` of the related row | `update` |
+| `create` or `upsert` of a row in an empty relation | `update` |
+| `connect` the row the relation already has | `update` |
+| Emptying the relation by deleting the related row (nested `delete`, or `onDelete: setNull`) | `update` |
+
+The rights on the related row itself apply on top of that, for example its `delete` rule.
+
+- `link` applies to relations that hold the key: many-has-one and the owning side of one-has-one. Columns and other relations in the list have no effect, and neither have relations that are not in `update`.
+- The same right is asked when the relation is written from the other side: `updateCategory` with `articles: [{ connect: … }]` needs the `link` of `Article.category`.
+- Creating a row is decided by its `create` rule only, `link` does not apply to it.
+- Rules add up as usual. A relation keeps its row only as long as no rule that holds for the row, of any role of the request, lets it be exchanged. To allow the exchange under a condition, add a rule for it:
+
+  ```ts
+  @c.Allow(editorRole, { read: true, update: true, link: [] })
+  @c.Allow(editorRole, { when: { state: { eq: 'draft' } }, update: ['category'] })
+  ```
+
+- Where the role can not read the relation, `create`, `connect` and `connectOrCreate` always need `link`: their result would tell where the relation points.
+- A `link` in a rule with `through: true` applies only over a relation, like the rest of the rule.
+- When no rule lets the role exchange the row, `disconnect` is not in the GraphQL input, and the error of a refused write names the operation and the relation. `_meta { category { updatable } }` tells whether the role may exchange the row.
+- Upgrade the engine before you apply a schema with `link`. An older engine refuses every write over a relation that is not in `link`, also an edit of the related row.
 
 ### Examples
 

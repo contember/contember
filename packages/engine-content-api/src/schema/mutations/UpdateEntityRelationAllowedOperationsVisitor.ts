@@ -65,10 +65,13 @@ export class UpdateEntityRelationAllowedOperationsVisitor
 		const canCreateTargetEntity = this.authorizator.getEntityPermission(Acl.Operation.create, targetEntity.name) !== 'no'
 		const canUpdateTargetEntity = this.authorizator.getEntityPermission(Acl.Operation.update, targetEntity.name) !== 'no'
 		const canDeleteTargetEntity = this.authorizator.getEntityPermission(Acl.Operation.delete, targetEntity.name) !== 'no'
-		const canUpdateOwningRelation = this.authorizator.getFieldPermissions(Acl.Operation.update, owningEntity.name, owningRelation.name) !== 'no'
+		const canUpdateOwningRelation = this.authorizator.isRelationUpdatable(owningEntity.name, owningRelation.name)
+		const canDisconnect = this.authorizator.getFieldPermissions(Acl.Operation.update, owningEntity.name, owningRelation.name) !== 'no'
 
 		if (canReadTargetEntity && canUpdateOwningRelation) {
 			result.push(Input.UpdateRelationOperation.connect)
+		}
+		if (canReadTargetEntity && canDisconnect) {
 			result.push(Input.UpdateRelationOperation.disconnect)
 		}
 		if (canCreateTargetEntity && canUpdateOwningRelation) {

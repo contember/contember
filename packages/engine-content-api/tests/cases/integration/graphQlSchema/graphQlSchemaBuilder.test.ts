@@ -429,6 +429,18 @@ describe('GraphQL schema builder', () => {
 		})
 	})
 
+	it('relations whose row may not be exchanged', async () => {
+		const schema = createSchema(RestrictedLink)
+		const { root, all } = new PermissionFactory().createContextual(schema, ['editor'])
+
+		await testSchema({
+			schema: () => schema.model,
+			permissions: () => all,
+			rootPermissions: () => root,
+			graphQlSchemaFile: 'schema-acl-restricted-link.gql',
+		})
+	})
+
 	it('not null columns with root and through grants', async () => {
 		const schema = createSchema(NotNullRootAndThrough)
 		const { root, all } = new PermissionFactory().createContextual(schema, ['editor'])
@@ -521,6 +533,23 @@ namespace MixedRootAndThrough {
 	export class Author {
 		name = c.stringColumn()
 		secret = c.stringColumn()
+	}
+}
+
+/** The inputs differ from a full `update` only by the missing `disconnect`, also on the other side of the relation. */
+namespace RestrictedLink {
+	export const editorRole = c.createRole('editor')
+
+	@c.Allow(editorRole, { read: true, create: true, update: ['author', 'editor'], link: ['editor'] })
+	export class Article {
+		author = c.manyHasOne(Author, 'articles')
+		editor = c.manyHasOne(Author)
+	}
+
+	@c.Allow(editorRole, { read: true, create: true, update: true, delete: true })
+	export class Author {
+		name = c.stringColumn()
+		articles = c.oneHasMany(Article, 'author')
 	}
 }
 

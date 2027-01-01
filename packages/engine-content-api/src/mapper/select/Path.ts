@@ -3,6 +3,17 @@ const MAX_IDENTIFIER_LENGTH = 63
 const utf8Encoder = new TextEncoder()
 const byteLength = (value: string): number => utf8Encoder.encode(value).length
 
+export type HopGuards = { readonly row: boolean; readonly field: boolean }
+
+/**
+ * Path segment of a relation hop. JoinBuilder reuses a join by alias, so hops whose joins differ must differ in
+ * alias: a read-guarded target source must not be shared with the same relation traversed unguarded (as-definer)
+ * by an ACL predicate, and a join restricted by the relation field's guard must not be shared with an order-by
+ * hop, which masks that field with CASE instead. `$` cannot occur in a field name, so no alias collides with a field.
+ */
+export const hopPathSegment = (fieldName: string, guards: HopGuards): string =>
+	guards.field ? `${fieldName}$$` : guards.row ? `${fieldName}$` : fieldName
+
 export class AliasContext {
 	private aliasIndex = new Map<string, number>()
 

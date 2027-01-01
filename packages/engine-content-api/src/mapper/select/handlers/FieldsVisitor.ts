@@ -4,6 +4,7 @@ import { RelationFetcher } from '../RelationFetcher'
 import { SelectExecutionHandlerContext } from '../SelectExecutionHandler'
 import { PredicateFactory } from '../../../acl'
 import { Literal, wrapIdentifier } from '@contember/database'
+import { getFieldReadPredicate } from '../getFieldReadPredicate'
 
 export class FieldsVisitor implements Model.RelationByTypeVisitor<void>, Model.ColumnVisitor<void> {
 	constructor(
@@ -186,7 +187,6 @@ export class FieldsVisitor implements Model.RelationByTypeVisitor<void>, Model.C
 	}
 
 	private getRequiredPredicate(entity: Model.Entity, field: Model.AnyField): Acl.Predicate | undefined {
-		const fieldPredicate = this.predicateFactory.getFieldPredicate(entity, Acl.Operation.read, field.name)
-		return fieldPredicate.isSameAsPrimary ? undefined : fieldPredicate.predicate
+		return getFieldReadPredicate(this.predicateFactory, entity, field.name)
 	}
 }

@@ -57,10 +57,13 @@ test('owner predicate with isNull', async () => {
         }`,
 		executes: [
 			{
-				sql: SQL`select "root_"."id" as "root_id"  from "public"."item" as "root_" 
-    left join  "public"."resource" as "root_resource" on  "root_"."resource_id" = "root_resource"."id" 
-    left join  "public"."person" as "root_resource_owner" on  "root_resource"."owner_id" = "root_resource_owner"."id"  
-	where "root_resource"."id" is null and "root_resource_owner"."person_id" = ? and "root_resource_owner"."person_id" = ?`,
+				// `{ resource: { id: { isNull: true } } }` means "no READABLE resource". The Item root read predicate (the
+				// trailing `person_id = ?`) implies the resource read predicate on the same row, so the hop reads the plain
+				// resource: on every row the query returns, a present resource is readable.
+				sql: SQL`select "root_"."id" as "root_id"  from "public"."item" as "root_"
+    left join  "public"."resource" as "root_resource" on  "root_"."resource_id" = "root_resource"."id"
+    left join  "public"."person" as "root_resource_owner" on  "root_resource"."owner_id" = "root_resource_owner"."id"
+	where "root_"."resource_id" is null and "root_resource_owner"."person_id" = ?`,
 				response: {
 					rows: [],
 				},

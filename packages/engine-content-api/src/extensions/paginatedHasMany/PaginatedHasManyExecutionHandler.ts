@@ -1,5 +1,6 @@
 import { Input, Model } from '@contember/schema'
-import { RelationFetcher, SelectExecutionHandler, SelectExecutionHandlerContext } from '../../mapper'
+import { getFieldReadPredicate, RelationFetcher, SelectExecutionHandler, SelectExecutionHandlerContext } from '../../mapper'
+import { PredicateFactory } from '../../acl'
 import { PaginatedHasManyFieldProviderExtension } from './PaginatedHasManyFieldProvider'
 import { acceptFieldVisitor } from '@contember/schema-utils'
 import { createPaginationHelper } from '../../utils'
@@ -10,6 +11,7 @@ export class PaginatedHasManyExecutionHandler implements SelectExecutionHandler<
 	constructor(
 		private readonly schema: Model.Schema,
 		private readonly relationFetcher: RelationFetcher,
+		private readonly predicateFactory: PredicateFactory,
 	) {}
 
 	process(
@@ -47,6 +49,7 @@ export class PaginatedHasManyExecutionHandler implements SelectExecutionHandler<
 				return Object.fromEntries(result)
 			},
 			defaultValue: pagination.createResponse(0, []),
+			predicate: getFieldReadPredicate(this.predicateFactory, entity, objectNode.extensions.relationName),
 		})
 	}
 }
